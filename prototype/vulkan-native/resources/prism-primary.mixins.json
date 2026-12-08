@@ -1,0 +1,1 @@
+{"required":true,"package":"prism.primary.mixin","client":["SkipWorld","ShowPrimary","StrictInput","CloseNativeRenderer"],"injectors":{"defaultRequire":1}}
