@@ -25,6 +25,17 @@ class Tests(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<8I",b,48),(1,2,0,2,0xffbbaa99,1,0,0))
             self.assertEqual(b[80:],rgba[:4]+rgba[8:12])
 
+    def test_shared_root_and_escape(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            section=root/"chunk";section.mkdir()
+            (root/"shared.rgba").write_bytes(bytes([1,2,3,255]))
+            p=section/"capture.json"
+            p.write_text(json.dumps(dict(sprites=[dict(atlas="main",id="example:bamboo",width=1,height=1,frameWidth=1,frameHeight=1,rgbaFile="../shared.rgba")])))
+            with self.assertRaises(ValueError):
+                sprites([p])
+            self.assertEqual(sprites([p],root)[("main","example:bamboo")],(1,1,bytes([1,2,3,255])))
+
     def test_missing_sprite_is_not_flat_color(self):
         with self.assertRaises(ValueError):
             pack([material("SOLID")],{})

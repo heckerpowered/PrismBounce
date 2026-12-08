@@ -4,20 +4,27 @@ import json
 from pathlib import Path
 import struct
 
-def sprites(paths):
-    result = {}
+def sprites(paths, shared_root=None):
+    result, decoded_files = {}, {}
+    shared_root = shared_root.resolve() if shared_root else None
     for capture in paths:
-        root = capture.parent.resolve()
+        directory = capture.parent.resolve()
+        root = shared_root or directory
+        if not capture.resolve().is_relative_to(root):
+            raise ValueError("Capture file escaped declared capture root")
         for sprite in json.loads(capture.read_text(encoding="utf-8"))["sprites"]:
             name = (sprite["atlas"], sprite["id"])
-            p = (root / sprite["rgbaFile"]).resolve()
+            p = (directory / sprite["rgbaFile"]).resolve()
             if not p.is_relative_to(root):
                 raise ValueError("Sprite file escaped capture")
             w, h, fw, fh = [int(sprite[k]) for k in ("width", "height", "frameWidth", "frameHeight")]
-            b = p.read_bytes()
-            if not 0 < fw <= w or not 0 < fh <= h or len(b) != 4*w*h:
-                raise ValueError("Invalid sprite sheet")
-            frame = b"".join(b[4*w*y:4*w*y+4*fw] for y in range(fh))
+            key = (p,w,h,fw,fh)
+            if key not in decoded_files:
+                b = p.read_bytes()
+                if not 0 < fw <= w or not 0 < fh <= h or len(b) != 4*w*h:
+                    raise ValueError("Invalid sprite sheet")
+                decoded_files[key] = b"".join(b[4*w*y:4*w*y+4*fw] for y in range(fh))
+            frame = decoded_files[key]
             current = (fw, fh, frame)
             if name in result and result[name] != current:
                 raise ValueError(f"Sprite differs between captures: {name}")
@@ -49,8 +56,9 @@ if __name__ == "__main__":
     a=argparse.ArgumentParser(description=__doc__)
     a.add_argument("--materials",type=Path,required=True)
     a.add_argument("--output",type=Path,required=True)
+    a.add_argument("--sprite-root",type=Path,help="Shared capture root allowed to store deduplicated sprite files")
     a.add_argument("captures",nargs="+",type=Path)
     c=a.parse_args()
-    b=pack(json.loads(c.materials.read_text(encoding="utf-8")),sprites(c.captures))
+    b=pack(json.loads(c.materials.read_text(encoding="utf-8")),sprites(c.captures,c.sprite_root))
     with c.output.open("xb") as f:
         f.write(b)
