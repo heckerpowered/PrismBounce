@@ -8,3 +8,5 @@
 PBM1 二进制使用小端：4 字节魔数、三个 uint（节点数、三角形数、材质数）。每个 BVH 节点 40 字节（包围盒的 6 个 float，左右子节点、首个三角形、数量各一个 int），每个三角形 64 字节（9 个位置 float、6 个 UV float、材质索引 uint）。贴图描述在独立 materials JSON。叶节点数量大于 0；分支节点的左右索引互不相同；根是第 0 号节点。
 
 这里只是 CPU 数据桥接和查询结构构建：不包含游戏 capture 工具、贴图上传、GPU BVH 遍历或可运行的完整路径追踪接线。流体没有可还原的面属性时抛错，不用错模型冒充成功。
+
+section_bvh.glsl 提供基于 PBM1 的 GPU BVH 遍历，透明度通过材质回调决定。试编译：glslc shader-compile-fixture.comp -o /tmp/prismbounce-bvh.spv。还没有连到游戏渲染回调实测。

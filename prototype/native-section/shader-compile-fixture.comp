@@ -1,0 +1,15 @@
+#version 450
+layout(set=0,binding=0,std430) readonly buffer Input {uint data[];};
+layout(set=0,binding=1,std430) writeonly buffer Output {vec4 value;};
+#define PRISM_MESH_WORD(i) data[i]
+#include "section_bvh.glsl"
+layout(local_size_x=1) in;
+bool prismAcceptSurface(uint materialId,vec2 uv) {
+    // Fixture rejects one material's transparent half.
+    return materialId!=1u || uv.x>=.5;
+}
+void main() {
+    PrismMeshHit hit;
+    bool intersects=prismMeshTrace(vec3(0,0,2),vec3(0,0,-1),.001,100.,hit);
+    value=intersects?vec4(hit.uv,hit.t,float(hit.materialId)):vec4(-1);
+}
