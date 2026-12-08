@@ -10,3 +10,5 @@ PBM1 二进制使用小端：4 字节魔数、三个 uint（节点数、三角�
 这里只是 CPU 数据桥接和查询结构构建：不包含游戏 capture 工具、贴图上传、GPU BVH 遍历或可运行的完整路径追踪接线。流体没有可还原的面属性时抛错，不用错模型冒充成功。
 
 section_bvh.glsl 提供基于 PBM1 的 GPU BVH 遍历，透明度通过材质回调决定。试编译：glslc shader-compile-fixture.comp -o /tmp/prismbounce-bvh.spv。还没有连到游戏渲染回调实测。
+
+MTL1 使用区块采集中的 SpriteContents 原始 RGBA8 数据和材质描述。首版取首帧，保留逐层透明标志，不把流体或玻璃混成不透明物体。尚未运行游戏里的材质传输。
