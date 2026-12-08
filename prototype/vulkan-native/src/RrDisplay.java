@@ -68,8 +68,15 @@ final class RrDisplay {
             bloom=null;
             display=prepare(device,src,dst,BloomSettings.Mode.OFF,0);
         }
-        if(bloom!=null){bloom.record(cmd);NativeBloom.reportActive(requested);}
+        if(bloom!=null){
+            NativeTelemetry.begin(cmd,NativeTelemetry.Stage.BLOOM);
+            bloom.record(cmd);
+            NativeTelemetry.end(cmd,NativeTelemetry.Stage.BLOOM);
+            NativeBloom.reportActive(requested);
+        }
+        NativeTelemetry.begin(cmd,NativeTelemetry.Stage.TONE_DISPLAY);
         display.record(cmd,w,h);
+        NativeTelemetry.end(cmd,NativeTelemetry.Stage.TONE_DISPLAY);
         var frame=bloom;
         var recorded=display;
         return ()->{recorded.close();if(frame!=null)frame.close();};

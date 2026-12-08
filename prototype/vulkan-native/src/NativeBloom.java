@@ -24,6 +24,7 @@ final class NativeBloom {
     private static VkDevice device;
     private static int width,height;
     private static long allocatedBytes;
+    static long allocatedBytes(){return allocatedBytes;}
     private record Surface(int width,int height,long image,long memory,long view,long bytes) {}
     private record Pipeline(long descriptors,long layout,long pipeline,int count) {}
     private record Pass(Pipeline pipeline,long set,int x,int y,float[] constants,long[] externalViews) {

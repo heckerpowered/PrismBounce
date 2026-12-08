@@ -22,8 +22,10 @@ public final class NativeRayData {
     }
 
     private final IntBuffer owners,contacts,ranks;
-    private NativeRayData(IntBuffer owners,IntBuffer contacts,IntBuffer ranks){
+    private final byte[] opacity,editData;
+    private NativeRayData(IntBuffer owners,IntBuffer contacts,IntBuffer ranks,byte[] opacity,byte[] editData){
         this.owners=owners;this.contacts=contacts;this.ranks=ranks;
+        this.opacity=opacity;this.editData=editData;
     }
     static NativeRayData read(Path dir,byte[] mesh,byte[] materials) throws IOException{
         var manifest=new Properties();
@@ -48,7 +50,9 @@ public final class NativeRayData {
             if(rank<0||rank>=count||seen.get(rank))throw new IllegalArgumentException("Invalid draw rank");
             seen.set(rank);
         }
-        return new NativeRayData(owners.slice(2,count*3).asReadOnlyBuffer(),contacts.asReadOnlyBuffer(),ranks.asReadOnlyBuffer());
+        byte[] opacity=RayVariants.opacity()?read(dir,manifest,"native-opacity.bin"):null;
+        byte[] editData=RayVariants.edit()?read(dir,manifest,"native-edit.bin"):null;
+        return new NativeRayData(owners.slice(2,count*3).asReadOnlyBuffer(),contacts.asReadOnlyBuffer(),ranks.asReadOnlyBuffer(),opacity,editData);
     }
     private static void validateOwners(IntBuffer owners,int count){
         if(count<=0||owners.remaining()!=2L+3L*count || owners.get(0)!=0x31534250 || owners.get(1)!=count)
@@ -69,11 +73,24 @@ public final class NativeRayData {
             }
         }
     }
+    byte[] opacity(){return opacity;}
+    byte[] editData(){return editData;}
     IntBuffer owners(){return owners.asReadOnlyBuffer();}
     int[] addContacts(int[] base){
-        var a=java.util.Arrays.copyOf(base,Math.addExact(base.length,Math.addExact(contacts.remaining(),ranks.remaining())));
+        int firstExtra=Math.addExact(base.length,Math.addExact(contacts.remaining(),ranks.remaining()));
+        var edit=EditReplay.read(owners.remaining()/3,editData);
+        int total=firstExtra;
+        if(RayVariants.travel())total=Math.addExact(total,owners.remaining());
+        if(edit!=null)total=Math.addExact(total,1+edit.prim.length);
+        var a=java.util.Arrays.copyOf(base,total);
         contacts.duplicate().get(a,base.length,contacts.remaining());
         ranks.duplicate().get(a,base.length+contacts.remaining(),ranks.remaining());
+        if(RayVariants.travel())owners.duplicate().get(a,firstExtra,owners.remaining());
+        if(edit!=null){
+            int at=firstExtra+owners.remaining();
+            a[at++]=edit.prim.length;
+            System.arraycopy(edit.prim,0,a,at,edit.prim.length);
+        }
         return a;
     }
     private static byte[] read(Path dir,Properties manifest,String name) throws IOException{

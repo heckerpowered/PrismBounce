@@ -1,6 +1,13 @@
 #version 450
 #ifdef PRISM_HARDWARE_RAYS
 #extension GL_EXT_ray_query : require
+#ifdef PRISM_CLUSTERS
+#extension GL_NV_cluster_acceleration_structure : require
+#endif
+#ifdef PRISM_OPACITY
+#extension GL_EXT_opacity_micromap_ray_query_mode : require
+const bool gl_EnableOpacityMicromapEXT = true;
+#endif
 #endif
 layout(local_size_x=8, local_size_y=8) in;
 layout(set=0,binding=0,rgba8) uniform writeonly image2D outputImage;
@@ -113,12 +120,21 @@ void prismHardwareSurface(uint id,vec2 bary,out uint materialId,out vec2 uv){
 }
 bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
     rayQueryEXT rq;
-    // Force all triangles through candidate filtering so alpha holes do not occlude.
+    // OMM resolves sure opacity itself; only unknown candidates need sprite tests.
+#ifdef PRISM_OPACITY
+    rayQueryInitializeEXT(rq,prismScene,0u,255u,o,minT,d,maxT);
+#else
     rayQueryInitializeEXT(rq,prismScene,gl_RayFlagsNoOpaqueEXT,255u,o,minT,d,maxT);
+#endif
     while(rayQueryProceedEXT(rq)){
         if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
-        uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,false)
-            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+        #ifdef PRISM_CLUSTERS
+    uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,false)
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+#else
+    uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,false)
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+#endif
         uint materialId;
         vec2 uv;
         prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,false),materialId,uv);
@@ -127,8 +143,13 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
     if(rayQueryGetIntersectionTypeEXT(rq,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;
     float t=rayQueryGetIntersectionTEXT(rq,true);
     if(t>=maxT)return false;
+    #ifdef PRISM_CLUSTERS
+    uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,true)
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+#else
     uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,true)
         +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+#endif
     uint materialId;
     vec2 uv;
     prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,true),materialId,uv);
@@ -184,6 +205,26 @@ uint prismContactTable() {
     uint cloud=emission+material[emission+4u]+4u*material[emission+5u];
     return cloud+2u+material[cloud]*material[cloud+1u];
 }
+#ifdef PRISM_STREAM_REPLAY
+bool prismReplayAccept(uint primitive){
+    uint table=prismContactTable();
+    uint count=material[table+1u], links=material[table+2u];
+    uint owners=table+5u+count+links+2u+count;
+    uint owner=owners+3u*primitive;
+    ivec2 section=ivec2(material[owner],material[owner+2u]);
+    ivec2 center=ivec2(floor(camera.eyeFov.xz/16.));
+    ivec2 diff=abs(section-center);
+    if(max(diff.x,diff.y)>1)return false;
+#ifdef PRISM_NATIVE_EDIT
+    if(camera.seed>=28u){
+        uint deletion=owners+3u*count;
+        for(uint k=0u;k<material[deletion];k++)
+            if(material[deletion+1u+k]==primitive)return false;
+    }
+#endif
+    return true;
+}
+#endif
 uint prismPriority(uint primitive,uint materialId,uint rankBase){
     uint layer=PRISM_MATERIAL_WORD(4u+8u*materialId+3u);
     return (layer<<30u)|material[rankBase+primitive];
@@ -202,6 +243,9 @@ void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout 
     uint chosenPriority=prismPriority(h.triangle,h.materialId,ranks);
     for(uint i=begin;i<end;i++){
         uint candidate=material[peers+i];
+#ifdef PRISM_STREAM_REPLAY
+        if(!prismReplayAccept(candidate))continue;
+#endif
         uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*candidate;
         uint candidateMaterial=PRISM_MESH_WORD(at+15u);
         uint candidatePriority=prismPriority(candidate,candidateMaterial,ranks);
@@ -469,6 +513,10 @@ vec3 prismEstimateDiffuseDirect(vec3 p,vec3 normal,vec3 albedo,vec3 randoms){
     }
     uint record=base+4u*min(lower,count-1u);
     uint triangle=PRISM_EMITTER_WORD(record);
+#ifdef PRISM_STREAM_REPLAY
+    // Rejected light proposals carry zero contribution; keep the original PDF for active lights.
+    if(!prismReplayAccept(triangle))return vec3(0);
+#endif
     uint i=4u+10u*PRISM_MESH_WORD(1u)+16u*triangle;
     vec3 a=prismReadMeshVec3(i), b=prismReadMeshVec3(i+3u), c=prismReadMeshVec3(i+6u);
     vec3 n=normalize(cross(b-a,c-a));
