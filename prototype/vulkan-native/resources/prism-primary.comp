@@ -1,4 +1,7 @@
 #version 450
+#ifdef PRISM_HARDWARE_RAYS
+#extension GL_EXT_ray_query : require
+#endif
 layout(local_size_x=8, local_size_y=8) in;
 layout(set=0,binding=0,rgba8) uniform writeonly image2D outputImage;
 layout(std430,set=0,binding=1) readonly buffer Terrain { uint material[]; };
@@ -97,7 +100,47 @@ bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,out PrismMeshH
     return true;
 }
 // The CPU builds balanced binary trees from a uint primitive count; depth < 32.
-bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+#ifdef PRISM_HARDWARE_RAYS
+layout(set=0,binding=9) uniform accelerationStructureEXT prismScene;
+layout(std430,set=0,binding=10) readonly buffer NativePrimitiveMap { uint prismTriangleId[]; };
+
+void prismHardwareSurface(uint id,vec2 bary,out uint materialId,out vec2 uv){
+    uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*id;
+    materialId=PRISM_MESH_WORD(at+15u);
+    uv=prismReadMeshVec2(at+9u)*(1.-bary.x-bary.y)
+        +prismReadMeshVec2(at+11u)*bary.x
+        +prismReadMeshVec2(at+13u)*bary.y;
+}
+bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+    rayQueryEXT rq;
+    // Force all triangles through candidate filtering so alpha holes do not occlude.
+    rayQueryInitializeEXT(rq,prismScene,gl_RayFlagsNoOpaqueEXT,255u,o,minT,d,maxT);
+    while(rayQueryProceedEXT(rq)){
+        if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+        uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,false)
+            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+        uint materialId;
+        vec2 uv;
+        prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,false),materialId,uv);
+        if(prismAcceptSurface(materialId,uv))rayQueryConfirmIntersectionEXT(rq);
+    }
+    if(rayQueryGetIntersectionTypeEXT(rq,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;
+    float t=rayQueryGetIntersectionTEXT(rq,true);
+    if(t>=maxT)return false;
+    uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,true)
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+    uint materialId;
+    vec2 uv;
+    prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,true),materialId,uv);
+    uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*id;
+    vec3 a=prismReadMeshVec3(at);
+    vec3 normal=normalize(cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a));
+    hit=PrismMeshHit(t,dot(d,normal)>0.?-normal:normal,uv,materialId,id,normal);
+    return true;
+}
+#else
+
+bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
     uint count=PRISM_MESH_WORD(1u);
     if(count==0u)return false;
     uint stack[32];
@@ -130,6 +173,54 @@ bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
         }
     }
     return found;
+}
+#endif
+#ifdef PRISM_CONTACTS
+// The contact table contains only same-plane primitives overlapping in their
+// interiors. CUTOUT draws over SOLID on a coplanar accepted texel; same-layer
+// ties use stable source order. No triangle positions or depths are biased.
+uint prismContactTable() {
+    uint emission=2u+material[0]+material[1];
+    uint cloud=emission+material[emission+4u]+4u*material[emission+5u];
+    return cloud+2u+material[cloud]*material[cloud+1u];
+}
+uint prismPriority(uint primitive,uint materialId,uint rankBase){
+    uint layer=PRISM_MATERIAL_WORD(4u+8u*materialId+3u);
+    return (layer<<30u)|material[rankBase+primitive];
+}
+void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout PrismMeshHit h){
+    uint table=prismContactTable(), triCount=material[table+1u], links=material[table+2u];
+    uint begin=material[table+4u+h.triangle], end=material[table+5u+h.triangle];
+    if(begin==end)return;
+    uint peers=table+5u+triCount, ranks=peers+links+2u;
+    // Use the same barycentric recomputation on both backends at these
+    // known overlaps, removing a hardware-vs-software UV rounding variant.
+    float slack=max(.000004,h.t*.000002);
+    float low=max(minT,h.t-slack), high=min(maxT,h.t+slack);
+    PrismMeshHit recomputed;
+    if(prismMeshTriangle(h.triangle,origin,direction,low,high,recomputed))h=recomputed;
+    uint chosenPriority=prismPriority(h.triangle,h.materialId,ranks);
+    for(uint i=begin;i<end;i++){
+        uint candidate=material[peers+i];
+        uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*candidate;
+        uint candidateMaterial=PRISM_MESH_WORD(at+15u);
+        uint candidatePriority=prismPriority(candidate,candidateMaterial,ranks);
+        if(candidatePriority<=chosenPriority)continue;
+        PrismMeshHit next;
+        if(prismMeshTriangle(candidate,origin,direction,low,high,next)){
+            h=next;
+            chosenPriority=candidatePriority;
+        }
+    }
+}
+
+#endif
+bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+    if(!prismMeshTraceRaw(o,d,minT,maxT,hit))return false;
+#ifdef PRISM_CONTACTS
+    prismResolveContact(o,d,minT,maxT,hit);
+#endif
+    return true;
 }
 bool prismAcceptSurface(uint materialId,vec2 uv){
     return prismAcceptOpaqueOrCutout(materialId,uv);

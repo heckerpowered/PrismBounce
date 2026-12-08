@@ -46,6 +46,11 @@ public final class PrimaryWorld implements ClientModInitializer {
     }
     private static Options options;
     private static PrimaryCompute program;
+    private record CapturedScene(int[] words,NativeRayData rays){}
+    private static CapturedScene captured;
+    private static HardwareScene acceleration;
+    private static boolean rayFallback;
+    private static org.lwjgl.vulkan.VkDevice device;
     private static boolean priorRrEnabled;
     private static RayReconstructionGuides guides;
     private static final ArrayDeque<Pending> pending=new ArrayDeque<>();
@@ -79,7 +84,7 @@ public final class PrimaryWorld implements ClientModInitializer {
         return vk;
     }
 
-    private static int[] snapshot(Minecraft mc) throws java.io.IOException {
+    private static CapturedScene snapshot(Minecraft mc) throws java.io.IOException {
         var id=net.minecraft.resources.Identifier.withDefaultNamespace("textures/environment/clouds.png");
         int[] cloudWords;
         try(var in=mc.getResourceManager().getResourceOrThrow(id).open();
@@ -90,12 +95,46 @@ public final class PrimaryWorld implements ClientModInitializer {
             for(int z=0;z<h;z++)for(int x=0;x<w;x++)cloudWords[2+z*w+x]=cloud.getPixel(x,z)>>>24;
         }
         Path scene=options.scene();
-        var packed=NativeEmissionSceneBuffer.pack(
-            Files.readAllBytes(scene.resolve("geometry.pbm")),Files.readAllBytes(scene.resolve("materials.mtl")),
+        byte[] mesh=Files.readAllBytes(scene.resolve("geometry.pbm"));
+        byte[] materials=Files.readAllBytes(scene.resolve("materials.mtl"));
+        NativeRayData rays=null;
+        try{rays=NativeRayData.read(scene,mesh,materials);}
+        catch(java.io.IOException | IllegalArgumentException invalid){
+            if(NativeRayData.mode()==NativeRayData.Mode.RequireHardware)throw invalid;
+            System.out.printf("PRISM_NATIVE_RAYS_METADATA_FALLBACK %s%n",invalid.getMessage());
+        }
+        if(rays!=null)cloudWords=rays.addContacts(cloudWords);
+        var packed=NativeEmissionSceneBuffer.pack(mesh,materials,
             Files.readAllBytes(scene.resolve("emission.pbe")),cloudWords).words();
         var output=new int[packed.remaining()];
         packed.get(output);
-        return output;
+        return new CapturedScene(output,rays);
+    }
+
+    private static PrimaryCompute createRenderer(int w,int h)throws Exception{
+        var mode=NativeRayData.mode();
+        boolean useContacts=captured.rays()!=null;
+        if(mode!=NativeRayData.Mode.Software&&!rayFallback){
+            String unavailable=!useContacts?"scene has no verified section/contact sidecars":
+                !HardwareScene.available(device)?"logical device has no KHR ray query":null;
+            if(unavailable==null){
+                try{
+                    if(acceleration==null)acceleration=new HardwareScene(device,captured.words(),captured.rays().owners());
+                    var renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true);
+                    System.out.println("PRISM_NATIVE_RAYS backend=hardware");
+                    return renderer;
+                }catch(Exception failure){
+                    if(mode==NativeRayData.Mode.RequireHardware ||
+                        failure instanceof PrimaryCompute.VulkanFailure vk && vk.result==org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST)throw failure;
+                    if(acceleration!=null){acceleration.close();acceleration=null;}
+                    unavailable=failure.getMessage();
+                }
+            }
+            if(mode==NativeRayData.Mode.RequireHardware)throw new IllegalStateException(unavailable);
+            System.out.printf("PRISM_NATIVE_RAYS backend=software fallback=%s%n",unavailable);
+            rayFallback=true;
+        }
+        return new PrimaryCompute(device,w,h,captured.words(),null,useContacts);
     }
 
     public static void render(GameRenderer renderer){
@@ -106,13 +145,20 @@ public final class PrimaryWorld implements ClientModInitializer {
             if(target.getColorTexture().getFormat()!=GpuFormat.RGBA8_UNORM ||
                !(target.getColorTexture() instanceof VulkanGpuTexture texture))
                 throw new IllegalStateException("Native PrismBounce requires a Vulkan RGBA8 target");
-            if(program!=null && (world!=mc.level || width!=target.width || height!=target.height))release();
+            if(world!=null&&world!=mc.level)release();
+            if(program!=null && (width!=target.width || height!=target.height))releaseDraw();
             var vk=encoder();
             var cmd=vk.allocateAndBeginTransientCommandBuffer();
-            if(program==null){
-                program=new PrimaryCompute(cmd.getDevice(),target.width,target.height,snapshot(mc));
+            if(captured!=null&&device!=cmd.getDevice())release();
+            if(captured==null){
+                device=cmd.getDevice();
+                captured=snapshot(mc);
                 priorRrEnabled=RayReconstruction.enabled;
-                world=mc.level;width=target.width;height=target.height;frame=0;
+                world=mc.level;
+            }
+            if(program==null){
+                program=createRenderer(target.width,target.height);
+                width=target.width;height=target.height;frame=0;
             }
             var cam=renderer.mainCamera();
             var state=renderer.gameRenderState().levelRenderState.cameraRenderState;
@@ -143,8 +189,9 @@ public final class PrimaryWorld implements ClientModInitializer {
     }
 
     public static void frameEnd(){
-        if(program==null)return;
+        if(captured==null)return;
         if(!replaceWorld()){release();return;}
+        if(program==null)return;
         if(!disposers.isEmpty()){
             pending.addLast(new Pending(encoder().createFence(),disposers));
             disposers=new ArrayList<>();
@@ -152,13 +199,21 @@ public final class PrimaryWorld implements ClientModInitializer {
         while(!pending.isEmpty()&&pending.peekFirst().fence().awaitCompletion(0))pending.removeFirst().close();
     }
 
-    public static void release(){
+    private static void releaseDraw(){
         if(program==null)return;
         program.waitIdle();
         while(!pending.isEmpty())pending.removeFirst().close();
         disposers.forEach(Runnable::run);disposers.clear();
         RrDisplay.close();program.close();program=null;
-        world=null;guides=null;prevForward=null;
+        guides=null;prevForward=null;
+    }
+
+    public static void release(){
+        if(captured==null)return;
+        releaseDraw();
+        if(acceleration!=null){acceleration.close();acceleration=null;}
+        captured=null;
+        world=null;device=null;rayFallback=false;
         RayReconstruction.enabled=priorRrEnabled;
     }
 }
