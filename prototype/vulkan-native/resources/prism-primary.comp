@@ -2,6 +2,9 @@
 #ifdef PRISM_HARDWARE_RAYS
 #extension GL_EXT_ray_query : require
 #endif
+#ifdef PRISM_CLUSTERS
+#extension GL_NV_cluster_acceleration_structure : require
+#endif
 layout(local_size_x=8, local_size_y=8) in;
 layout(set=0,binding=0,rgba8) uniform writeonly image2D outputImage;
 layout(std430,set=0,binding=1) readonly buffer Terrain { uint material[]; };
@@ -117,8 +120,13 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
     rayQueryInitializeEXT(rq,prismScene,gl_RayFlagsNoOpaqueEXT,255u,o,minT,d,maxT);
     while(rayQueryProceedEXT(rq)){
         if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
+        #ifdef PRISM_CLUSTERS
+        uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,false)
+            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+#else
         uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,false)
             +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+#endif
         uint materialId;
         vec2 uv;
         prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,false),materialId,uv);
@@ -127,8 +135,13 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
     if(rayQueryGetIntersectionTypeEXT(rq,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;
     float t=rayQueryGetIntersectionTEXT(rq,true);
     if(t>=maxT)return false;
+    #ifdef PRISM_CLUSTERS
+    uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,true)
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+#else
     uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,true)
         +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+#endif
     uint materialId;
     vec2 uv;
     prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,true),materialId,uv);

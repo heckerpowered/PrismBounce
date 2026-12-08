@@ -8,6 +8,8 @@ import org.lwjgl.vulkan.*;
 import org.joml.Vector3fc;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.KHRAccelerationStructure.*;
+import static org.lwjgl.vulkan.KHRRayTracingPipeline.*;
+import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static org.lwjgl.util.shaderc.Shaderc.*;
 
 final class PrimaryCompute implements AutoCloseable {
@@ -19,19 +21,32 @@ final class PrimaryCompute implements AutoCloseable {
     private final int width,height;
     private final long image,imageMemory,view,voxels,voxelMemory,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
     private boolean first=true;
+    private final int[] imageFamilies;
+    private final PathDispatch dispatch;
+    private final int shaderStage,pipelineStage,bindPoint;
+    private RayGenDispatch rayGen;
     private record Guide(long image,long memory,long view,int format,int bytesPerPixel){}
     private final Guide[] guide=new Guide[6];
     private static final int PROBE_BYTES=3*144*8*4;
 
-    PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts) throws Exception {
+    PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch) throws Exception {
+        this(device,width,height,map,hardware,contacts,dispatch,new int[0]);
+    }
+
+    PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch,int[] imageFamilies) throws Exception {
+        this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
-        this.hardware=hardware;this.contacts=contacts;
+        this.hardware=hardware;this.contacts=contacts;this.dispatch=dispatch;
+        this.shaderStage=dispatch.isRayGen()?VK_SHADER_STAGE_RAYGEN_BIT_KHR:VK_SHADER_STAGE_COMPUTE_BIT;
+        this.pipelineStage=dispatch.isRayGen()?VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR:VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        this.bindPoint=dispatch.isRayGen()?VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR:VK_PIPELINE_BIND_POINT_COMPUTE;
         try(var s=MemoryStack.stackPush()) {
             int bindingCount=hardware==null?9:11;
             LongBuffer out=s.mallocLong(1);
             var img=VkImageCreateInfo.calloc(s).sType$Default().imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                 .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
                 .usage(VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            share(img,s);
             img.extent().set(width,height,1);
             check(vkCreateImage(device,img,null,out),"image");
             image=out.get(0);
@@ -71,30 +86,33 @@ final class PrimaryCompute implements AutoCloseable {
             vkGetBufferMemoryRequirements(device,probe,req);
             probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
+            int asDescriptorType=hardware!=null&&hardware.partitioned()?VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV:
+                VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             var bindings=VkDescriptorSetLayoutBinding.calloc(bindingCount,s);
-            bindings.get(0).binding(0).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
-            bindings.get(1).binding(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
-            bindings.get(2).binding(2).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
-            for(int i=0;i<guide.length;i++)bindings.get(i+3).binding(i+3).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
+            bindings.get(0).binding(0).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(shaderStage);
+            bindings.get(1).binding(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
+            bindings.get(2).binding(2).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
+            for(int i=0;i<guide.length;i++)bindings.get(i+3).binding(i+3).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(shaderStage);
             if(hardware!=null){
-                bindings.get(9).binding(9).descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
-                bindings.get(10).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
+                bindings.get(9).binding(9).descriptorType(asDescriptorType).descriptorCount(1).stageFlags(shaderStage);
+                bindings.get(10).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             }
             check(vkCreateDescriptorSetLayout(device,VkDescriptorSetLayoutCreateInfo.calloc(s).sType$Default().pBindings(bindings),null,out),"descriptor layout");
             layout=out.get(0);
             handles.add(()->vkDestroyDescriptorSetLayout(device,layout,null));
             var push=VkPushConstantRange.calloc(1,s);
-            push.get(0).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(120);
+            push.get(0).stageFlags(shaderStage).offset(0).size(120);
             check(vkCreatePipelineLayout(device,VkPipelineLayoutCreateInfo.calloc(s).sType$Default()
                 .pSetLayouts(s.longs(layout)).pPushConstantRanges(push),null,out),"pipeline layout");
             pipelineLayout=out.get(0);
             handles.add(()->vkDestroyPipelineLayout(device,pipelineLayout,null));
             pipeline=compile(s);
-            handles.add(()->vkDestroyPipeline(device,pipeline,null));
+            if(rayGen!=null)handles.add(rayGen::close);
+            else handles.add(()->vkDestroyPipeline(device,pipeline,null));
             var sizes=VkDescriptorPoolSize.calloc(hardware==null?2:3,s);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(7);
             sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(hardware==null?2:3);
-            if(hardware!=null)sizes.get(2).type(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
+            if(hardware!=null)sizes.get(2).type(asDescriptorType).descriptorCount(1);
             check(vkCreateDescriptorPool(device,VkDescriptorPoolCreateInfo.calloc(s).sType$Default()
                 .maxSets(1).pPoolSizes(sizes),null,out),"descriptor pool");
             pool=out.get(0);
@@ -117,10 +135,13 @@ final class PrimaryCompute implements AutoCloseable {
                 writes.get(i+3).sType$Default().dstSet(set).dstBinding(i+3).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).pImageInfo(g);
             }
             if(hardware!=null){
-                var acceleration=VkWriteDescriptorSetAccelerationStructureKHR.calloc(s).sType$Default()
-                    .pAccelerationStructures(s.longs(hardware.descriptor()));
-                writes.get(9).sType$Default().dstSet(set).dstBinding(9).descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-                    .descriptorCount(1).pNext(acceleration.address());
+                long acceleration=hardware.partitioned()
+                    ?VkWriteDescriptorSetPartitionedAccelerationStructureNV.calloc(s).sType$Default()
+                        .pAccelerationStructures(s.longs(hardware.descriptor())).address()
+                    :VkWriteDescriptorSetAccelerationStructureKHR.calloc(s).sType$Default()
+                        .pAccelerationStructures(s.longs(hardware.descriptor())).address();
+                writes.get(9).sType$Default().dstSet(set).dstBinding(9).descriptorType(asDescriptorType)
+                    .descriptorCount(1).pNext(acceleration);
                 var primitiveMap=VkDescriptorBufferInfo.calloc(1,s);
                 primitiveMap.get(0).buffer(hardware.primitiveMap()).offset(0).range(hardware.primitiveMapBytes());
                 writes.get(10).sType$Default().dstSet(set).dstBinding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
@@ -133,12 +154,17 @@ final class PrimaryCompute implements AutoCloseable {
         }
     }
 
+    private void share(VkImageCreateInfo info,MemoryStack s){
+        if(imageFamilies.length==2)info.sharingMode(VK_SHARING_MODE_CONCURRENT).pQueueFamilyIndices(s.ints(imageFamilies));
+    }
+
     private Guide newGuide(MemoryStack s,int format,int stride) {
         var out=s.mallocLong(1);
         var info=VkImageCreateInfo.calloc(s).sType$Default().imageType(VK_IMAGE_TYPE_2D).format(format)
             .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
             .usage(VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_SAMPLED_BIT)
             .sharingMode(VK_SHARING_MODE_EXCLUSIVE).initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+        share(info,s);
         info.extent().set(width,height,1);
         check(vkCreateImage(device,info,null,out),"guide image");
         long imageHandle=out.get(0);
@@ -171,29 +197,41 @@ final class PrimaryCompute implements AutoCloseable {
 
     private long compile(MemoryStack s) throws Exception {
         final String source;
-        try(var in=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")) {
-            if(in==null)throw new IllegalStateException("Missing path tracing kernel");
-            source=new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
+            if(input==null)throw new IllegalStateException("Missing path tracing kernel");
+            source=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
         }
+        String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
+        String name=dispatch.isRayGen()?"prism-primary.rgen":"prism-primary.comp";
+        return compileModule(s,active,name,hardware!=null,dispatch.isRayGen());
+    }
+
+    private long compileModule(MemoryStack s,String source,String name,boolean vulkan12,boolean rayGeneration) {
         var out=s.mallocLong(1);
         long compiler=shaderc_compiler_initialize();
         if(compiler==0)throw new IllegalStateException("No shaderc");
         long result=0,options=0;
         try {
-            String header=hardware==null?"#version 450":"#version 460\n#define PRISM_HARDWARE_RAYS 1";
-            if(contacts)header+="\n#define PRISM_CONTACTS 1";
-            String active=source.replace("#version 450",header);
-            if(hardware!=null){
+            if(vulkan12){
                 options=shaderc_compile_options_initialize();
                 if(options==0)throw new IllegalStateException("No shaderc options");
                 shaderc_compile_options_set_target_env(options,shaderc_target_env_vulkan,shaderc_env_version_vulkan_1_2);
             }
-            result=shaderc_compile_into_spv(compiler,active,shaderc_compute_shader,"prism-primary.comp","main",options);
+            var sourceBytes=MemoryUtil.memUTF8(source,false);
+            try {
+                result=shaderc_compile_into_spv(compiler,sourceBytes,rayGeneration?shaderc_raygen_shader:shaderc_compute_shader,s.UTF8(name),s.UTF8("main"),options);
+            } finally {
+                MemoryUtil.memFree(sourceBytes);
+            }
             if(result==0 || shaderc_result_get_compilation_status(result)!=shaderc_compilation_status_success)
                 throw new IllegalStateException(result==0?"No shader result":shaderc_result_get_error_message(result));
             check(vkCreateShaderModule(device,VkShaderModuleCreateInfo.calloc(s).sType$Default().pCode(shaderc_result_get_bytes(result)),null,out),"shader module");
             long module=out.get(0);
             try {
+                if(rayGeneration){
+                    rayGen=new RayGenDispatch(device,pipelineLayout,module,width,height);
+                    return rayGen.pipeline();
+                }
                 var pipes=VkComputePipelineCreateInfo.calloc(1,s);
                 pipes.get(0).sType$Default().layout(pipelineLayout).basePipelineIndex(-1).stage()
                     .sType$Default().stage(VK_SHADER_STAGE_COMPUTE_BIT).module(module).pName(s.UTF8("main"));
@@ -205,6 +243,12 @@ final class PrimaryCompute implements AutoCloseable {
 
     void record(VkCommandBuffer cmd,long destination,float x,float y,float z,float halfFov,
                 Vector3fc forward,Vector3fc right,Vector3fc up,float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale) {
+        recordTrace(cmd,x,y,z,halfFov,forward,right,up,px,py,pz,prevFov,prevForward,index,near,far,cloudBase,drift,seed,samples,skyScale);
+        copyToMain(cmd,destination);
+    }
+
+    void recordTrace(VkCommandBuffer cmd,float x,float y,float z,float halfFov,Vector3fc forward,Vector3fc right,Vector3fc up,
+        float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale){
         try(var s=MemoryStack.stackPush()){
             if(hardware!=null)hardware.recordOnce(cmd);
             var start=VkImageMemoryBarrier.calloc(1+guide.length,s);
@@ -215,7 +259,7 @@ final class PrimaryCompute implements AutoCloseable {
                     .subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1);
             }
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,null,null,start);
+                pipelineStage,0,null,null,start);
             first=false;
             var pc=s.malloc(120);
             pc.putFloat(x).putFloat(y).putFloat(z).putFloat(halfFov);
@@ -223,12 +267,18 @@ final class PrimaryCompute implements AutoCloseable {
             pc.putFloat(px).putFloat(py).putFloat(pz).putFloat(prevFov);
             vector(pc,prevForward,(float)width/height);
             pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale).flip();
-            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipeline);
-            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-            vkCmdPushConstants(cmd,pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,pc);
-            vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
-            if(index>=0 && index<3)barrier(cmd,s,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            vkCmdBindPipeline(cmd,bindPoint,pipeline);
+            vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
+            vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
+            if(rayGen==null)vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
+            else rayGen.record(cmd,s,width,height);
+            if(index>=0 && index<3)barrier(cmd,s,pipelineStage,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+        }
+    }
+
+    void copyToMain(VkCommandBuffer cmd,long destination){
+        try(var s=MemoryStack.stackPush()){
             barrier(cmd,s,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
 

@@ -45,7 +45,17 @@ public final class PrimaryWorld implements ClientModInitializer {
         void close(){fence.close();disposers.forEach(Runnable::run);}
     }
     private static Options options;
-    private static PrimaryCompute program;
+    private static PrimaryCompute program,alternate;
+    private static AsyncRrTimeline async;
+    private static boolean lastRequested,displayedThisFrame,observedNativeRr;
+    private static String asyncBlocked;
+
+    static String asyncStatus(){
+        if(async!=null)return "on (next-frame PT on independent compute)";
+        if(!AsyncRrOptions.requested())return "off";
+        if(asyncBlocked!=null)return "synchronous ("+asyncBlocked+")";
+        return "synchronous (waiting for native RR)";
+    }
     private record CapturedScene(int[] words,NativeRayData rays){}
     private static CapturedScene captured;
     private static HardwareScene acceleration;
@@ -119,13 +129,24 @@ public final class PrimaryWorld implements ClientModInitializer {
                 !HardwareScene.available(device)?"logical device has no KHR ray query":null;
             if(unavailable==null){
                 try{
-                    if(acceleration==null)acceleration=new HardwareScene(device,captured.words(),captured.rays().owners());
-                    var renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true);
-                    System.out.println("PRISM_NATIVE_RAYS backend=hardware");
+                    if(acceleration==null)acceleration=buildHardwareScene();
+                    var caps=device.getCapabilities();
+                    var dispatch=PathDispatch.resolved(true,caps.VK_KHR_ray_tracing_pipeline
+                        &&caps.VK_EXT_ray_tracing_invocation_reorder && caps.vkCmdTraceRaysKHR!=0,RayVariants.requested());
+                    PrimaryCompute renderer;
+                    try{
+                        renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+                    }catch(Exception e){
+                        if(!dispatch.isRayGen()||deviceLost(e))throw e;
+                        System.out.printf("PRISM_SER_FALLBACK dispatch=compute reason=%s%n",e.getMessage());
+                        dispatch=PathDispatch.Compute;
+                        renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+                    }
+                    System.out.printf("PRISM_NATIVE_RAYS backend=hardware dispatch=%s clustered=%b partitioned=%b%n",
+                        dispatch,acceleration.clustered(),acceleration.partitioned());
                     return renderer;
                 }catch(Exception failure){
-                    if(mode==NativeRayData.Mode.RequireHardware ||
-                        failure instanceof PrimaryCompute.VulkanFailure vk && vk.result==org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST)throw failure;
+                    if(mode==NativeRayData.Mode.RequireHardware || deviceLost(failure))throw failure;
                     if(acceleration!=null){acceleration.close();acceleration=null;}
                     unavailable=failure.getMessage();
                 }
@@ -134,7 +155,81 @@ public final class PrimaryWorld implements ClientModInitializer {
             System.out.printf("PRISM_NATIVE_RAYS backend=software fallback=%s%n",unavailable);
             rayFallback=true;
         }
-        return new PrimaryCompute(device,w,h,captured.words(),null,useContacts);
+        var requested=RayVariants.requested();
+        if(requested.usesAlternateAcceleration())
+            System.out.println("PRISM_AS_FALLBACK reason=software backend cannot use CLAS or PTLAS");
+        return new PrimaryCompute(device,w,h,captured.words(),null,useContacts,PathDispatch.resolved(false,false,requested));
+    }
+
+    private static HardwareScene buildHardwareScene(){
+        var requested=RayVariants.requested();
+        var caps=device.getCapabilities();
+        var active=requested.supportedBy(
+            caps.VK_NV_cluster_acceleration_structure && caps.vkGetClusterAccelerationStructureBuildSizesNV!=0
+                && caps.vkCmdBuildClusterAccelerationStructureIndirectNV!=0,
+            caps.VK_NV_partitioned_acceleration_structure && caps.vkGetPartitionedAccelerationStructuresBuildSizesNV!=0
+                && caps.vkCmdBuildPartitionedAccelerationStructuresNV!=0);
+        if(requested.clustered()&&!active.clustered())
+            System.out.println("PRISM_CLAS_FALLBACK reason=logical-device feature or commands unavailable");
+        if(requested.partitioned()&&!active.partitioned())
+            System.out.println("PRISM_PTLAS_FALLBACK reason=logical-device feature or commands unavailable");
+        try{
+            return new HardwareScene(device,captured.words(),captured.rays().owners(),active);
+        }catch(RuntimeException e){
+            if(!active.usesAlternateAcceleration()||deviceLost(e))throw e;
+            System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=%s%n",e.getMessage());
+            return new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+        }
+    }
+
+    private static boolean deviceLost(Exception reason){
+        return reason instanceof PrimaryCompute.VulkanFailure vk && vk.result==org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST;
+    }
+
+    private static boolean frameGeneration(){
+        var controls=me.snowmii.dlss.client.ClientRuntime.active().activeControls();
+        return controls!=null && controls.getFrameGenerationEnabled();
+    }
+
+    private static boolean activateAsync(com.mojang.renderpearl.backend.vulkan.VulkanDevice vkDevice,int w,int h) throws Exception {
+        String reason=NativeRayData.mode()==NativeRayData.Mode.Software||rayFallback||captured.rays()==null||
+            !HardwareScene.available(device)?"native Vulkan hardware ray queries unavailable":AsyncRrTimeline.unavailable(vkDevice);
+        String requestedConflict=asyncAccelerationConflict();
+        if(requestedConflict!=null)reason=requestedConflict;
+        else if(System.getProperty("prism.java.scene.mode")!=null || Boolean.getBoolean("prism.sharc") ||
+                Boolean.getBoolean("prism.rt.dynamic"))reason="experimental scene/cache/backend not admitted";
+        if(frameGeneration())reason="disable DLSS Frame Generation before enabling async RR";
+        if(reason!=null){blockAsync(reason);return false;}
+        releaseDraw();
+        // HardwareScene allocations are exclusive to the producing queue. Never reuse the
+        // old graphics allocation from compute (or vice versa) across a mode switch.
+        closeAcceleration();
+        try{
+            async=new AsyncRrTimeline(vkDevice);
+            acceleration=new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+            var families=async.imageFamilies();
+            program=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,PathDispatch.Compute,families);
+            alternate=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,PathDispatch.Compute,families);
+            RayReconstruction.requestHistoryReset();
+            System.out.println("PRISM_ASYNC_RR effective=on nextFrameOverlap=true buffers=2");
+            return true;
+        }catch(Exception failure){
+            if(failure instanceof PrimaryCompute.VulkanFailure error && error.result==org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST)
+                throw failure;
+            releaseDraw();
+            closeAcceleration();
+            blockAsync(failure.getMessage()==null?failure.getClass().getSimpleName():failure.getMessage());
+            return false;
+        }
+    }
+
+    private static String asyncAccelerationConflict(){
+        return AsyncRrPlan.accelerationConflict(RayVariants.requested(),PathDispatch.selected());
+    }
+
+    private static void blockAsync(String reason){
+        asyncBlocked=reason;
+        System.out.printf("PRISM_ASYNC_RR effective=off reason=%s%n",reason);
     }
 
     public static void render(GameRenderer renderer){
@@ -146,20 +241,44 @@ public final class PrimaryWorld implements ClientModInitializer {
                !(target.getColorTexture() instanceof VulkanGpuTexture texture))
                 throw new IllegalStateException("Native PrismBounce requires a Vulkan RGBA8 target");
             if(world!=null&&world!=mc.level)release();
-            if(program!=null && (width!=target.width || height!=target.height))releaseDraw();
+            if(program!=null && (width!=target.width || height!=target.height)){
+                boolean wasAsync=async!=null;
+                releaseDraw();
+                if(wasAsync)closeAcceleration();
+            }
             var vk=encoder();
-            var cmd=vk.allocateAndBeginTransientCommandBuffer();
-            if(captured!=null&&device!=cmd.getDevice())release();
+            var vkDevice=((prism.primary.mixin.EncoderDevice)vk).prismPrefixDevice();
+            if(captured!=null&&device!=vkDevice.vkDevice())release();
             if(captured==null){
-                device=cmd.getDevice();
+                device=vkDevice.vkDevice();
                 captured=snapshot(mc);
                 priorRrEnabled=RayReconstruction.enabled;
                 world=mc.level;
             }
+            var requested=AsyncRrOptions.requested();
+            if(requested!=lastRequested){
+                lastRequested=requested;
+                asyncBlocked=null;
+            }
+            if(async!=null && (!requested || !displayedThisFrame || frameGeneration())){
+                if(requested)blockAsync(frameGeneration()?"DLSS Frame Generation was enabled":"native RR did not publish the previous frame");
+                else System.out.println("PRISM_ASYNC_RR effective=off reason=requested");
+                releaseDraw();
+                closeAcceleration();
+                RayReconstruction.requestHistoryReset();
+            }
+            if(requested&&asyncBlocked==null){
+                String conflict=asyncAccelerationConflict();
+                if(conflict!=null)blockAsync(conflict);
+            }
+            boolean changeToAsync=async==null && requested && observedNativeRr && asyncBlocked==null;
+            if(changeToAsync)activateAsync(vkDevice,target.width,target.height);
             if(program==null){
                 program=createRenderer(target.width,target.height);
-                width=target.width;height=target.height;frame=0;
+                frame=0;
             }
+            width=target.width;height=target.height;
+            displayedThisFrame=false;
             var cam=renderer.mainCamera();
             var state=renderer.gameRenderState().levelRenderState.cameraRenderState;
             var forward=new Vector3f(cam.forwardVector());
@@ -176,14 +295,31 @@ public final class PrimaryWorld implements ClientModInitializer {
             boolean reset=prevForward==null;
             if(reset){prevForward=forward;prevX=x;prevY=y;prevZ=z;prevFov=fov;}
             float cloudBase=cam.attributeProbe().getValue(net.minecraft.world.attribute.EnvironmentAttributes.CLOUD_HEIGHT,0f)-(float)options.oy();
-            program.record(cmd,texture.vkImage(),x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
-                prevForward,-1,near,far,cloudBase,0f,++frame,options.samples(),options.skyScale());
+            var cmd=vk.allocateAndBeginTransientCommandBuffer();
+            ++frame;
+            var trace=program;
+            if(async==null){
+                trace.record(cmd,texture.vkImage(),x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
+                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+            }else{
+                long sequence=async.nextFrame();
+                if(AsyncRrPlan.slot(sequence)==1)trace=alternate;
+                var prefix=async.begin();
+                trace.recordTrace(prefix,x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
+                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+                async.enqueue(vk,prefix,sequence);
+                trace.copyToMain(cmd,texture.vkImage());
+            }
             prevForward=forward;prevX=x;prevY=y;prevZ=z;prevFov=fov;
             PrimaryCompute.check(vkEndCommandBuffer(cmd),"end native path trace command buffer");
             vk.execute(cmd);
-            guides=new RayReconstructionGuides(program.binding(0),program.binding(1),program.binding(2),program.binding(3),
-                (buffer,src,dst,w,h)->disposers.add(RrDisplay.record(buffer,src,dst,w,h)),
-                new ImageBinding(0,0,0),reset,program.binding(4),null,null);
+            guides=new RayReconstructionGuides(trace.binding(0),trace.binding(1),trace.binding(2),trace.binding(3),
+                (buffer,src,dst,w,h)->{
+                    disposers.add(RrDisplay.record(buffer,src,dst,w,h));
+                    displayedThisFrame=true;
+                    observedNativeRr=true;
+                },
+                new ImageBinding(0,0,0),reset,trace.binding(4),null,null);
             RayReconstruction.enabled=true;
         }catch(Exception e){throw new IllegalStateException("Native PrismBounce render failed",e);}
     }
@@ -192,6 +328,7 @@ public final class PrimaryWorld implements ClientModInitializer {
         if(captured==null)return;
         if(!replaceWorld()){release();return;}
         if(program==null)return;
+        if(async!=null)async.retire(encoder());
         if(!disposers.isEmpty()){
             pending.addLast(new Pending(encoder().createFence(),disposers));
             disposers=new ArrayList<>();
@@ -200,18 +337,30 @@ public final class PrimaryWorld implements ClientModInitializer {
     }
 
     private static void releaseDraw(){
-        if(program==null)return;
-        program.waitIdle();
+        if(program==null && async==null)return;
+        if(async!=null){
+            var vk=encoder();
+            if(async.retire(vk))vk.submit();
+        }
+        PrimaryCompute.check(org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(device),"wait for native renderer");
         while(!pending.isEmpty())pending.removeFirst().close();
         disposers.forEach(Runnable::run);disposers.clear();
-        RrDisplay.close();program.close();program=null;
+        RrDisplay.close();
+        if(alternate!=null){alternate.close();alternate=null;}
+        if(program!=null){program.close();program=null;}
+        if(async!=null){async.close();async=null;}
         guides=null;prevForward=null;
+    }
+
+    private static void closeAcceleration(){
+        if(acceleration!=null){acceleration.close();acceleration=null;}
     }
 
     public static void release(){
         if(captured==null)return;
         releaseDraw();
-        if(acceleration!=null){acceleration.close();acceleration=null;}
+        closeAcceleration();
+        asyncBlocked=null;displayedThisFrame=false;observedNativeRr=false;
         captured=null;
         world=null;device=null;rayFallback=false;
         RayReconstruction.enabled=priorRrEnabled;

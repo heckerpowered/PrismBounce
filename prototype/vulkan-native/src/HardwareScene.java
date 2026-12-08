@@ -7,6 +7,8 @@ import org.lwjgl.vulkan.*;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK12.*;
 import static org.lwjgl.vulkan.KHRAccelerationStructure.*;
+import static org.lwjgl.vulkan.NVClusterAccelerationStructure.*;
+import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static prism.primary.PrimaryCompute.check;
 
 /** Builds one triangle BLAS per spatial section and an instance TLAS on the render queue. */
@@ -14,13 +16,24 @@ final class HardwareScene implements AutoCloseable {
     private record Buffer(long handle,long memory,long size,long address,long allocated) {}
     private record Acceleration(long handle,long address,Buffer storage,long scratchBytes) {}
     private record Section(int x,int y,int z) {}
-    private record Batch(int first,int vertices,Acceleration acceleration) {}
+    private record Batch(int first,int vertices,Acceleration acceleration,Section section) {}
+    private record Partition(int x,int z) {}
+    private record Span(int first,int count) {}
     private final VkDevice device;
     private final List<Buffer> buffers=new ArrayList<>();
     private final List<Acceleration> structures=new ArrayList<>();
     private final List<Batch> batches=new ArrayList<>();
     private Buffer vertices, remap, instances, scratch;
     private Acceleration top;
+    private final boolean clustered;
+    private final boolean partitioned;
+    private Buffer partitionedTop,partitionedInstances,partitionedCommand,partitionedCommandCount;
+    private int partitionCount,maxPartitionInstances;
+    private Buffer clusterIndices,clusterArgs,clusterRefs,clusterStorage;
+    private Buffer clusterBottomArgs,clusterBottomRefs,clusterBottomStorage;
+    private Buffer clusterCountBuffer,clusterBottomCountBuffer;
+    private int clusterScratchAlignment,clusterStorageAlignment,clusterBottomStorageAlignment;
+    private int clusterCount,clusterCapacity,maxClustersPerBottom,totalClusterTriangles;
     private long scratchAddress;
     private boolean recorded;
 
@@ -29,8 +42,10 @@ final class HardwareScene implements AutoCloseable {
             && device.getCapabilities().VK_KHR_ray_query;
     }
 
-    HardwareScene(VkDevice device,int[] map,IntBuffer owners) {
+    HardwareScene(VkDevice device,int[] map,IntBuffer owners,RayVariants variants) {
         this.device=device;
+        this.clustered=variants.clustered();
+        this.partitioned=variants.partitioned();
         try(var s=MemoryStack.stackPush()){
             if(map[2]!=0x314d4250)throw new IllegalArgumentException("Expected PBM1 input");
             int triangleCount=map[4], triangleOffset=Math.addExact(6,Math.multiplyExact(10,map[3]));
@@ -51,7 +66,8 @@ final class HardwareScene implements AutoCloseable {
             int input=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             vertices=buffer(s,36L*triangleCount,input,true);
             remap=buffer(s,4L*triangleCount,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,true);
-            instances=buffer(s,(long)VkAccelerationStructureInstanceKHR.SIZEOF*groups.size(),input,true);
+            instances=buffer(s,(long)VkAccelerationStructureInstanceKHR.SIZEOF*groups.size(),
+                input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
             long biggest=0;
             int first=0;
             try(var maps=MemoryStack.stackPush()){
@@ -76,16 +92,16 @@ final class HardwareScene implements AutoCloseable {
                                     }
                                 }
                                 try(var t=MemoryStack.stackPush()){
-                                    var child=create(t,triangles(t,first,indices.size()),indices.size(),false);
-                                    biggest=Math.max(biggest,child.scratchBytes);
-                                    batches.add(new Batch(first,indices.size(),child));
+                                    var child=clustered?null:create(t,triangles(t,first,indices.size()),indices.size(),false);
+                                    if(child!=null)biggest=Math.max(biggest,child.scratchBytes);
+                                    batches.add(new Batch(first,indices.size(),child,section));
                                     var tr=instance.transform();
                                     for(int i=0;i<12;i++)tr.matrix(i,0f);
                                     tr.matrix(0,1f).matrix(5,1f).matrix(10,1f);
                                     tr.matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
                                     instance.instanceCustomIndex(first).mask(255).instanceShaderBindingTableRecordOffset(0)
                                         .flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
-                                        .accelerationStructureReference(child.address);
+                                        .accelerationStructureReference(child==null?0:child.address);
                                     data.position(data.position()+VkAccelerationStructureInstanceKHR.SIZEOF);
                                     if(data.hasRemaining())instance=VkAccelerationStructureInstanceKHR.create(MemoryUtil.memAddress(data));
                                 }
@@ -95,15 +111,200 @@ final class HardwareScene implements AutoCloseable {
                     } finally { vkUnmapMemory(device,remap.memory); }
                 } finally { vkUnmapMemory(device,vertices.memory); }
             }
-            top=create(s,instanceGeometry(s),batches.size(),true);
-            int alignment=props.minAccelerationStructureScratchOffsetAlignment();
-            scratch=buffer(s,Math.max(biggest,top.scratchBytes)+alignment-1L,
+            if(clustered)biggest=Math.max(biggest,prepareClusters(s,triangleCount,input));
+            long topScratch;
+            if(partitioned)topScratch=preparePartitionedTop(s,input);
+            else{
+                top=create(s,instanceGeometry(s),batches.size(),true);
+                topScratch=top.scratchBytes;
+            }
+            int alignment=Math.max(props.minAccelerationStructureScratchOffsetAlignment(),clusterScratchAlignment);
+            scratch=buffer(s,Math.max(biggest,topScratch)+alignment-1L,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
-            scratchAddress=(scratch.address+alignment-1L)&-((long)alignment);
+            scratchAddress=align(scratch.address,alignment);
             System.out.printf("PRISM_RT_PREPARED BLAS=%d TLAS=1 triangles=%d scratchBytes=%d allocationsBytes=%d ASBytes=%d%n",
                 batches.size(),triangleCount,scratch.size,buffers.stream().mapToLong(Buffer::allocated).sum(),
                 structures.stream().mapToLong(item->item.storage.allocated).sum());
         } catch(RuntimeException | Error e){close();throw e;}
+    }
+
+    private List<Span> splitBatch(Batch batch){
+        var spans=new ArrayList<Span>();
+        for(int i=0;i<batch.vertices;i+=clusterCapacity)
+            spans.add(new Span(batch.first+i,Math.min(clusterCapacity,batch.vertices-i)));
+        return spans;
+    }
+
+    private void writeCluster(VkClusterAccelerationStructureBuildTriangleClusterInfoNV item,Span span){
+        item.clusterID(span.first).clusterFlags(0).triangleCount(span.count).vertexCount(3*span.count)
+            .positionTruncateBitCount(0).indexType(VK_CLUSTER_ACCELERATION_STRUCTURE_INDEX_FORMAT_8BIT_NV)
+            .indexBufferStride((short)1).vertexBufferStride((short)12)
+            .indexBuffer(clusterIndices.address).vertexBuffer(vertices.address+36L*span.first);
+    }
+    private static long align(long ptr,int alignment){return (ptr+alignment-1L)&-((long)alignment);}
+    private Buffer indirectBuffer(MemoryStack s,long size,int input,boolean host){
+        return buffer(s,size,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host);
+    }
+    private Buffer integerBuffer(MemoryStack s,int v,int input){
+        var buffer=indirectBuffer(s,4,input,true);
+        var ptr=map(s,buffer);
+        try{ptr.putInt(v);}finally{vkUnmapMemory(device,buffer.memory);}
+        return buffer;
+    }
+
+    private long prepareClusters(MemoryStack s,int triangles,int input){
+        var cap=device.getCapabilities();
+        if(!cap.VK_NV_cluster_acceleration_structure || cap.vkGetClusterAccelerationStructureBuildSizesNV==0 ||
+            cap.vkCmdBuildClusterAccelerationStructureIndirectNV==0)
+            throw new IllegalStateException("CLAS not enabled on game logical device");
+        var physical=VkPhysicalDeviceClusterAccelerationStructurePropertiesNV.calloc(s).sType$Default();
+        VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
+            VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(physical.address()));
+        var limits=physical;
+        clusterCapacity=Math.min(64,Math.min(limits.maxTrianglesPerCluster(),limits.maxVerticesPerCluster()/3));
+        if(clusterCapacity<=0)throw new IllegalStateException("Invalid cluster limits");
+        clusterScratchAlignment=limits.clusterScratchByteAlignment();
+        clusterStorageAlignment=limits.clusterByteAlignment();
+        clusterBottomStorageAlignment=limits.clusterBottomLevelByteAlignment();
+        for(var batch:batches){
+            int slots=(batch.vertices+clusterCapacity-1)/clusterCapacity;
+            clusterCount=Math.addExact(clusterCount,slots);
+            maxClustersPerBottom=Math.max(maxClustersPerBottom,slots);
+        }
+        totalClusterTriangles=triangles;
+        clusterIndices=indirectBuffer(s,3L*clusterCapacity,input,true);
+        clusterArgs=indirectBuffer(s,(long)clusterCount*VkClusterAccelerationStructureBuildTriangleClusterInfoNV.SIZEOF,input,true);
+        clusterBottomArgs=indirectBuffer(s,(long)batches.size()*VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV.SIZEOF,input,true);
+        clusterCountBuffer=integerBuffer(s,clusterCount,input);
+        clusterBottomCountBuffer=integerBuffer(s,batches.size(),input);
+        clusterRefs=indirectBuffer(s,8L*clusterCount,input,false);
+        clusterBottomRefs=indirectBuffer(s,8L*batches.size(),input|VK_BUFFER_USAGE_TRANSFER_SRC_BIT,false);
+        var indices=map(s,clusterIndices);
+        try{for(int i=0;i<3*clusterCapacity;i++)indices.put((byte)i);}
+        finally{vkUnmapMemory(device,clusterIndices.memory);}
+        var clusterBytes=map(s,clusterArgs);
+        try{
+            var blasBytes=map(s,clusterBottomArgs);
+            try{
+                MemoryUtil.memSet(MemoryUtil.memAddress(clusterBytes),0,clusterBytes.remaining());
+                MemoryUtil.memSet(MemoryUtil.memAddress(blasBytes),0,blasBytes.remaining());
+                var items=VkClusterAccelerationStructureBuildTriangleClusterInfoNV.create(MemoryUtil.memAddress(clusterBytes),clusterCount);
+                var bottoms=VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV.create(MemoryUtil.memAddress(blasBytes),batches.size());
+                int ordinal=0;
+                for(int b=0;b<batches.size();b++){
+                    var batch=batches.get(b);
+                    int firstCluster=ordinal;
+                    for(var span:splitBatch(batch))writeCluster(items.get(ordinal++),span);
+                    bottoms.get(b).clusterReferencesCount(ordinal-firstCluster).clusterReferencesStride(8)
+                        .clusterReferences(clusterRefs.address+8L*firstCluster);
+                }
+            }finally{vkUnmapMemory(device,clusterBottomArgs.memory);}
+        }finally{vkUnmapMemory(device,clusterArgs.memory);}
+        var cs=VkAccelerationStructureBuildSizesInfoKHR.calloc(s).sType$Default();
+        var bs=VkAccelerationStructureBuildSizesInfoKHR.calloc(s).sType$Default();
+        vkGetClusterAccelerationStructureBuildSizesNV(device,clusterInput(s,false),cs);
+        vkGetClusterAccelerationStructureBuildSizesNV(device,clusterInput(s,true),bs);
+        int data=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        clusterStorage=buffer(s,cs.accelerationStructureSize()+clusterStorageAlignment-1L,data,false);
+        clusterBottomStorage=buffer(s,bs.accelerationStructureSize()+clusterBottomStorageAlignment-1L,data,false);
+        System.out.printf("PRISM_CLAS_PREPARED clusters=%d bottoms=%d capacity=%d CLASBytes=%d BLASBytes=%d%n",
+            clusterCount,batches.size(),clusterCapacity,cs.accelerationStructureSize(),bs.accelerationStructureSize());
+        return Math.max(cs.buildScratchSize(),bs.buildScratchSize());
+    }
+
+    private VkClusterAccelerationStructureInputInfoNV clusterInput(MemoryStack s,boolean bottoms) {
+        var info=VkClusterAccelerationStructureInputInfoNV.calloc(s).sType$Default()
+            .maxAccelerationStructureCount(bottoms?batches.size():clusterCount)
+            .flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+            .opType(bottoms?VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_CLUSTERS_BOTTOM_LEVEL_NV:
+                VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV)
+            .opMode(VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV);
+        if(bottoms){
+            info.opInput().pClustersBottomLevel(VkClusterAccelerationStructureClustersBottomLevelInputNV.calloc(s)
+                .sType$Default().maxTotalClusterCount(clusterCount)
+                .maxClusterCountPerAccelerationStructure(maxClustersPerBottom));
+        }else{
+            info.opInput().pTriangleClusters(VkClusterAccelerationStructureTriangleClusterInputNV.calloc(s).sType$Default()
+                .vertexFormat(VK_FORMAT_R32G32B32_SFLOAT).maxGeometryIndexValue(0).maxClusterUniqueGeometryCount(1)
+                .maxClusterTriangleCount(clusterCapacity).maxClusterVertexCount(3*clusterCapacity)
+                .maxTotalTriangleCount(totalClusterTriangles)
+                .maxTotalVertexCount(3*(totalClusterTriangles)).minPositionTruncateBitCount(0));
+        }
+        return info;
+    }
+
+    private void recordClusters(VkCommandBuffer cmd,MemoryStack s,boolean bottom){
+        var source=bottom?clusterBottomArgs:clusterArgs;
+        var target=bottom?clusterBottomRefs:clusterRefs;
+        var data=bottom?clusterBottomStorage:clusterStorage;
+        var count=bottom?clusterBottomCountBuffer:clusterCountBuffer;
+        int sourceStride=bottom?VkClusterAccelerationStructureBuildClustersBottomLevelInfoNV.SIZEOF:
+            VkClusterAccelerationStructureBuildTriangleClusterInfoNV.SIZEOF;
+        int alignment=bottom?clusterBottomStorageAlignment:clusterStorageAlignment;
+        var command=VkClusterAccelerationStructureCommandsInfoNV.calloc(s).sType$Default().input(clusterInput(s,bottom))
+            .dstImplicitData(align(data.address,alignment)).scratchData(scratchAddress).srcInfosCount(count.address);
+        command.srcInfosArray().set(source.address,sourceStride,source.size);
+        command.dstAddressesArray().set(target.address,8,target.size);
+        vkCmdBuildClusterAccelerationStructureIndirectNV(cmd,command);
+    }
+
+    private long preparePartitionedTop(MemoryStack s,int input){
+        var physical=VkPhysicalDevicePartitionedAccelerationStructurePropertiesNV.calloc(s).sType$Default();
+        VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
+            VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(physical.address()));
+        var partitions=new LinkedHashMap<Partition,Integer>();
+        var perPartition=new HashMap<Partition,Integer>();
+        for(var batch:batches){
+            var key=new Partition(Math.floorDiv(batch.section.x,4),Math.floorDiv(batch.section.z,4));
+            partitions.computeIfAbsent(key,ignored->partitions.size());
+            maxPartitionInstances=Math.max(maxPartitionInstances,perPartition.merge(key,1,Integer::sum));
+        }
+        partitionCount=partitions.size();
+        if(partitionCount>physical.maxPartitionCount())throw new IllegalArgumentException("Too many PTLAS partitions");
+        partitionedInstances=buffer(s,(long)batches.size()*VkPartitionedAccelerationStructureWriteInstanceDataNV.SIZEOF,
+            input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
+        partitionedCommand=buffer(s,VkBuildPartitionedAccelerationStructureIndirectCommandNV.SIZEOF,
+            input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,true);
+        partitionedCommandCount=buffer(s,4,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,true);
+        var target=map(s,partitionedInstances);
+        try{
+            var instances=VkPartitionedAccelerationStructureWriteInstanceDataNV.create(MemoryUtil.memAddress(target),batches.size());
+            for(int i=0;i<batches.size();i++){
+                var batch=batches.get(i);
+                var section=batch.section;
+                var dst=instances.get(i);
+                var matrix=dst.transform();
+                for(int c=0;c<12;c++)matrix.matrix(c,0f);
+                matrix.matrix(0,1f).matrix(5,1f).matrix(10,1f)
+                    .matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
+                var key=new Partition(Math.floorDiv(section.x,4),Math.floorDiv(section.z,4));
+                dst.instanceID(batch.first).instanceMask(255).instanceContributionToHitGroupIndex(0)
+                    .instanceFlags(VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE_BIT_NV)
+                    .instanceIndex(i).partitionIndex(partitions.get(key)).accelerationStructure(batch.acceleration==null?0:batch.acceleration.address);
+            }
+        }finally{vkUnmapMemory(device,partitionedInstances.memory);}
+        var commandBytes=map(s,partitionedCommand);
+        try{
+            var command=VkBuildPartitionedAccelerationStructureIndirectCommandNV.create(MemoryUtil.memAddress(commandBytes));
+            command.opType(VK_PARTITIONED_ACCELERATION_STRUCTURE_OP_TYPE_WRITE_INSTANCE_NV).argCount(batches.size());
+            command.argData().startAddress(partitionedInstances.address).strideInBytes(VkPartitionedAccelerationStructureWriteInstanceDataNV.SIZEOF);
+        }finally{vkUnmapMemory(device,partitionedCommand.memory);}
+        var count=map(s,partitionedCommandCount);
+        try{count.putInt(1);}finally{vkUnmapMemory(device,partitionedCommandCount.memory);}
+        var sizes=VkAccelerationStructureBuildSizesInfoKHR.calloc(s).sType$Default();
+        vkGetPartitionedAccelerationStructuresBuildSizesNV(device,partitionedInput(s),sizes);
+        partitionedTop=buffer(s,sizes.accelerationStructureSize(),
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
+        System.out.printf("PRISM_PTLAS_PREPARED partitions=%d maxPerPartition=%d instances=%d bytes=%d%n",
+            partitionCount,maxPartitionInstances,batches.size(),sizes.accelerationStructureSize());
+        return sizes.buildScratchSize();
+    }
+
+    private VkPartitionedAccelerationStructureInstancesInputNV partitionedInput(MemoryStack s){
+        return VkPartitionedAccelerationStructureInstancesInputNV.calloc(s).sType$Default()
+            .flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+            .instanceCount(batches.size()).partitionCount(partitionCount).maxInstancePerPartitionCount(maxPartitionInstances)
+            .maxInstanceInGlobalPartitionCount(0);
     }
 
     private ByteBuffer map(MemoryStack s,Buffer buffer){
@@ -178,12 +379,37 @@ final class HardwareScene implements AutoCloseable {
         return item;
     }
 
-    long descriptor(){return top.handle;}
+    boolean clustered(){return clustered;}
+    boolean partitioned(){return partitioned;}
+    long descriptor(){return partitioned?partitionedTop.address:top.handle;}
     long primitiveMap(){return remap.handle;}
     long primitiveMapBytes(){return remap.size;}
     void recordOnce(VkCommandBuffer cmd){
         if(recorded)return;
-        for(var batch:batches){
+        if(clustered){
+            try(var s=MemoryStack.stackPush()){
+                recordClusters(cmd,s,false);
+                barrier(cmd,s,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR|VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+                recordClusters(cmd,s,true);
+                barrier(cmd,s,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+                var copies=VkBufferCopy.calloc(batches.size(),s);
+                Buffer instanceTarget=partitioned()?partitionedInstances:instances;
+                int instanceStride=partitioned()?VkPartitionedAccelerationStructureWriteInstanceDataNV.SIZEOF:
+                    VkAccelerationStructureInstanceKHR.SIZEOF;
+                int addressField=partitioned()?VkPartitionedAccelerationStructureWriteInstanceDataNV.ACCELERATIONSTRUCTURE:
+                    VkAccelerationStructureInstanceKHR.ACCELERATIONSTRUCTUREREFERENCE;
+                for(int i=0;i<batches.size();i++)copies.get(i).srcOffset(8L*i)
+                    .dstOffset((long)i*instanceStride+addressField).size(8);
+                vkCmdCopyBuffer(cmd,clusterBottomRefs.handle,instanceTarget.handle,copies);
+                var m=VkMemoryBarrier.calloc(1,s);
+                m.get(0).sType$Default().srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,m,null,null);
+                System.out.println("PRISM_CLAS_BUILDS_RECORDED");
+            }
+        }else for(var batch:batches){
             try(var s=MemoryStack.stackPush()){
                 recordBuild(cmd,s,triangles(s,batch.first,batch.vertices),batch.vertices,false,batch.acceleration);
                 barrier(cmd,s,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
@@ -191,8 +417,17 @@ final class HardwareScene implements AutoCloseable {
             }
         }
         try(var s=MemoryStack.stackPush()){
-            recordBuild(cmd,s,instanceGeometry(s),batches.size(),true,top);
-            barrier(cmd,s,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+            if(partitioned()){
+                var build=VkBuildPartitionedAccelerationStructureInfoNV.calloc(s).sType$Default().input(partitionedInput(s))
+                    .srcAccelerationStructureData(0).dstAccelerationStructureData(partitionedTop.address).scratchData(scratchAddress)
+                    .srcInfos(partitionedCommand.address).srcInfosCount(partitionedCommandCount.address);
+                vkCmdBuildPartitionedAccelerationStructuresNV(cmd,build);
+                System.out.println("PRISM_PTLAS_BUILD_RECORDED");
+            }else recordBuild(cmd,s,instanceGeometry(s),batches.size(),true,top);
+            int readers=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+            if(PathDispatch.selected().isRayGen() && device.getCapabilities().VK_KHR_ray_tracing_pipeline)
+                readers|=KHRRayTracingPipeline.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
+            barrier(cmd,s,readers,VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
         }
         recorded=true;
         System.out.println("PRISM_RT_BUILDS_RECORDED");

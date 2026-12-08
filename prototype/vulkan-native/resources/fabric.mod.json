@@ -6,7 +6,8 @@
   "entrypoints": {
     "client": [
       "prism.primary.PrimaryWorld",
-      "prism.primary.BloomOptions"
+      "prism.primary.BloomOptions",
+      "prism.primary.AsyncRrOptions"
     ]
   },
   "mixins": [
