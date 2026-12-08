@@ -1,0 +1,32 @@
+#version 450
+layout(set=0,binding=1,std430) readonly buffer Terrain { uint words[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { vec4 outputValue; };
+layout(local_size_x=1) in;
+#define PRISM_SCENE_WORD(i) words[i]
+#include "native_emission_binding.glsl"
+#include "section_bvh.glsl"
+#include "native_materials.glsl"
+#include "prism_emitters.glsl"
+#include "emission_path.glsl"
+
+bool prismAcceptSurface(uint materialId, vec2 uv) {
+    return prismAcceptOpaqueOrCutout(materialId, uv);
+}
+
+bool prismEmitterOccluded(vec3 origin, vec3 direction, float maxDistance) {
+    PrismMeshHit blocker;
+    return prismMeshTrace(origin, direction, .001, maxDistance, blocker);
+}
+
+void main() {
+    PrismMeshHit hit;
+    vec3 eye = vec3(0, 0, 2), ray = vec3(0, 0, -1);
+    outputValue = vec4(0.);
+    if (!prismMeshTrace(eye, ray, .001, 100., hit)) return;
+    vec3 position = eye + hit.t * ray;
+    PrismEmissionPathState previous = PrismEmissionPathState(eye, 1., true);
+    vec3 emission = prismEmissionHit(previous, true, position, hit.triangleId,
+        hit.materialId, hit.uv, hit.geometricNormal, ray);
+    vec3 direct = prismEmissionNee(position, hit.normal, vec3(1.), vec3(.3, .5, .7), true);
+    outputValue = vec4(emission + direct, 1.);
+}

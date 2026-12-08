@@ -4,7 +4,7 @@
 #endif
 // Alpha, transparency and texture policy belong to the captured material loader.
 bool prismAcceptSurface(uint materialId, vec2 uv);
-struct PrismMeshHit { float t; vec3 normal; vec2 uv; uint materialId; };
+struct PrismMeshHit { float t; vec3 normal; vec2 uv; uint materialId; uint triangleId; vec3 geometricNormal; };
 
 vec3 prismReadMeshVec3(uint i) {
     return uintBitsToFloat(uvec3(PRISM_MESH_WORD(i),PRISM_MESH_WORD(i+1u),PRISM_MESH_WORD(i+2u)));
@@ -43,7 +43,7 @@ bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,out PrismMeshH
     uint materialId=PRISM_MESH_WORD(at+15u);
     if(!prismAcceptSurface(materialId,uv))return false;
     vec3 n=normalize(cross(e,f));
-    hit=PrismMeshHit(distance,dot(d,n)>0.?-n:n,uv,materialId);
+    hit=PrismMeshHit(distance,dot(d,n)>0.?-n:n,uv,materialId,t,n);
     return true;
 }
 // The CPU builds balanced binary trees from a uint primitive count; depth < 32.
