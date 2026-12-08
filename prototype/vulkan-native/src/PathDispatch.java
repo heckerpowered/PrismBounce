@@ -15,7 +15,7 @@ public enum PathDispatch {
     Compute, Ser;
 
     public static PathDispatch selected() {
-        return switch(System.getProperty("prism.rt.dispatch","compute")){
+        return switch(System.getProperty("prism.rt.dispatch","ser")){
             case "compute" -> Compute;
             case "ser" -> Ser;
             default -> throw new IllegalArgumentException("prism.rt.dispatch must be compute or ser");
@@ -24,22 +24,22 @@ public enum PathDispatch {
 
     public boolean isRayGen(){return this!=Compute;}
 
-    static PathDispatch resolved(boolean hardware,boolean logicalSer,RayVariants requested){
+    static PathDispatch resolved(boolean hardware,boolean logicalSer,RayVariants active){
         if(selected()==Compute)return Compute;
         String failure=!hardware?"active backend has no hardware ray query":
-            requested.usesAlternateAcceleration()?"SER is not certified with alternate acceleration structures":
+            active.usesAlternateAcceleration()?"SER is not certified with alternate acceleration structures":
             !logicalSer?"required Vulkan logical-device features were not enabled":null;
         if(failure==null)return Ser;
         System.out.printf("PRISM_SER_FALLBACK dispatch=compute reason=%s%n",failure);
         return Compute;
     }
 
-    static boolean eligibleForSer(boolean hardware,RayVariants requested){
-        return hardware&&!requested.usesAlternateAcceleration();
+    static boolean eligibleForSer(boolean hardware,RayVariants active){
+        return hardware&&!active.usesAlternateAcceleration();
     }
 
-    public FeatureSet enable(FeatureSet current,VulkanPhysicalDevice physical,RayVariants requested){
-        if(!isRayGen()||!eligibleForSer(true,requested))return current;
+    public FeatureSet enable(FeatureSet current,VulkanPhysicalDevice physical,RayVariants active){
+        if(!isRayGen()||!eligibleForSer(true,active))return current;
         var extensions=Set.of(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME,VK_EXT_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME);
         var missing=physical.getMissingExtensions(extensions);
         if(!missing.isEmpty()){
@@ -65,12 +65,17 @@ public enum PathDispatch {
         }
     }
 
+    int swizzleWidth(boolean hardware){
+        int requested=WorkgroupSwizzle.requestedWidth();
+        return hardware&&!isRayGen()?requested:0;
+    }
+
     String shaderSource(String source,boolean hardware,boolean contacts,boolean clustered) {
         if(isRayGen()&&!hardware)throw new IllegalStateException("SER requires hardware KHR ray query");
         String version=hardware?"#version 460\n#define PRISM_HARDWARE_RAYS 1":"#version 450";
         if(contacts)version+="\n#define PRISM_CONTACTS 1";
         if(clustered)version+="\n#define PRISM_CLUSTERS 1";
-        version+=WorkgroupSwizzle.shaderDefine(hardware&&!isRayGen()&&!clustered);
+        version+=WorkgroupSwizzle.shaderDefine(swizzleWidth(hardware));
         if(isRayGen())version+="\n#extension GL_EXT_ray_tracing : require";
         if(this==Ser)version+="\n#extension GL_EXT_shader_invocation_reorder : require";
         source=replaceUnique(source,"#version 450",version);

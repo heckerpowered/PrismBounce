@@ -123,6 +123,9 @@ public final class PrimaryWorld implements ClientModInitializer {
 
     private static PrimaryCompute createRenderer(int w,int h)throws Exception{
         var mode=NativeRayData.mode();
+        var requested=RayVariants.requested();
+        System.out.printf("PRISM_NATIVE_REQUESTED backend=%s dispatch=%s clustered=%b partitioned=%b swizzleWidth=%d asyncRr=%b%n",
+            mode,PathDispatch.selected(),requested.clustered(),requested.partitioned(),WorkgroupSwizzle.requestedWidth(),AsyncRrOptions.requested());
         boolean useContacts=captured.rays()!=null;
         if(mode!=NativeRayData.Mode.Software&&!rayFallback){
             String unavailable=!useContacts?"scene has no verified section/contact sidecars":
@@ -130,21 +133,15 @@ public final class PrimaryWorld implements ClientModInitializer {
             if(unavailable==null){
                 try{
                     if(acceleration==null)acceleration=buildHardwareScene();
-                    var caps=device.getCapabilities();
-                    var dispatch=PathDispatch.resolved(true,caps.VK_KHR_ray_tracing_pipeline
-                        &&caps.VK_EXT_ray_tracing_invocation_reorder && caps.vkCmdTraceRaysKHR!=0,RayVariants.requested());
-                    PrimaryCompute renderer;
                     try{
-                        renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+                        return createHardwareProgram(w,h);
                     }catch(Exception e){
-                        if(!dispatch.isRayGen()||deviceLost(e))throw e;
-                        System.out.printf("PRISM_SER_FALLBACK dispatch=compute reason=%s%n",e.getMessage());
-                        dispatch=PathDispatch.Compute;
-                        renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+                        if(deviceLost(e)||!(acceleration.clustered()||acceleration.partitioned()))throw e;
+                        System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=accelerated pipeline validation failed: %s%n",e.getMessage());
+                        closeAcceleration();
+                        acceleration=new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+                        return createHardwareProgram(w,h);
                     }
-                    System.out.printf("PRISM_NATIVE_RAYS backend=hardware dispatch=%s clustered=%b partitioned=%b%n",
-                        dispatch,acceleration.clustered(),acceleration.partitioned());
-                    return renderer;
                 }catch(Exception failure){
                     if(mode==NativeRayData.Mode.RequireHardware || deviceLost(failure))throw failure;
                     if(acceleration!=null){acceleration.close();acceleration=null;}
@@ -155,10 +152,35 @@ public final class PrimaryWorld implements ClientModInitializer {
             System.out.printf("PRISM_NATIVE_RAYS backend=software fallback=%s%n",unavailable);
             rayFallback=true;
         }
-        var requested=RayVariants.requested();
         if(requested.usesAlternateAcceleration())
             System.out.println("PRISM_AS_FALLBACK reason=software backend cannot use CLAS or PTLAS");
-        return new PrimaryCompute(device,w,h,captured.words(),null,useContacts,PathDispatch.resolved(false,false,requested));
+        PathDispatch dispatch=PathDispatch.resolved(false,false,RayVariants.STANDARD);
+        var renderer=new PrimaryCompute(device,w,h,captured.words(),null,useContacts,dispatch);
+        System.out.printf("PRISM_NATIVE_EFFECTIVE backend=software dispatch=%s clustered=false partitioned=false swizzleWidth=%d%n",
+            dispatch,dispatch.swizzleWidth(false));
+        return renderer;
+    }
+
+    private static PrimaryCompute createHardwareProgram(int w,int h)throws Exception{
+        var caps=device.getCapabilities();
+        var active=new RayVariants(acceleration.clustered(),acceleration.partitioned());
+        var dispatch=PathDispatch.resolved(true,caps.VK_KHR_ray_tracing_pipeline
+            &&caps.VK_EXT_ray_tracing_invocation_reorder && caps.vkCmdTraceRaysKHR!=0,active);
+        PrimaryCompute renderer;
+        try{
+            renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+        }catch(Exception e){
+            if(!dispatch.isRayGen()||deviceLost(e))throw e;
+            System.out.printf("PRISM_SER_FALLBACK dispatch=compute reason=%s%n",e.getMessage());
+            dispatch=PathDispatch.Compute;
+            renderer=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,dispatch);
+        }
+        int swizzle=dispatch.swizzleWidth(true);
+        if(WorkgroupSwizzle.requestedWidth()!=0&&swizzle==0)
+            System.out.println("PRISM_SWIZZLE_FALLBACK reason=workgroup remapping requires hardware Compute");
+        System.out.printf("PRISM_NATIVE_RAYS backend=hardware dispatch=%s clustered=%b partitioned=%b swizzleWidth=%d%n",
+            dispatch,active.clustered(),active.partitioned(),swizzle);
+        return renderer;
     }
 
     private static HardwareScene buildHardwareScene(){

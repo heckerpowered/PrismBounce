@@ -10,10 +10,8 @@ public final class RayGenShaderTest {
     private static final int ENTRY_POINT=15, EXTENSION=10, RAY_GENERATION=5313, GL_COMPUTE=5, REORDER_WITH_HINT=5314;
     public static void main(String[] args) throws Exception {
         var source=Files.readString(Path.of(args[0]));
-        verify(source,PathDispatch.Compute,false,false,false);
-        verify(source,PathDispatch.Compute,true,true,false);
-        verify(source,PathDispatch.Compute,true,true,true);
-        verify(source,PathDispatch.Ser,true,true,false);
+        validateStartupPolicy(source);
+        for(int strip:new int[]{8,16})verifySwizzleCoverage(strip);
         var plain=new RayVariants(false,false);
         var cluster=new RayVariants(true,false);
         var partition=new RayVariants(false,true);
@@ -55,6 +53,60 @@ public final class RayGenShaderTest {
         try{PathDispatch.Ser.shaderSource(source,false,false,false);throw new AssertionError("Accepted software SER");}
         catch(IllegalStateException expected){}
     }
+    private static void validateStartupPolicy(String source){
+        var keys=java.util.List.of("prism.rt.clustered","prism.rt.partitioned","prism.rt.dispatch","prism.swizzle.width");
+        var previous=new java.util.HashMap<String,String>();
+        for(var key:keys){previous.put(key,System.getProperty(key));System.clearProperty(key);}
+        try{
+            var requested=RayVariants.requested();
+            if(!requested.clustered()||!requested.partitioned()||PathDispatch.selected()!=PathDispatch.Ser
+                    ||WorkgroupSwizzle.requestedWidth()!=8||AsyncRrOptions.requested())
+                throw new AssertionError("Hardware requested defaults or async OFF changed");
+            if(PathDispatch.resolved(true,true,requested)!=PathDispatch.Compute
+                    ||PathDispatch.resolved(true,true,requested.supportedBy(false,false))!=PathDispatch.Ser)
+                throw new AssertionError("Prefer available alternate AS, otherwise eligible SER");
+            if(PathDispatch.Compute.swizzleWidth(true)!=8||PathDispatch.Ser.swizzleWidth(true)!=0
+                    ||PathDispatch.Compute.swizzleWidth(false)!=0)
+                throw new AssertionError("Workgroup mapping must stay on hardware compute");
+            verify(source,PathDispatch.Compute,false,false,false);
+            verify(source,PathDispatch.Compute,true,true,false);
+            verify(source,PathDispatch.Compute,true,true,true);
+            verify(source,PathDispatch.Ser,true,true,false);
+            System.setProperty("prism.swizzle.width","16");
+            verify(source,PathDispatch.Compute,true,true,true);
+            System.setProperty("prism.rt.clustered","false");
+            System.setProperty("prism.rt.partitioned","false");
+            System.setProperty("prism.rt.dispatch","compute");
+            System.setProperty("prism.swizzle.width","0");
+            if(RayVariants.requested().usesAlternateAcceleration()||PathDispatch.selected()!=PathDispatch.Compute
+                    ||WorkgroupSwizzle.requestedWidth()!=0)
+                throw new AssertionError("Explicit disable did not override defaults");
+            verify(source,PathDispatch.Compute,true,true,false);
+        }finally{
+            for(var key:keys){
+                String value=previous.get(key);
+                if(value==null)System.clearProperty(key);
+                else System.setProperty(key,value);
+            }
+        }
+    }
+
+    private static void verifySwizzleCoverage(int strip){
+        for(int columns=1;columns<=67;columns++)for(int rows=1;rows<=19;rows++){
+            var seen=new java.util.BitSet(columns*rows);
+            for(int group=0;group<columns*rows;group++){
+                int firstColumn=group/(strip*rows)*strip;
+                int actualWidth=Math.min(strip,columns-firstColumn);
+                int groupInStrip=group-firstColumn*rows;
+                int x=firstColumn+groupInStrip%actualWidth,y=groupInStrip/actualWidth;
+                int logical=y*columns+x;
+                if(x>=columns||y>=rows||seen.get(logical))throw new AssertionError("Swizzle is not a bijection");
+                seen.set(logical);
+            }
+            if(seen.cardinality()!=columns*rows)throw new AssertionError("Swizzle omitted workgroups");
+        }
+    }
+
     private static void verify(String source,PathDispatch mode,boolean hardware,boolean contacts,boolean clustered){
         long compiler=shaderc_compiler_initialize(),options=shaderc_compile_options_initialize(),result=0;
         try{

@@ -4,12 +4,13 @@ public record RayVariants(boolean clustered,boolean partitioned) {
     static final RayVariants STANDARD=new RayVariants(false,false);
 
     public static RayVariants requested(){
-        return new RayVariants(Boolean.getBoolean("prism.rt.clustered"),Boolean.getBoolean("prism.rt.partitioned"));
+        return new RayVariants(Boolean.parseBoolean(System.getProperty("prism.rt.clustered","true")),
+            Boolean.parseBoolean(System.getProperty("prism.rt.partitioned","true")));
     }
 
     public boolean usesAlternateAcceleration(){return clustered || partitioned;}
 
-    RayVariants supportedBy(boolean clusterAvailable,boolean partitionAvailable){
+    public RayVariants supportedBy(boolean clusterAvailable,boolean partitionAvailable){
         return new RayVariants(clustered&&clusterAvailable,partitioned&&partitionAvailable);
     }
 }

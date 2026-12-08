@@ -69,7 +69,10 @@ abstract class RayQueryFeatures {
                         "clusterAccelerationStructure"));
                 }else System.out.println("PRISM_CLAS_UNAVAILABLE reason=extension or physical feature absent");
             }
-            return PathDispatch.selected().enable(current.composite(new FeatureSet("PrismBounce KHR ray query",extensions,features)),physical,requested);
+            var physicalVariants=requested.supportedBy(
+                extensions.contains(NVClusterAccelerationStructure.VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME),
+                extensions.contains(NVPartitionedAccelerationStructure.VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME));
+            return PathDispatch.selected().enable(current.composite(new FeatureSet("PrismBounce KHR ray query",extensions,features)),physical,physicalVariants);
         }
     }
 }
