@@ -63,7 +63,7 @@ foreach($case in $config){
   if($null -eq $flag){continue}
   if($flag -cnotmatch '^-Dprism\.[A-Za-z0-9_.-]+=[^"\r\n]+$'){throw 'Invalid PrismBounce JVM case arg'}
   if($flag -match '^-Dprism\.(native\.benchmark|qa\.frames|native\.scene)='){throw 'Launcher-owned property repeated'}
-  $j+=('"'+$flag+'"')
+  $j+=('"'+$flag.Replace('\','\\')+'"')
  }
  ($j+$a)|Set-Content -LiteralPath "$dst\java.args" -Encoding utf8NoBOM
  $hashes=Get-ChildItem -LiteralPath "$dst\scene" -File|Sort-Object Name|ForEach-Object{@{name=$_.Name;sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}}
