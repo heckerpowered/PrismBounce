@@ -237,7 +237,12 @@ final class PrimaryCompute implements AutoCloseable {
                 if(options==0)throw new IllegalStateException("No shaderc options");
                 shaderc_compile_options_set_target_env(options,shaderc_target_env_vulkan,shaderc_env_version_vulkan_1_2);
             }
-            result=shaderc_compile_into_spv(compiler,source,rayGeneration?shaderc_raygen_shader:shaderc_compute_shader,name,"main",options);
+            var sourceBytes=MemoryUtil.memUTF8(source,false);
+            try {
+                result=shaderc_compile_into_spv(compiler,sourceBytes,rayGeneration?shaderc_raygen_shader:shaderc_compute_shader,s.UTF8(name),s.UTF8("main"),options);
+            } finally {
+                MemoryUtil.memFree(sourceBytes);
+            }
             if(result==0 || shaderc_result_get_compilation_status(result)!=shaderc_compilation_status_success)
                 throw new IllegalStateException(result==0?"No shader result":shaderc_result_get_error_message(result));
             check(vkCreateShaderModule(device,VkShaderModuleCreateInfo.calloc(s).sType$Default().pCode(shaderc_result_get_bytes(result)),null,out),"shader module");
