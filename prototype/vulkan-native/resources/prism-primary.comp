@@ -549,7 +549,18 @@ vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
     return radiance;
 }
 void main(){
+#if defined(PRISM_SWIZZLE_WIDTH) && PRISM_SWIZZLE_WIDTH > 0
+    uint stripWidth=uint(PRISM_SWIZZLE_WIDTH);
+    uint rows=gl_NumWorkGroups.y;
+    uint linearGroup=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
+    uint firstColumn=(linearGroup/(stripWidth*rows))*stripWidth;
+    uint actualWidth=min(stripWidth,gl_NumWorkGroups.x-firstColumn);
+    uint groupInStrip=linearGroup-firstColumn*rows;
+    uvec2 logicalGroup=uvec2(firstColumn+groupInStrip%actualWidth,groupInStrip/actualWidth);
+    ivec2 p=ivec2(logicalGroup*gl_WorkGroupSize.xy+gl_LocalInvocationID.xy),size=imageSize(outputImage);
+#else
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
+#endif
     if(any(greaterThanEqual(p,size)))return;
     vec2 center=(vec2(p)+.5)/vec2(size);
     vec2 uv0=2*center-1;

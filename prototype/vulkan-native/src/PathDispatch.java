@@ -70,6 +70,7 @@ public enum PathDispatch {
         String version=hardware?"#version 460\n#define PRISM_HARDWARE_RAYS 1":"#version 450";
         if(contacts)version+="\n#define PRISM_CONTACTS 1";
         if(clustered)version+="\n#define PRISM_CLUSTERS 1";
+        version+=WorkgroupSwizzle.shaderDefine(hardware&&!isRayGen()&&!clustered);
         if(isRayGen())version+="\n#extension GL_EXT_ray_tracing : require";
         if(this==Ser)version+="\n#extension GL_EXT_shader_invocation_reorder : require";
         source=replaceUnique(source,"#version 450",version);
