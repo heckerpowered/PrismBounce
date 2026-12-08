@@ -1,0 +1,90 @@
+#version 450
+layout(local_size_x=64,local_size_y=1) in;
+layout(set=0,binding=0,rgba32f) uniform readonly image2D inputImage;
+layout(set=0,binding=1,rgba32f) uniform readonly image2D twiddleImage;
+layout(set=0,binding=2,rgba32f) uniform readonly image2D kernelImage;
+layout(set=0,binding=3,rgba32f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+
+// Reuses the original independently prepared RGB spectra; this changes only transform scheduling.
+const int WorkgroupSize = int(gl_WorkGroupSize.x);
+
+shared vec4 lineValues[1024];
+
+ivec2 positionFor(int column, int row) {
+    return storagePosition(ivec2(column, row), ivec2(1024, 1024));
+}
+
+int reverseIndex(int value, int length) {
+    return int(bitfieldReverse(uint(value)) >> uint(32 - findMSB(uint(length))));
+}
+
+vec2 multiplyComplex(vec2 left, vec2 right) {
+    return vec2(left.x * right.x - left.y * right.y, left.x * right.y + left.y * right.x);
+}
+
+const int ValuesPerInvocation = 1024 / WorkgroupSize;
+
+void transformLine(int lane, bool inverse) {
+    for (int span = 2; span <= 1024; span *= 2) {
+        vec4 nextValues[ValuesPerInvocation];
+        for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+            int index = lane + slot * WorkgroupSize;
+            int localIndex = index % (span / 2);
+            int leftIndex = (index / span) * span + localIndex;
+            vec4 left = lineValues[leftIndex];
+            vec4 right = lineValues[leftIndex + span / 2];
+
+            vec2 twiddle = imageLoad(twiddleImage, ivec2(localIndex * 1024 / span, 0)).rg;
+            twiddle.y *= inverse ? -1.0 : 1.0;
+            float sign = index % span < span / 2 ? 1.0 : -1.0;
+            float scale = inverse ? .5 : 1.0;
+
+            nextValues[slot] = vec4(
+                (left.rg + sign * multiplyComplex(twiddle, right.rg)) * scale,
+                (left.ba + sign * multiplyComplex(twiddle, right.ba)) * scale
+            );
+        }
+
+        barrier();
+        for (int slot = 0; slot < ValuesPerInvocation; ++slot)
+            lineValues[lane + slot * WorkgroupSize] = nextValues[slot];
+        barrier();
+    }
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    int column = int(gl_WorkGroupID.x);
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        lineValues[index] = imageLoad(inputImage, positionFor(column, index));
+    }
+    barrier();
+
+    transformLine(lane, false);
+
+    vec4 products[ValuesPerInvocation];
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        vec4 signal = lineValues[index];
+        vec4 kernel = imageLoad(kernelImage, positionFor(column, index));
+        products[slot] = vec4(multiplyComplex(signal.rg, kernel.rg), multiplyComplex(signal.ba, kernel.ba));
+    }
+    // All readers finish before the in-place permutation overwrites another lane's value.
+    barrier();
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        lineValues[reverseIndex(index, 1024)] = products[slot];
+    }
+    barrier();
+
+    transformLine(lane, true);
+
+    // Inverse Y now precedes inverse X; provide the latter's bit-reversed input columns.
+    int outputColumn = reverseIndex(column, 1024);
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        imageStore(outputImage, positionFor(outputColumn, index), lineValues[index]);
+    }
+}

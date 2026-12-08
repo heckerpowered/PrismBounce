@@ -1,0 +1,25 @@
+#version 450
+layout(local_size_x=128,local_size_y=1) in;
+layout(set=0,binding=0,rgba16f) uniform readonly image2D inputImage;
+layout(push_constant) uniform BloomControls {vec4 pass; vec4 gain;} config;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+
+#define HORIZONTAL false
+#define BLOOM_COMBINE 0
+#define ROUND_FILTER_TO_HALF 0
+void main() {
+    ivec2 size = imageSize(outputImage);
+    int index = int(gl_LocalInvocationID.x + (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x);
+    if (index >= size.x * size.y)
+        return;
+
+    ivec2 pixel = ivec2(index % size.x, index / size.x);
+    vec3 radiance = imageLoad(inputImage, storagePosition(pixel, imageSize(inputImage))).rgb;
+
+    float threshold = config.pass.x;
+    float amount =
+        threshold == -1.0 ? 1.0 : clamp((dot(radiance, vec3(.2126, .7152, .0722)) - threshold) * .5, 0.0, 1.0);
+
+    imageStore(outputImage, storagePosition(pixel, imageSize(outputImage)), vec4(radiance * amount, 0));
+}

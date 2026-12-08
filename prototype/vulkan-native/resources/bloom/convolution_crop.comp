@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba32f) uniform readonly image2D inputImage;
+layout(set=0,binding=1,rgba32f) uniform readonly image2D previousImage;
+layout(set=0,binding=2,rgba32f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+layout(push_constant) uniform Crop { ivec4 crop; vec4 weights; } configuration;
+
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), outputSize=imageSize(outputImage);
+    if(any(greaterThanEqual(p,outputSize)))return;
+    ivec2 source=p+configuration.crop.xy;
+    vec2 lane=vec2(0);
+    if(all(greaterThanEqual(source,ivec2(0)))&&all(lessThan(source,imageSize(inputImage))))
+        lane=imageLoad(inputImage,source).rb;
+    vec3 previous=configuration.crop.z!=0?imageLoad(previousImage,p).rgb:vec3(0);
+    imageStore(outputImage,p,vec4(previous+lane.xyx*configuration.weights.rgb,0));
+}

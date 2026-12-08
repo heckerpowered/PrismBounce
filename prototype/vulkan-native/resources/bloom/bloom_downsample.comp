@@ -1,0 +1,62 @@
+#version 450
+layout(local_size_x=128,local_size_y=1) in;
+layout(set=0,binding=0,rgba16f) uniform readonly image2D inputImage;
+layout(push_constant) uniform BloomControls {vec4 pass; vec4 gain;} config;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+
+#define HORIZONTAL false
+#define BLOOM_COMBINE 0
+#define ROUND_FILTER_TO_HALF 0
+vec4 fetchZero(ivec2 pixel) {
+    ivec2 size = imageSize(inputImage);
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))) return vec4(0);
+    return imageLoad(inputImage, storagePosition(pixel, imageSize(inputImage)));
+}
+
+vec4 fetchClamped(ivec2 pixel) {
+    return imageLoad(inputImage, storagePosition(clamp(pixel, ivec2(0), imageSize(inputImage) - 1), imageSize(inputImage)));
+}
+
+vec4 sampleZero(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(inputImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchZero(pixel), fetchZero(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchZero(pixel + ivec2(0, 1)), fetchZero(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+vec4 sampleClamped(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(inputImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchClamped(pixel), fetchClamped(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchClamped(pixel + ivec2(0, 1)), fetchClamped(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+
+void main() {
+    ivec2 size = imageSize(outputImage);
+    int index = int(gl_LocalInvocationID.x + (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x);
+    if (index >= size.x * size.y)
+        return;
+
+    ivec2 pixel = ivec2(index % size.x, index / size.x);
+    vec2 uv = (vec2(pixel) + .5) / vec2(size);
+
+    vec4 value;
+    if (config.pass.x < .5) {
+        value = sampleClamped(uv);
+    } else {
+        vec2 offset = 1.0 / vec2(imageSize(inputImage));
+        value = (sampleClamped(uv + offset) + sampleClamped(uv - offset) +
+                    sampleClamped(uv + vec2(offset.x, -offset.y)) + sampleClamped(uv + vec2(-offset.x, offset.y))) *
+            .25;
+    }
+
+    imageStore(outputImage, storagePosition(pixel, imageSize(outputImage)), value);
+}

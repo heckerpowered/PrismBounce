@@ -4,7 +4,7 @@ Minecraft 路径追踪实验项目。目标是用同一套光传输计算世界�
 
 - `shaderpacks/`：历史 Iris、世界空间与 RR 导引用的 shaderpack 源码，不是严格路径追踪的现用入口。
 - `prototype/vulkan/`：Minecraft Java 26.3 Fabric 的隔离验证代码，含体素路径追踪、原版云图散射、DLSS RR 接口和独立 Compute 降噪。运行原型需要 Vulkan 环境、匹配的 Fabric / Minecraft、LWJGL、mc-dlss 与 NVIDIA 运行库。本仓库不包含第三方运行库，也不包含独立 Gradle 工程。
-- `prototype/vulkan-native/`：单独构建、显式启用的原生区块网格与纹理面光源渲染器，读取外置场景，不改变体素版默认行为。
+- `prototype/vulkan-native/`：单独构建、显式启用的原生区块网格与纹理面光源渲染器，读取外置场景，不改变体素版默认行为。 支持 [Compute Bloom 三档](prototype/vulkan-native/BLOOM.md)，默认关闭。
 - `prototype/late-warp/`：旋转重投影参考和测试，尚未接入游戏送显。
 - `prototype/emissive/`：自发光贴图与状态发光数据的 CPU 参考。
 - `prototype/native-emission/`：从原生区块网格采样纹理面光源。Vulkan 隔离场景已验证屏外灯笼和遮挡；Vulkan 绑定与路径着色接线见该原型的 `vulkan/`；原有体素测试入口仍未替换。

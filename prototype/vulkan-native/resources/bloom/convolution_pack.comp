@@ -1,0 +1,24 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba16f) uniform readonly image2D inputImage;
+layout(set=0,binding=1,rgba32f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+layout(push_constant) uniform Pack { vec4 controls; vec4 weights; } configuration;
+
+int reverseIndex(int v,int length) {
+    return int(bitfieldReverse(uint(v)) >> uint(32-findMSB(uint(length))));
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), work=imageSize(outputImage);
+    if(any(greaterThanEqual(p,work)))return;
+    ivec2 src=ivec2(reverseIndex(p.x,work.x),reverseIndex(p.y,work.y));
+    vec3 rgb=vec3(0);
+    if(all(lessThan(src,imageSize(inputImage)))) {
+        rgb=imageLoad(inputImage,src).rgb;
+        float l=dot(rgb,vec3(.2126,.7152,.0722));
+        if(configuration.controls.x<configuration.controls.y&&l>configuration.controls.x)
+            rgb*=min(configuration.controls.z*(l-configuration.controls.x)+configuration.controls.x,
+                     configuration.controls.y)/l;
+    }
+    imageStore(outputImage,p,vec4(dot(rgb,configuration.weights.rgb),0,rgb.g*configuration.weights.a,0));
+}

@@ -1,0 +1,181 @@
+#version 450
+layout(local_size_x=128,local_size_y=1) in;
+layout(set=0,binding=0,rgba16f) uniform readonly image2D inputImage;
+layout(push_constant) uniform BloomControls {vec4 pass; vec4 gain;} config;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+
+#define HORIZONTAL true
+#define BLOOM_COMBINE 0
+#define ROUND_FILTER_TO_HALF 0
+const int FilterLanes = int(gl_WorkGroupSize.x);
+#if BLOOM_COMBINE
+vec4 fetchCoarseZero(ivec2 pixel) {
+    ivec2 size = imageSize(coarseImage);
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))) return vec4(0);
+    return imageLoad(coarseImage, storagePosition(pixel, imageSize(coarseImage)));
+}
+
+vec4 fetchCoarseClamped(ivec2 pixel) {
+    return imageLoad(coarseImage, storagePosition(clamp(pixel, ivec2(0), imageSize(coarseImage) - 1), imageSize(coarseImage)));
+}
+
+vec4 sampleCoarseZero(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(coarseImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchCoarseZero(pixel), fetchCoarseZero(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchCoarseZero(pixel + ivec2(0, 1)), fetchCoarseZero(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+vec4 sampleCoarseClamped(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(coarseImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchCoarseClamped(pixel), fetchCoarseClamped(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchCoarseClamped(pixel + ivec2(0, 1)), fetchCoarseClamped(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+#endif
+vec4 fetchZero(ivec2 pixel) {
+    ivec2 size = imageSize(inputImage);
+    if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, size))) return vec4(0);
+    return imageLoad(inputImage, storagePosition(pixel, imageSize(inputImage)));
+}
+
+vec4 fetchClamped(ivec2 pixel) {
+    return imageLoad(inputImage, storagePosition(clamp(pixel, ivec2(0), imageSize(inputImage) - 1), imageSize(inputImage)));
+}
+
+vec4 sampleZero(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(inputImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchZero(pixel), fetchZero(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchZero(pixel + ivec2(0, 1)), fetchZero(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+vec4 sampleClamped(vec2 uv) {
+    vec2 position = uv * vec2(imageSize(inputImage)) - .5;
+    ivec2 pixel = ivec2(floor(position));
+    vec2 fraction = fract(position);
+    return mix(
+        mix(fetchClamped(pixel), fetchClamped(pixel + ivec2(1, 0)), fraction.x),
+        mix(fetchClamped(pixel + ivec2(0, 1)), fetchClamped(pixel + ivec2(1, 1)), fraction.x), fraction.y
+    );
+}
+
+const int MaxSourcePixelsPerOutput = 2; // The fast horizontal pass can halve the extent.
+const int MaxRadiusPixels = 31;
+const int InterpolationPadding = 4;
+const int SharedRowLength = FilterLanes * MaxSourcePixelsPerOutput + 2 * MaxRadiusPixels + InterpolationPadding;
+const int MaxPairCount = MaxRadiusPixels + 1;
+shared vec4 firstRow[SharedRowLength];
+shared vec4 secondRow[SharedRowLength];
+shared float pairWeights[MaxPairCount];
+shared float pairOffsets[MaxPairCount];
+shared float mass;
+shared int pairCount;
+
+ivec2 positionFor(int axis, int perpendicular) {
+    return HORIZONTAL ? ivec2(axis, perpendicular) : ivec2(perpendicular, axis);
+}
+
+vec4 sharedSample(float position, float perpendicularFraction) {
+    int left = int(floor(position));
+    float fraction = fract(position);
+    if (HORIZONTAL) {
+        return mix(mix(firstRow[left], firstRow[left + 1], fraction),
+            mix(secondRow[left], secondRow[left + 1], fraction), perpendicularFraction);
+    }
+    return mix(mix(firstRow[left], secondRow[left], perpendicularFraction),
+        mix(firstRow[left + 1], secondRow[left + 1], perpendicularFraction), fraction);
+}
+
+void main() {
+    ivec2 sourceSize = imageSize(inputImage);
+    ivec2 targetSize = imageSize(outputImage);
+    int targetAxis = HORIZONTAL ? targetSize.x : targetSize.y;
+    int sourceAxis = HORIZONTAL ? sourceSize.x : sourceSize.y;
+    int targetPerpendicular = HORIZONTAL ? targetSize.y : targetSize.x;
+    int sourcePerpendicular = HORIZONTAL ? sourceSize.y : sourceSize.x;
+
+    int tiles = (targetAxis + FilterLanes - 1) / FilterLanes;
+    int block = (int(gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) % tiles) * FilterLanes;
+    int perpendicular = int(gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) / tiles;
+    if (perpendicular >= targetPerpendicular) return; int lane = int(gl_LocalInvocationID.x);
+
+    vec4 controls = config.pass;
+    float radius = controls.x;
+    int limit = int(ceil(radius));
+
+    if (lane == 0) {
+        pairCount = 0;
+        mass = 0;
+
+        for (int first = -limit; first <= limit; first += 2) {
+            float x = float(first) / radius;
+            float a = exp(controls.y * x * x);
+            float b = 0;
+            if (first < limit) {
+                float y = float(first + 1) / radius;
+                b = exp(controls.y * y * y);
+            }
+
+            float weight = a + b;
+            if (weight > 0) {
+                pairWeights[pairCount] = weight;
+                pairOffsets[pairCount++] = float(first) + b / weight;
+                mass += weight;
+            }
+        }
+    }
+
+    float scale = float(sourceAxis) / float(targetAxis);
+    int base = int(floor((float(block) + .5) / float(targetAxis) * float(sourceAxis) - .5)) - limit - 1;
+    int count = int(ceil(float(FilterLanes) * scale)) + 2 * limit + InterpolationPadding;
+    float perpendicularPosition =
+        (float(perpendicular) + .5) / float(targetPerpendicular) * float(sourcePerpendicular) - .5;
+    int perpendicularBase = int(floor(perpendicularPosition));
+    float perpendicularFraction = fract(perpendicularPosition);
+
+    for (int index = lane; index < count; index += FilterLanes) {
+        firstRow[index] = fetchZero(positionFor(base + index, perpendicularBase));
+        secondRow[index] = fetchZero(positionFor(base + index, perpendicularBase + 1));
+    }
+
+    barrier();
+
+    int axis = block + lane;
+    if (axis >= targetAxis)
+        return;
+
+    float center = (float(axis) + .5) / float(targetAxis) * float(sourceAxis) - .5 - float(base);
+    vec4 value = vec4(0);
+    for (int pair = 0; pair < pairCount; ++pair) {
+        value += sharedSample(center + pairOffsets[pair], perpendicularFraction) * pairWeights[pair];
+    }
+
+    ivec2 pixel = positionFor(axis, perpendicular);
+    vec4 filtered = value / mass;
+
+#if BLOOM_COMBINE
+    // Preserve the original vertical RGBA16F image's rounding before gain and reconstruction.
+#if ROUND_FILTER_TO_HALF
+    filtered = vec4(unpackHalf2x16(packHalf2x16(filtered.xy)), unpackHalf2x16(packHalf2x16(filtered.zw)));
+#endif
+
+    vec2 uv = (vec2(pixel) + .5) / vec2(targetSize);
+    vec3 wider = controls.z > .5 ? sampleCoarseZero(uv).rgb : vec3(0);
+    vec3 gain = config.gain.rgb;
+    filtered = vec4(filtered.rgb * gain + wider, 0);
+#endif
+
+    imageStore(outputImage, storagePosition(pixel, targetSize), filtered);
+}

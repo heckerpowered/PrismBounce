@@ -1,0 +1,114 @@
+#version 450
+layout(local_size_x=128,local_size_y=1) in;
+layout(set=0,binding=0,rgba32f) uniform readonly image2D inputImage;
+layout(set=0,binding=1,rgba32f) uniform readonly image2D twiddleImage;
+layout(set=0,binding=2,rgba32f) uniform writeonly image2D outputImage;
+ivec2 storagePosition(ivec2 pixel, ivec2 size) {return pixel;} // Vulkan/native row convention
+
+// The packed path transforms both complex signals together. The compact path reuses a single
+// full-precision complex scratch array for two independent signals.
+const int WorkgroupSize = int(gl_WorkGroupSize.x);
+
+#if 0
+    #define FFT_VALUE vec2
+#else
+    #define FFT_VALUE vec4
+#endif
+
+shared FFT_VALUE lineValues[1024];
+
+const int ValuesPerInvocation = 1024 / WorkgroupSize;
+const int BlocksPerLine = 1024 / 1024;
+
+ivec2 positionFor(int index, int line) {
+    ivec2 position = true ? ivec2(index, line) : ivec2(line, index);
+    ivec2 size = true ? ivec2(1024, 1024) : ivec2(1024, 1024);
+    return storagePosition(position, size);
+}
+
+vec2 multiplyComplex(vec2 left, vec2 right) {
+    return vec2(left.x * right.x - left.y * right.y, left.x * right.y + left.y * right.x);
+}
+
+void transformBlock(int lane) {
+    // Pack/multiply already apply the original bit reversal. Do not permute again here.
+    for (int span = 2; span <= 1024; span *= 2) {
+        FFT_VALUE nextValues[ValuesPerInvocation];
+        for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+            int index = lane + slot * WorkgroupSize;
+            int localIndex = index % (span / 2);
+            int leftIndex = (index / span) * span + localIndex;
+            FFT_VALUE left = lineValues[leftIndex];
+            FFT_VALUE right = lineValues[leftIndex + span / 2];
+
+            vec2 twiddle = imageLoad(twiddleImage, ivec2(localIndex * (1024 / span), 0)).rg;
+            twiddle.y *= true ? -1.0 : 1.0;
+            float sign = index % span < span / 2 ? 1.0 : -1.0;
+            float scale = true ? 0.5 : 1.0;
+
+#if 0
+            nextValues[slot] = (left + sign * multiplyComplex(twiddle, right)) * scale;
+#else
+            nextValues[slot] = vec4((left.rg + sign * multiplyComplex(twiddle, right.rg)) * scale,
+                (left.ba + sign * multiplyComplex(twiddle, right.ba)) * scale);
+#endif
+        }
+
+        // Every lane reads the entire previous stage before any lane replaces its values.
+        barrier();
+        for (int slot = 0; slot < ValuesPerInvocation; ++slot)
+            lineValues[lane + slot * WorkgroupSize] = nextValues[slot];
+        barrier();
+    }
+}
+
+void transform(int lane, int line, int offset) {
+#if 0
+    vec2 secondInput[ValuesPerInvocation];
+    vec2 firstOutput[ValuesPerInvocation];
+#endif
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        vec4 value = imageLoad(inputImage, positionFor(offset + index, line));
+#if 0
+        lineValues[index] = value.rg;
+        secondInput[slot] = value.ba;
+#else
+        lineValues[index] = value;
+#endif
+    }
+    barrier();
+    transformBlock(lane);
+
+#if 0
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+        // Each lane reads and overwrites only its own indices between transforms.
+        firstOutput[slot] = lineValues[index];
+        lineValues[index] = secondInput[slot];
+    }
+    barrier();
+    transformBlock(lane);
+#endif
+
+    for (int slot = 0; slot < ValuesPerInvocation; ++slot) {
+        int index = lane + slot * WorkgroupSize;
+#if 0
+        vec4 outputValue = vec4(firstOutput[slot], lineValues[index]);
+#else
+        vec4 outputValue = lineValues[index];
+#endif
+        imageStore(outputImage, positionFor(offset + index, line), outputValue);
+    }
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+#if 1
+    transform(lane, int(gl_WorkGroupID.x), 0);
+#else
+    for (int block = int(gl_WorkGroupID.x); block < 1024 * BlocksPerLine; block += int(gl_NumWorkGroups.x)) {
+        transform(lane, block / BlocksPerLine, block % BlocksPerLine * 1024);
+    }
+#endif
+}
