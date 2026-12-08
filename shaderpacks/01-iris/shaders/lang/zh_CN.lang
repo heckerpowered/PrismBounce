@@ -1,0 +1,12 @@
+profile.LOW=低
+profile.BALANCED=均衡
+profile.HIGH=高
+option.GI_STRENGTH=间接光强度
+option.GI_DISTANCE=射线距离
+suffix.GI_DISTANCE= 格
+option.GI_STEPS=射线步进次数
+option.GI_NEIGHBORS=空间复用邻点数
+option.GI_HISTORY=时间复用上限
+comment.GI_HISTORY=限制复用的历史候选样本数和间接光累积帧数。设为 0 可关闭。
+option.GI_ONLY=仅显示间接光
+comment.GI_ONLY=单独显示不透明地形的漫反射回光，便于观察色溢。

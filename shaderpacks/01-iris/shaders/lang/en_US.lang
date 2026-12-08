@@ -1,0 +1,12 @@
+profile.LOW=Low
+profile.BALANCED=Balanced
+profile.HIGH=High
+option.GI_STRENGTH=Indirect Lighting Strength
+option.GI_DISTANCE=Ray Distance
+suffix.GI_DISTANCE= blocks
+option.GI_STEPS=Ray March Steps
+option.GI_NEIGHBORS=Spatial Reuse Neighbors
+option.GI_HISTORY=Temporal Reuse Limit
+comment.GI_HISTORY=Limits previous candidate count and lighting accumulation. Set to 0 to disable temporal reuse.
+option.GI_ONLY=Show Indirect Lighting
+comment.GI_ONLY=Isolates diffuse bounce lighting on opaque terrain so you can inspect the effect.

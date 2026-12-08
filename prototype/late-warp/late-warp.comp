@@ -1,0 +1,36 @@
+#version 450
+
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D sceneWithoutHud;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D warpedScene;
+
+// 64 bytes, row vectors avoid host matrix packing convention ambiguity.
+// xy of lensTan = new/output half-angle tangents, zw = old/source tangents.
+// +Z forward, +X right, +Y up. Source and destination image UVs start at top left.
+layout(push_constant) uniform Warp {
+    vec4 oldFromNewRowX;
+    vec4 oldFromNewRowY;
+    vec4 oldFromNewRowZ;
+    vec4 lensTan;
+} warp;
+
+void main() {
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 extent=imageSize(warpedScene);
+    if(any(greaterThanEqual(pixel,extent))) return;
+    vec2 uv=(vec2(pixel)+0.5)/vec2(extent);
+    vec3 newRay=vec3((uv*vec2(2,-2)+vec2(-1,1))*warp.lensTan.xy,1);
+    vec3 oldRay=vec3(dot(newRay,warp.oldFromNewRowX.xyz),
+                     dot(newRay,warp.oldFromNewRowY.xyz),
+                     dot(newRay,warp.oldFromNewRowZ.xyz));
+    if(oldRay.z>1e-7) {
+        vec2 sourceUV=oldRay.xy/oldRay.z/warp.lensTan.zw*vec2(.5,-.5)+.5;
+        if(all(greaterThanEqual(sourceUV,vec2(0))) && all(lessThanEqual(sourceUV,vec2(1)))) {
+            imageStore(warpedScene,pixel,vec4(textureLod(sceneWithoutHud,sourceUV,0).rgb,1));
+            return;
+        }
+    }
+    // Diagnostic invalid-pixel sentinel only. The host must bypass the whole warp
+    // when guard-band coverage cannot be guaranteed, not present black strips.
+    imageStore(warpedScene,pixel,vec4(0));
+}

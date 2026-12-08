@@ -1,0 +1,200 @@
+#version 450
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0,binding=0,rgba8) uniform writeonly image2D outputImage;
+layout(std430,set=0,binding=1) readonly buffer Terrain { uint material[]; };
+layout(std430,set=0,binding=2) buffer Witness { vec4 value[]; } witness;
+layout(set=0,binding=3,rgba16f) uniform writeonly image2D hdr;
+layout(set=0,binding=4,rgba16f) uniform writeonly image2D diffuse;
+layout(set=0,binding=5,rgba16f) uniform writeonly image2D specular;
+layout(set=0,binding=6,rgba16f) uniform writeonly image2D normalRoughness;
+layout(set=0,binding=7,r32f) uniform writeonly image2D depthReverse;
+layout(set=0,binding=8,rg16f) uniform writeonly image2D motionPixels;
+layout(push_constant) uniform CameraData {
+    vec4 eyeFov;
+    vec4 forwardAspect;
+    vec4 right;
+    vec4 up;
+    vec4 prevEyeFov;
+    vec4 prevForwardAspect;
+    uint samples;
+    int witnessIndex; float cloudBase; float drift; uint seed;
+} camera;
+const ivec3 dimensions=ivec3(48,24,48);
+const vec3 lightDirection=vec3(-0.5667,0.7556,0.3274);
+struct Hit { vec3 point; vec3 normal; uint packed; };
+bool inside(ivec3 p) {return all(greaterThanEqual(p,ivec3(0)))&&all(lessThan(p,dimensions));}
+bool trace(vec3 origin,vec3 direction,float maxDistance,out Hit hit) {
+    ivec3 step=ivec3(mix(vec3(-1),vec3(1),greaterThanEqual(direction,vec3(0))));
+    vec3 inv=1.0/max(abs(direction),vec3(1e-7));
+    ivec3 cell=ivec3(floor(origin));
+    vec3 faceDistance=(vec3(cell)+max(vec3(step),vec3(0))-origin)*vec3(step)*inv;
+    float t=0.0;
+    vec3 normal=-direction;
+    for(int i=0;i<128;i++) {
+        if(!inside(cell)||t>=maxDistance)return false;
+        uint packed=material[cell.x+dimensions.x*(cell.y+dimensions.y*cell.z)];
+        if(packed!=0u){
+            hit=Hit(origin+direction*t,normal,packed);return true;
+        }
+        int axis=faceDistance.x<faceDistance.y?(faceDistance.x<faceDistance.z?0:2):(faceDistance.y<faceDistance.z?1:2);
+        t=faceDistance[axis];
+        faceDistance[axis]+=inv[axis];
+        cell[axis]+=step[axis];
+        normal=vec3(0);
+        normal[axis]=-float(step[axis]);
+    }
+    return false;
+}
+uint hash(uint x) {
+    x ^= x>>16; x*=0x7feb352du; x^=x>>15; x*=0x846ca68bu; return x^(x>>16);
+}
+float sample01(inout uint rng){rng=hash(rng+0x9e3779b9u);return float(rng>>8)*5.960464477539063e-8;}
+vec3 cosineRay(vec3 z,inout uint rng){
+    vec3 x=normalize(cross(abs(z.y)<0.99?vec3(0,1,0):vec3(1,0,0),z));
+    vec3 y=cross(z,x);
+    float t=6.2831853*sample01(rng),r2=sample01(rng);
+    return sqrt(r2)*(x*cos(t)+y*sin(t))+z*sqrt(1.0-r2);
+}
+const int voxelCount=48*24*48;
+const float cellSize=12., extinction=.49;
+float cloudBase(){return camera.cloudBase;}
+vec2 grid(vec3 p){return (p.xz+vec2(-24.+camera.drift,-24.+3.96))/cellSize;}
+float cellDensity(ivec2 cell){
+    int w=int(material[voxelCount]),h=int(material[voxelCount+1]);
+    ivec2 size=ivec2(w,h);
+    ivec2 c=(cell%size+size)%size;
+    uint alpha=material[voxelCount+2+c.x+w*c.y];
+    return alpha<10u?0.:mix(.67,1.15,float(alpha)/255.);
+}
+float cellEnd(vec2 at,vec2 dir){
+    vec2 next=floor(at)+step(vec2(0.),dir);
+    vec2 dt=(next-at)*cellSize*sign(dir)/max(abs(dir),vec2(1e-8));
+    dt=mix(dt,vec2(1e10),lessThan(abs(dir),vec2(1e-8)));
+    return min(dt.x,dt.y);
+}
+vec2 cloudInterval(vec3 p,vec3 d){
+    return vec2(max(0.,(cloudBase()-p.y)/d.y),min((cloudBase()+4.-p.y)/d.y,1728.));
+}
+float solarT(vec3 p) {
+    if(false||p.y>=cloudBase()+4.)return 1.;
+    vec2 span=cloudInterval(p,lightDirection);
+    float optical=0.;
+    for(int i=0;i<4&&span.x<span.y;i++){
+        float probe=min(span.x+.001,span.y);
+        vec2 at=grid(p+lightDirection*probe);
+        float end=min(probe+max(.0001,cellEnd(at,lightDirection.xz)),span.y);
+        optical+=(end-span.x)*cellDensity(ivec2(floor(at)));
+        span.x=end;
+    }
+    return exp(-extinction*optical);
+}
+vec3 airSky(vec3 dir) {
+    float altitude=sqrt(clamp(dir.y,0.,1.));
+    return mix(vec3(.43,.62,.91),vec3(.16,.40,1.05),altitude)*.71;
+}
+float phaseHG(float cosTheta,float g) {
+    return (1.-g*g)/(12.5663706*pow(max(1.+g*g-2.*g*cosTheta,.001),1.5));
+}
+vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
+    if(dir.y<=0.)return firstRay?vec3(.25,.34,.46):vec3(.045,.048,.055);
+    vec3 clear=airSky(dir);
+    if(false||p.y>=cloudBase()+4.||dir.y<.004)return clear;
+    vec2 span=cloudInterval(p,dir);
+    float forward=phaseHG(dot(dir,lightDirection),.58);
+    float trans=1.;
+    vec3 scatter=vec3(0.);
+    for(int i=0;i<128&&span.x<span.y;i++){
+        float probe=min(span.x+.001,span.y);
+        vec2 at=grid(p+dir*probe);
+        float end=min(probe+max(.0001,cellEnd(at,dir.xz)),span.y);
+        float cloud=cellDensity(ivec2(floor(at)));
+        if(cloud>0.){
+            float stepT=exp(-extinction*cloud*(end-span.x));
+            float sun=solarT(p+dir*(.5*(end+span.x)));
+            vec3 source=vec3(1.34,1.13,.91)*sun*(.27+1.75*forward)+vec3(.38,.42,.49);
+            scatter+=trans*(1.-stepT)*source;
+            trans*=stepT;
+            if(trans<.008)break;
+        }
+        span.x=end;
+    }
+    return clear*trans+scatter;
+}
+
+vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
+    vec3 throughput=vec3(1);
+    vec3 radiance=vec3(0);
+    for(int depth=0;depth<3;depth++) {
+        Hit h;
+        if(!trace(eye,direction,100.,h)){
+            radiance+=throughput*skyLight(eye,direction,depth==0);
+            break;
+        }
+        vec3 srgb=vec3((h.packed>>16)&255u,(h.packed>>8)&255u,h.packed&255u)/255.0;
+        vec3 albedo=pow(max(srgb,vec3(.025)),vec3(2.2))*.86;
+        float emission=float((h.packed>>24)-1u)/15.;
+        radiance+=throughput*albedo*(emission*2.3);
+        eye=h.point+h.normal*.002;
+        Hit blocker;
+        float direct=max(dot(h.normal,lightDirection),0.);
+        if(direct>0. && !trace(eye,lightDirection,100.,blocker))
+            radiance+=throughput*albedo*direct*solarT(eye)*vec3(1.52,1.34,1.08);
+        throughput*=albedo;
+        direction=cosineRay(h.normal,rng);
+    }
+    return radiance;
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
+    if(any(greaterThanEqual(p,size)))return;
+    vec2 center=(vec2(p)+.5)/vec2(size);
+    vec2 uv0=2*center-1;
+    vec3 d0=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*(uv0.x*camera.forwardAspect.w*camera.right.xyz+uv0.y*camera.up.xyz));
+    Hit h;
+    vec4 normal=vec4(0,0,0,1);
+    vec3 albedo=vec3(0);
+    vec2 motion=vec2(0);
+    float viewDepth=0., reversed=0.;
+    bool valid=false;
+    uint color=0;
+    if(trace(camera.eyeFov.xyz,d0,100.,h)) {
+        color=h.packed&0xFFFFFFu;
+        vec3 srgb=vec3((color>>16)&255u,(color>>8)&255u,color&255u)/255.;
+        albedo=pow(max(srgb,vec3(.025)),vec3(2.2))*.86;
+        normal=vec4(h.normal,1.);
+        viewDepth=dot(h.point-camera.eyeFov.xyz,camera.forwardAspect.xyz);
+        float nearZ=camera.right.w, farZ=camera.up.w;
+        reversed=clamp(nearZ*(farZ/viewDepth-1.)/(farZ-nearZ),0.,1.);
+        vec3 prevDelta=h.point-camera.prevEyeFov.xyz;
+        vec3 prevRight=normalize(cross(camera.prevForwardAspect.xyz,vec3(0,1,0)));
+        vec3 prevUp=cross(prevRight,camera.prevForwardAspect.xyz);
+        float prevZ=dot(prevDelta,camera.prevForwardAspect.xyz);
+        valid=prevZ>0.;
+        if(valid){
+            vec2 prevUV=.5+.5*vec2(dot(prevDelta,prevRight)/camera.prevForwardAspect.w,dot(prevDelta,prevUp))/(prevZ*camera.prevEyeFov.w);
+            motion=(prevUV-center)*size;
+        }
+    }
+    imageStore(diffuse,p,vec4(albedo,1));
+    imageStore(specular,p,vec4(0,0,0,1));
+    imageStore(normalRoughness,p,normal);
+    imageStore(depthReverse,p,vec4(reversed));
+    imageStore(motionPixels,p,vec4(motion,0,0));
+    if(camera.witnessIndex>=0 && camera.witnessIndex<3 && all(equal(p%ivec2(60),ivec2(30)))){
+        int slot=((camera.witnessIndex*144)+(p.y/60)*16+p.x/60)*2;
+        witness.value[slot]=vec4(viewDepth,normal.xyz);
+        witness.value[slot+1]=vec4(motion,valid?1.:0.,float(color));
+    }
+    vec3 sum=vec3(0);
+    uint rng=hash(uint(p.x+p.y*size.x)+1u+camera.seed*163411u);
+    for(uint sampleIndex=0;sampleIndex<camera.samples;sampleIndex++){
+        vec2 uv=2*((vec2(p)+vec2(sample01(rng),sample01(rng)))/vec2(size))-1;
+        vec3 d=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*(uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
+        sum+=tracePath(camera.eyeFov.xyz,d,rng);
+    }
+    vec3 linear=sum/float(camera.samples);
+    imageStore(hdr,p,vec4(linear,1));
+    vec3 mapped=linear/(1.+linear);
+    vec3 srgb=mix(mapped*12.92,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308)));
+    imageStore(outputImage,p,vec4(srgb,1.0));
+}
