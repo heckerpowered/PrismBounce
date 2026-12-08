@@ -1,0 +1,1445 @@
+{
+  "system": "RTX 5080 (Vulkan 1.4.357 NVIDIA Windows 621.40), Minecraft 26.3 isolated in-game route",
+  "measurement": "Present interval is application cadence, not scanout. VSync off, 260 FPS cap. CPU span includes API blocking. GPU brackets are per-stage same-queue durations, not independently summed wall time or calibrated between queues. Allocated bytes are requests tracked by PrismBounce, not total GPU residency. No GPU workload overlap claim without a calibrated trace.",
+  "exclusions": "Only positive receipt matched arms retained. Timed runs have no screenshot/readback witness active. First malformed Windows SDK-path fallback and first shaderc stack crash excluded; updated 0b5f418 plus overlays. Native acceleration real in-place replay has no published async generation. Single-session A/B observations are not benchmark confidence intervals or image quality proof.",
+  "arms": {
+    "dynamic-edit-cluster-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 9,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=true partitioned=false opacity=false travel=true edit=true quantifiedBatch=true",
+        "PRISM_TRACE_STREAM_EVENT frame=17 added=9 evicted=13 active=31 dirtyPartitions=2 maskHash=a3101dac",
+        "PRISM_REAL_EDIT_CLAS frame=28 changedOwners=1 removed=12 changedClusters=1 refitSlots=64",
+        "PRISM_TRACE_STREAM_EVENT frame=28 added=7 evicted=11 active=27 dirtyPartitions=1 maskHash=93231ef2",
+        "PRISM_TRACE_STREAM_EVENT frame=39 added=7 evicted=11 active=23 dirtyPartitions=2 maskHash=62536fed",
+        "PRISM_TRACE_STREAM_EVENT frame=50 added=0 evicted=9 active=14 dirtyPartitions=1 maskHash=a5bea089"
+      ],
+      "frames": 50,
+      "warm_frames": 41,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 41,
+        "p50": 5.0113,
+        "p95": 7.0867,
+        "max": 16.8843
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 41,
+        "p50": 2.9121,
+        "p95": 4.5051,
+        "max": 15.6744
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 1.30896,
+          "p95": 1.30896,
+          "max": 1.30896
+        },
+        "AS_UPDATE": {
+          "n": 4,
+          "p50": 0.026912,
+          "p95": 0.142272,
+          "max": 0.142272
+        },
+        "GUIDE_COPY": {
+          "n": 41,
+          "p50": 0.005344,
+          "p95": 0.007104,
+          "max": 0.007296
+        },
+        "RR_EVAL": {
+          "n": 41,
+          "p50": 0.678112,
+          "p95": 1.32464,
+          "max": 1.576672
+        },
+        "TONE_DISPLAY": {
+          "n": 41,
+          "p50": 0.007296,
+          "p95": 0.00896,
+          "max": 0.009344
+        },
+        "TRACE": {
+          "n": 41,
+          "p50": 3.026432,
+          "p95": 4.887104,
+          "max": 5.070016
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 41,
+        "p50": 99331568.0,
+        "p95": 99331568.0,
+        "max": 99331568.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "dynamic-edit-cluster-partitioned-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 9,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=true partitioned=true opacity=false travel=true edit=true quantifiedBatch=true",
+        "PRISM_TRACE_STREAM_EVENT frame=17 added=9 evicted=13 active=31 dirtyPartitions=2 maskHash=a3101dac",
+        "PRISM_REAL_EDIT_CLAS frame=28 changedOwners=1 removed=12 changedClusters=1 refitSlots=64",
+        "PRISM_TRACE_STREAM_EVENT frame=28 added=7 evicted=11 active=27 dirtyPartitions=1 maskHash=93231ef2",
+        "PRISM_TRACE_STREAM_EVENT frame=39 added=7 evicted=11 active=23 dirtyPartitions=2 maskHash=62536fed",
+        "PRISM_TRACE_STREAM_EVENT frame=50 added=0 evicted=9 active=14 dirtyPartitions=1 maskHash=a5bea089"
+      ],
+      "frames": 50,
+      "warm_frames": 41,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 41,
+        "p50": 5.0021,
+        "p95": 6.9106,
+        "max": 9.2161
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 41,
+        "p50": 3.2978,
+        "p95": 5.4787,
+        "max": 5.9873
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 1.021952,
+          "p95": 1.021952,
+          "max": 1.021952
+        },
+        "AS_UPDATE": {
+          "n": 4,
+          "p50": 0.09464,
+          "p95": 0.220928,
+          "max": 0.220928
+        },
+        "GUIDE_COPY": {
+          "n": 41,
+          "p50": 0.005312,
+          "p95": 0.007488,
+          "max": 0.0088
+        },
+        "RR_EVAL": {
+          "n": 41,
+          "p50": 0.710528,
+          "p95": 1.136864,
+          "max": 1.430272
+        },
+        "TONE_DISPLAY": {
+          "n": 41,
+          "p50": 0.007328,
+          "p95": 0.008928,
+          "max": 0.009376
+        },
+        "TRACE": {
+          "n": 41,
+          "p50": 3.364992,
+          "p95": 5.564224,
+          "max": 5.91776
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 41,
+        "p50": 100103792.0,
+        "p95": 100103792.0,
+        "max": 100103792.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "dynamic-edit-khr-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 9,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=true edit=true quantifiedBatch=true",
+        "PRISM_TRACE_STREAM_EVENT frame=17 added=9 evicted=13 active=31 dirtyPartitions=2 maskHash=a3101dac",
+        "PRISM_REAL_EDIT_KHR_REFIT frame=28 changedOwners=1 removed=12 refitSlots=2858",
+        "PRISM_TRACE_STREAM_EVENT frame=28 added=7 evicted=11 active=27 dirtyPartitions=1 maskHash=93231ef2",
+        "PRISM_TRACE_STREAM_EVENT frame=39 added=7 evicted=11 active=23 dirtyPartitions=2 maskHash=62536fed",
+        "PRISM_TRACE_STREAM_EVENT frame=50 added=0 evicted=9 active=14 dirtyPartitions=1 maskHash=a5bea089"
+      ],
+      "frames": 50,
+      "warm_frames": 41,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 41,
+        "p50": 4.3208,
+        "p95": 6.0783,
+        "max": 7.5
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 41,
+        "p50": 2.7595,
+        "p95": 4.3003,
+        "max": 4.5837
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.421536,
+          "p95": 3.421536,
+          "max": 3.421536
+        },
+        "AS_UPDATE": {
+          "n": 4,
+          "p50": 0.030656000000000003,
+          "p95": 0.103968,
+          "max": 0.103968
+        },
+        "GUIDE_COPY": {
+          "n": 41,
+          "p50": 0.00528,
+          "p95": 0.007232,
+          "max": 0.008512
+        },
+        "RR_EVAL": {
+          "n": 41,
+          "p50": 0.665376,
+          "p95": 1.147712,
+          "max": 1.414784
+        },
+        "TONE_DISPLAY": {
+          "n": 41,
+          "p50": 0.007296,
+          "p95": 0.009056,
+          "max": 0.214848
+        },
+        "TRACE": {
+          "n": 41,
+          "p50": 2.79856,
+          "p95": 3.987648,
+          "max": 4.352
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 41,
+        "p50": 98090352.0,
+        "p95": 98090352.0,
+        "max": 98090352.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "dynamic-edit-partitioned-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 9,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=true opacity=false travel=true edit=true quantifiedBatch=true",
+        "PRISM_TRACE_STREAM_EVENT frame=17 added=9 evicted=13 active=31 dirtyPartitions=2 maskHash=a3101dac",
+        "PRISM_REAL_EDIT_KHR_REFIT frame=28 changedOwners=1 removed=12 refitSlots=2858",
+        "PRISM_TRACE_STREAM_EVENT frame=28 added=7 evicted=11 active=27 dirtyPartitions=1 maskHash=93231ef2",
+        "PRISM_TRACE_STREAM_EVENT frame=39 added=7 evicted=11 active=23 dirtyPartitions=2 maskHash=62536fed",
+        "PRISM_TRACE_STREAM_EVENT frame=50 added=0 evicted=9 active=14 dirtyPartitions=1 maskHash=a5bea089"
+      ],
+      "frames": 50,
+      "warm_frames": 41,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 41,
+        "p50": 4.4065,
+        "p95": 5.9753,
+        "max": 20.9932
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 41,
+        "p50": 2.5088,
+        "p95": 4.1415,
+        "max": 19.7313
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 2.941504,
+          "p95": 2.941504,
+          "max": 2.941504
+        },
+        "AS_UPDATE": {
+          "n": 4,
+          "p50": 0.09363199999999999,
+          "p95": 0.179296,
+          "max": 0.179296
+        },
+        "GUIDE_COPY": {
+          "n": 41,
+          "p50": 0.005216,
+          "p95": 0.0064,
+          "max": 0.008736
+        },
+        "RR_EVAL": {
+          "n": 41,
+          "p50": 0.577312,
+          "p95": 1.05344,
+          "max": 1.532576
+        },
+        "TONE_DISPLAY": {
+          "n": 41,
+          "p50": 0.007296,
+          "p95": 0.008704,
+          "max": 0.009184
+        },
+        "TRACE": {
+          "n": 41,
+          "p50": 3.090336,
+          "p95": 4.104128,
+          "max": 4.310752
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 41,
+        "p50": 98447728.0,
+        "p95": 98447728.0,
+        "max": 98447728.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-compute-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.8556,
+        "p95": 13.4222,
+        "max": 15.2967
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 4.2254000000000005,
+        "p95": 6.0764,
+        "max": 6.3783
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.932704,
+          "p95": 3.932704,
+          "max": 3.932704
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005248,
+          "p95": 0.006944,
+          "max": 0.009664
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.573136,
+          "p95": 1.058528,
+          "max": 1.224416
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.008736,
+          "max": 0.009248
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 5.13928,
+          "p95": 6.26352,
+          "max": 6.409984
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-compute-repeat-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.795249999999999,
+        "p95": 9.882,
+        "max": 17.4295
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.9182,
+        "p95": 6.419,
+        "max": 6.4926
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 2.959104,
+          "p95": 2.959104,
+          "max": 2.959104
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.00528,
+          "p95": 0.006336,
+          "max": 0.008512
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.572144,
+          "p95": 0.985856,
+          "max": 1.66784
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.008864,
+          "max": 0.010368
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 5.242255999999999,
+          "p95": 6.166432,
+          "max": 6.446656
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-convolution-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true",
+        "PrismBounce Bloom: CONVOLUTION"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 7.26405,
+        "p95": 7.9659,
+        "max": 14.4114
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 4.2999,
+        "p95": 5.7404,
+        "max": 5.8389
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.492832,
+          "p95": 3.492832,
+          "max": 3.492832
+        },
+        "BLOOM": {
+          "n": 36,
+          "p50": 0.452608,
+          "p95": 0.879392,
+          "max": 0.979712
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005168000000000001,
+          "p95": 0.006144,
+          "max": 0.00992
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.570368,
+          "p95": 0.907008,
+          "max": 1.254112
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007488,
+          "p95": 0.0104,
+          "max": 0.013376
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 5.119648,
+          "p95": 6.287904,
+          "max": 6.452896
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 189938592.0,
+        "p95": 189938592.0,
+        "max": 189938592.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-raygen-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=RayGen clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.8337,
+        "p95": 8.2409,
+        "max": 14.1726
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.59705,
+        "p95": 4.8747,
+        "max": 11.4571
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.146048,
+          "p95": 3.146048,
+          "max": 3.146048
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005216,
+          "p95": 0.006848,
+          "max": 0.008736
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.5707359999999999,
+          "p95": 1.207488,
+          "max": 1.255488
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.00896,
+          "max": 0.009536
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 6.060368,
+          "p95": 6.857472,
+          "max": 7.27792
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-ser-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Ser clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 7.098050000000001,
+        "p95": 13.8992,
+        "max": 14.7847
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 4.00935,
+        "p95": 5.5824,
+        "max": 11.8657
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.409376,
+          "p95": 3.409376,
+          "max": 3.409376
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005168000000000001,
+          "p95": 0.006112,
+          "max": 0.007168
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.571632,
+          "p95": 0.902912,
+          "max": 1.107776
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007264,
+          "p95": 0.009216,
+          "max": 0.503104
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 6.226559999999999,
+          "p95": 7.056288,
+          "max": 7.235712
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-sharc-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_SHARC_INIT slots=65536 cacheBytes=2621440",
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true",
+        "PRISM_SHARC_SAMPLE_STAT hits=10604 eligible=121672 trained=4895 sampleRate=1/64"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.6519,
+        "p95": 7.6736,
+        "max": 15.5463
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.338,
+        "p95": 4.8329,
+        "max": 5.8076
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.361024,
+          "p95": 3.361024,
+          "max": 3.361024
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.0052320000000000005,
+          "p95": 0.006272,
+          "max": 0.006368
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.5793280000000001,
+          "p95": 1.052384,
+          "max": 1.266944
+        },
+        "SHARC": {
+          "n": 36,
+          "p50": 0.002048,
+          "p95": 0.002304,
+          "max": 0.002496
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.009152,
+          "max": 0.009216
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 4.90352,
+          "p95": 5.756928,
+          "max": 5.881568
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 95829728.0,
+        "p95": 95829728.0,
+        "max": 95829728.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-sharc-omm-convolution-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_RT_OPACITY_MICROMAP level=5 maps=204 payload=52224",
+        "PRISM_SHARC_INIT slots=65536 cacheBytes=2621440",
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=true travel=false edit=false quantifiedBatch=true",
+        "PRISM_SHARC_SAMPLE_STAT hits=10600 eligible=121671 trained=4895 sampleRate=1/64",
+        "PrismBounce Bloom: CONVOLUTION"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 5.84155,
+        "p95": 7.1436,
+        "max": 8.0352
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.02115,
+        "p95": 4.507,
+        "max": 5.3893
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 2.909408,
+          "p95": 2.909408,
+          "max": 2.909408
+        },
+        "BLOOM": {
+          "n": 36,
+          "p50": 0.45352000000000003,
+          "p95": 0.84624,
+          "max": 1.018208
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005168000000000001,
+          "p95": 0.006208,
+          "max": 0.006944
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.57576,
+          "p95": 0.971072,
+          "max": 1.09552
+        },
+        "SHARC": {
+          "n": 36,
+          "p50": 0.002048,
+          "p95": 0.002208,
+          "max": 0.002624
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.008944,
+          "p95": 0.013984,
+          "max": 0.168896
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 3.830208,
+          "p95": 4.588928,
+          "max": 4.671104
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 199422944.0,
+        "p95": 199422944.0,
+        "max": 199422944.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "final-standard-gpu-02": {
+      "renderer_jar_sha256": "FB7E2FFDD7E83D92703F682313D125374FF9D63DB209D41F0A41CECE9B070146",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware dispatch=Compute clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true",
+        "PrismBounce Bloom: STANDARD"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.730449999999999,
+        "p95": 7.6503,
+        "max": 7.6787
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.89785,
+        "p95": 4.8605,
+        "max": 5.1147
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.699872,
+          "p95": 3.699872,
+          "max": 3.699872
+        },
+        "BLOOM": {
+          "n": 36,
+          "p50": 0.056336,
+          "p95": 0.232064,
+          "max": 0.337984
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005327999999999999,
+          "p95": 0.006208,
+          "max": 0.006368
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.56992,
+          "p95": 0.98496,
+          "max": 1.09632
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.007488,
+          "max": 0.008896
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 5.2393920000000005,
+          "p95": 5.90816,
+          "max": 6.126432
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 103044512.0,
+        "p95": 103044512.0,
+        "max": 103044512.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-base-end-cpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.60565,
+        "p95": 7.6543,
+        "max": 14.3071
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.1689499999999997,
+        "p95": 4.3678,
+        "max": 9.2396
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-base-start-cpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.76085,
+        "p95": 10.9382,
+        "max": 11.9558
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 4.236549999999999,
+        "p95": 6.1456,
+        "max": 6.3189
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-base-start-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.8850999999999996,
+        "p95": 22.0707,
+        "max": 25.6936
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.79735,
+        "p95": 8.8503,
+        "max": 21.0015
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.352448,
+          "p95": 3.352448,
+          "max": 3.352448
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005248,
+          "p95": 0.00624,
+          "max": 0.006848
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.5706880000000001,
+          "p95": 0.904928,
+          "max": 0.941824
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007264,
+          "p95": 0.0088,
+          "max": 0.009216
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 5.411056,
+          "p95": 6.432928,
+          "max": 6.45632
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-convolution-cpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true",
+        "PrismBounce Bloom: CONVOLUTION"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 7.18885,
+        "p95": 8.9703,
+        "max": 12.0067
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 3.3592000000000004,
+        "p95": 6.194,
+        "max": 7.5307
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-omm-cpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_RT_OPACITY_MICROMAP level=5 maps=204 payload=52224",
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=true travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 5.5623000000000005,
+        "p95": 6.5343,
+        "max": 6.8957
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 2.41125,
+        "p95": 3.3944,
+        "max": 3.4933
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-omm-gpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_RT_OPACITY_MICROMAP level=5 maps=204 payload=52224",
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=true travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 5.6393,
+        "p95": 6.9978,
+        "max": 7.2612
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 2.8975,
+        "p95": 4.1646,
+        "max": 4.6451
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.51552,
+          "p95": 3.51552,
+          "max": 3.51552
+        },
+        "GUIDE_COPY": {
+          "n": 36,
+          "p50": 0.005152,
+          "p95": 0.006176,
+          "max": 0.006272
+        },
+        "RR_EVAL": {
+          "n": 36,
+          "p50": 0.57072,
+          "p95": 0.893664,
+          "max": 1.232256
+        },
+        "TONE_DISPLAY": {
+          "n": 36,
+          "p50": 0.007296,
+          "p95": 0.00864,
+          "max": 0.008768
+        },
+        "TRACE": {
+          "n": 36,
+          "p50": 4.319312,
+          "p95": 5.025856,
+          "max": 5.63216
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 36,
+        "p50": 100069536.0,
+        "p95": 100069536.0,
+        "max": 100069536.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "fixed-standard-cpu-01": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 18,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true",
+        "PrismBounce Bloom: STANDARD"
+      ],
+      "frames": 54,
+      "warm_frames": 36,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 36,
+        "p50": 6.659599999999999,
+        "p95": 7.8355,
+        "max": 12.8037
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 36,
+        "p50": 2.9222,
+        "p95": 4.4898,
+        "max": 6.1121
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "khr-cpu-02": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 10,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 36,
+      "warm_frames": 26,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 26,
+        "p50": 6.8450500000000005,
+        "p95": 7.6837,
+        "max": 7.7079
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 26,
+        "p50": 3.3739,
+        "p95": 4.0374,
+        "max": 4.1989
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "khr-gpu-02": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 10,
+      "metrics_mode": "gpu",
+      "effective_log_receipts": [
+        "PRISM_NATIVE_RAYS backend=hardware clustered=false partitioned=false opacity=false travel=false edit=false quantifiedBatch=true"
+      ],
+      "frames": 36,
+      "warm_frames": 26,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 26,
+        "p50": 6.93615,
+        "p95": 8.2719,
+        "max": 17.1279
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 26,
+        "p50": 3.8148,
+        "p95": 6.6703,
+        "max": 6.85
+      },
+      "gpu_brackets_ms": {
+        "AS_INITIAL": {
+          "n": 1,
+          "p50": 3.400704,
+          "p95": 3.400704,
+          "max": 3.400704
+        },
+        "GUIDE_COPY": {
+          "n": 26,
+          "p50": 0.00544,
+          "p95": 0.006464,
+          "max": 0.00656
+        },
+        "RR_EVAL": {
+          "n": 26,
+          "p50": 0.5731360000000001,
+          "p95": 1.1344,
+          "max": 1.192672
+        },
+        "TONE_DISPLAY": {
+          "n": 26,
+          "p50": 0.007296,
+          "p95": 0.007424,
+          "max": 0.007456
+        },
+        "TRACE": {
+          "n": 26,
+          "p50": 5.1972640000000006,
+          "p95": 7.160672,
+          "max": 7.242016
+        }
+      },
+      "renderer_tracked_allocations_bytes": {
+        "n": 26,
+        "p50": 93207456.0,
+        "p95": 93207456.0,
+        "max": 93207456.0
+      },
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    },
+    "software-cpu-02": {
+      "renderer_jar_sha256": "0F0ABB9623D9E5209A867FF15A532E1566A275F527E38C619712491C2AACB48C",
+      "witness_jar_sha256": "E478832B6BF628676ED535BB15D89F5C5AB0AC54F0157655823CD1EB89135668",
+      "output_extent": [
+        960,
+        540
+      ],
+      "warmup_frames": 10,
+      "metrics_mode": "cpu",
+      "effective_log_receipts": [],
+      "frames": 36,
+      "warm_frames": 26,
+      "extent": [
+        640,
+        360
+      ],
+      "present_interval_ms": {
+        "n": 26,
+        "p50": 48.64985,
+        "p95": 50.5468,
+        "max": 51.1404
+      },
+      "frame_start_to_present_call_ms": {
+        "n": 26,
+        "p50": 34.17045,
+        "p95": 45.5703,
+        "max": 45.8026
+      },
+      "gpu_brackets_ms": {},
+      "renderer_tracked_allocations_bytes": null,
+      "as_compute_jobs": 0,
+      "as_graphics_jobs": 0,
+      "as_published": 0,
+      "actual_async_scene_result": false
+    }
+  }
+}
