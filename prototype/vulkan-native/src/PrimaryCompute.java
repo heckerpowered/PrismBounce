@@ -21,6 +21,8 @@ final class PrimaryCompute implements AutoCloseable {
     private final int width,height;
     private final long image,imageMemory,view,voxels,voxelMemory,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
     private boolean first=true;
+    private int fogWriteBank;
+    private final boolean reuseFogSamples;
     private final int[] imageFamilies;
     private final PathDispatch dispatch;
     private final int shaderStage,pipelineStage,bindPoint;
@@ -41,7 +43,7 @@ final class PrimaryCompute implements AutoCloseable {
         this.pipelineStage=dispatch.isRayGen()?VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR:VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         this.bindPoint=dispatch.isRayGen()?VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR:VK_PIPELINE_BIND_POINT_COMPUTE;
         try(var s=MemoryStack.stackPush()) {
-            int bindingCount=hardware==null?9:11;
+            int bindingCount=hardware==null?10:12;
             LongBuffer out=s.mallocLong(1);
             var img=VkImageCreateInfo.calloc(s).sType$Default().imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                 .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
@@ -86,6 +88,21 @@ final class PrimaryCompute implements AutoCloseable {
             vkGetBufferMemoryRequirements(device,probe,req);
             probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
+            // Each 2x2 tile stores one 16-byte reservoir per bank. Each renderer
+            // (including each async slot) owns its banks and submission order.
+            long historyBytes = Math.multiplyExact(32L, ((width+1L)/2)*((height+1L)/2));
+            var deviceProps = VkPhysicalDeviceProperties.calloc(s);
+            vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
+            reuseFogSamples = historyBytes <= Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange())
+                && Boolean.parseBoolean(System.getProperty("prism.fog.resampling","true"));
+            if (!reuseFogSamples) historyBytes=16;
+            check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
+                .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"fog reservoir buffer");
+            long fogHistory=out.get(0);
+            handles.add(()->vkDestroyBuffer(device,fogHistory,null));
+            vkGetBufferMemoryRequirements(device,fogHistory,req);
+            long fogMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            check(vkBindBufferMemory(device,fogHistory,fogMemory,0),"fog reservoir memory");
             int asDescriptorType=hardware!=null&&hardware.partitioned()?VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV:
                 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             var bindings=VkDescriptorSetLayoutBinding.calloc(bindingCount,s);
@@ -97,11 +114,13 @@ final class PrimaryCompute implements AutoCloseable {
                 bindings.get(9).binding(9).descriptorType(asDescriptorType).descriptorCount(1).stageFlags(shaderStage);
                 bindings.get(10).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             }
+            bindings.get(bindingCount-1).binding(11).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                .descriptorCount(1).stageFlags(shaderStage);
             check(vkCreateDescriptorSetLayout(device,VkDescriptorSetLayoutCreateInfo.calloc(s).sType$Default().pBindings(bindings),null,out),"descriptor layout");
             layout=out.get(0);
             handles.add(()->vkDestroyDescriptorSetLayout(device,layout,null));
             var push=VkPushConstantRange.calloc(1,s);
-            push.get(0).stageFlags(shaderStage).offset(0).size(120);
+            push.get(0).stageFlags(shaderStage).offset(0).size(124);
             check(vkCreatePipelineLayout(device,VkPipelineLayoutCreateInfo.calloc(s).sType$Default()
                 .pSetLayouts(s.longs(layout)).pPushConstantRanges(push),null,out),"pipeline layout");
             pipelineLayout=out.get(0);
@@ -111,7 +130,7 @@ final class PrimaryCompute implements AutoCloseable {
             else handles.add(()->vkDestroyPipeline(device,pipeline,null));
             var sizes=VkDescriptorPoolSize.calloc(hardware==null?2:3,s);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(7);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(hardware==null?2:3);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(hardware==null?3:4);
             if(hardware!=null)sizes.get(2).type(asDescriptorType).descriptorCount(1);
             check(vkCreateDescriptorPool(device,VkDescriptorPoolCreateInfo.calloc(s).sType$Default()
                 .maxSets(1).pPoolSizes(sizes),null,out),"descriptor pool");
@@ -147,6 +166,10 @@ final class PrimaryCompute implements AutoCloseable {
                 writes.get(10).sType$Default().dstSet(set).dstBinding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                     .descriptorCount(1).pBufferInfo(primitiveMap);
             }
+            var fogInfo=VkDescriptorBufferInfo.calloc(1,s);
+            fogInfo.get(0).buffer(fogHistory).offset(0).range(historyBytes);
+            writes.get(bindingCount-1).sType$Default().dstSet(set).dstBinding(11)
+                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(fogInfo);
             vkUpdateDescriptorSets(device,writes,null);
         }catch(Exception | Error failure){
             close();
@@ -260,13 +283,18 @@ final class PrimaryCompute implements AutoCloseable {
             }
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 pipelineStage,0,null,null,start);
+            int historyState = reuseFogSamples ? fogWriteBank + (first ? 0 : 2) : -1;
+            if (reuseFogSamples && !first)
+                barrier(cmd,s,pipelineStage,pipelineStage,VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+            fogWriteBank ^= 1;
             first=false;
-            var pc=s.malloc(120);
+            var pc=s.malloc(124);
             pc.putFloat(x).putFloat(y).putFloat(z).putFloat(halfFov);
             vector(pc,forward,(float)width/height); vector(pc,right,near); vector(pc,up,far);
             pc.putFloat(px).putFloat(py).putFloat(pz).putFloat(prevFov);
             vector(pc,prevForward,(float)width/height);
-            pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale).flip();
+            pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale).putInt(historyState).flip();
             vkCmdBindPipeline(cmd,bindPoint,pipeline);
             vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);

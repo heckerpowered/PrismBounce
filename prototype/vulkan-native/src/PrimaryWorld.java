@@ -114,11 +114,12 @@ public final class PrimaryWorld implements ClientModInitializer {
             System.out.printf("PRISM_NATIVE_RAYS_METADATA_FALLBACK %s%n",invalid.getMessage());
         }
         if(rays!=null)cloudWords=rays.addContacts(cloudWords);
+        FogGlassPlanes.applyOpticalSidecar(scene,materials);
         var packed=NativeEmissionSceneBuffer.pack(mesh,materials,
             Files.readAllBytes(scene.resolve("emission.pbe")),cloudWords).words();
         var output=new int[packed.remaining()];
         packed.get(output);
-        return new CapturedScene(output,rays);
+        return new CapturedScene(FogGlassPlanes.append(output),rays);
     }
 
     private static PrimaryCompute createRenderer(int w,int h)throws Exception{

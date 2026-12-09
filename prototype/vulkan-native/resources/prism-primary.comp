@@ -15,6 +15,7 @@ layout(set=0,binding=5,rgba16f) uniform writeonly image2D specular;
 layout(set=0,binding=6,rgba16f) uniform writeonly image2D normalRoughness;
 layout(set=0,binding=7,r32f) uniform writeonly image2D depthReverse;
 layout(set=0,binding=8,rg16f) uniform writeonly image2D motionPixels;
+layout(std430,set=0,binding=11) buffer FogHistory { uvec4 fogSamples[]; };
 layout(push_constant) uniform CameraData {
     vec4 eyeFov;
     vec4 forwardAspect;
@@ -23,7 +24,7 @@ layout(push_constant) uniform CameraData {
     vec4 prevEyeFov;
     vec4 prevForwardAspect;
     uint samples;
-    int witnessIndex; float cloudBase; float drift; uint seed; float skyScale;
+    int witnessIndex; float cloudBase; float drift; uint seed; float skyScale; int fogHistory;
 } camera;
 const ivec3 dimensions=ivec3(48,24,48);
 const vec3 lightDirection=vec3(-0.5667,0.7556,0.3274);
@@ -59,7 +60,19 @@ bool prismAcceptOpaqueOrCutout(uint id,vec2 uv){
 #error PRISM_MESH_WORD must index the PBM1 storage buffer
 #endif
 // Alpha, transparency and texture policy belong to the captured material loader.
-bool prismAcceptSurface(uint materialId, vec2 uv);
+const int cameraRay = 0;
+const int fogBoundaries = 1;
+const int glassBoundaries = 2;
+const int fogBlockers = 3;
+uint glassOptics(uint materialId) { return PRISM_MATERIAL_WORD(4u+8u*materialId+7u); }
+bool prismAcceptSurface(uint id, vec2 uv, int query) {
+    if (query == cameraRay) return prismAcceptOpaqueOrCutout(id,uv);
+    bool glass = glassOptics(id) != 0u;
+    if (query == glassBoundaries) return glass;
+    PrismMaterialSample m = prismSampleNativeMaterial(id,uv);
+    if (glass) return query == fogBoundaries || (m.alphaMode == 1 && m.alpha >= .5);
+    return m.alphaMode != 1 || m.alpha >= .5;
+}
 struct PrismMeshHit { float t; vec3 normal; vec2 uv; uint materialId; uint triangle; vec3 geometricNormal; };
 
 vec3 prismReadMeshVec3(uint i) {
@@ -86,7 +99,7 @@ bool prismMeshNodeBounds(uint node,vec3 o,vec3 d,float minT,float maxT,out float
     uint i=4u+10u*node;
     return prismMeshBounds(o,d,prismReadMeshVec3(i),prismReadMeshVec3(i+3u),minT,maxT,enter);
 }
-bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,int query,out PrismMeshHit hit) {
     uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*t;
     vec3 a=prismReadMeshVec3(at), e=prismReadMeshVec3(at+3u)-a, f=prismReadMeshVec3(at+6u)-a;
     vec3 q=cross(d,f);
@@ -97,7 +110,7 @@ bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,out PrismMeshH
     if(min(u,min(v,1.-u-v)) < -1e-6 || distance<minT || distance>=maxT)return false;
     vec2 uv=prismReadMeshVec2(at+9u)*(1.-u-v)+prismReadMeshVec2(at+11u)*u+prismReadMeshVec2(at+13u)*v;
     uint materialId=PRISM_MESH_WORD(at+15u);
-    if(!prismAcceptSurface(materialId,uv))return false;
+    if(!prismAcceptSurface(materialId,uv,query))return false;
     vec3 n=normalize(cross(e,f));
     hit=PrismMeshHit(distance,dot(d,n)>0.?-n:n,uv,materialId,t,n);
     return true;
@@ -114,7 +127,7 @@ void prismHardwareSurface(uint id,vec2 bary,out uint materialId,out vec2 uv){
         +prismReadMeshVec2(at+11u)*bary.x
         +prismReadMeshVec2(at+13u)*bary.y;
 }
-bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,int query,out PrismMeshHit hit) {
     rayQueryEXT rq;
     // Force all triangles through candidate filtering so alpha holes do not occlude.
     rayQueryInitializeEXT(rq,prismScene,gl_RayFlagsNoOpaqueEXT,255u,o,minT,d,maxT);
@@ -130,7 +143,7 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
         uint materialId;
         vec2 uv;
         prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,false),materialId,uv);
-        if(prismAcceptSurface(materialId,uv))rayQueryConfirmIntersectionEXT(rq);
+        if(prismAcceptSurface(materialId,uv,query))rayQueryConfirmIntersectionEXT(rq);
     }
     if(rayQueryGetIntersectionTypeEXT(rq,true)!=gl_RayQueryCommittedIntersectionTriangleEXT)return false;
     float t=rayQueryGetIntersectionTEXT(rq,true);
@@ -153,7 +166,7 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
 }
 #else
 
-bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
+bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,int query,out PrismMeshHit hit) {
     uint count=PRISM_MESH_WORD(1u);
     if(count==0u)return false;
     uint stack[32];
@@ -170,7 +183,7 @@ bool prismMeshTraceRaw(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit)
             uint first=PRISM_MESH_WORD(i+8u);
             for(uint primitive=first;primitive<first+n;primitive++){
                 PrismMeshHit selected;
-                if(prismMeshTriangle(primitive,o,d,minT,maxT,selected)){
+                if(prismMeshTriangle(primitive,o,d,minT,maxT,query,selected)){
                     hit=selected;maxT=hit.t;found=true;
                 }
             }
@@ -211,7 +224,7 @@ void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout 
     float slack=max(.000004,h.t*.000002);
     float low=max(minT,h.t-slack), high=min(maxT,h.t+slack);
     PrismMeshHit recomputed;
-    if(prismMeshTriangle(h.triangle,origin,direction,low,high,recomputed))h=recomputed;
+    if(prismMeshTriangle(h.triangle,origin,direction,low,high,cameraRay,recomputed))h=recomputed;
     uint chosenPriority=prismPriority(h.triangle,h.materialId,ranks);
     for(uint i=begin;i<end;i++){
         uint candidate=material[peers+i];
@@ -220,7 +233,7 @@ void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout 
         uint candidatePriority=prismPriority(candidate,candidateMaterial,ranks);
         if(candidatePriority<=chosenPriority)continue;
         PrismMeshHit next;
-        if(prismMeshTriangle(candidate,origin,direction,low,high,next)){
+        if(prismMeshTriangle(candidate,origin,direction,low,high,cameraRay,next)){
             h=next;
             chosenPriority=candidatePriority;
         }
@@ -229,14 +242,11 @@ void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout 
 
 #endif
 bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
-    if(!prismMeshTraceRaw(o,d,minT,maxT,hit))return false;
+    if(!prismMeshTraceRaw(o,d,minT,maxT,cameraRay,hit))return false;
 #ifdef PRISM_CONTACTS
     prismResolveContact(o,d,minT,maxT,hit);
 #endif
     return true;
-}
-bool prismAcceptSurface(uint materialId,vec2 uv){
-    return prismAcceptOpaqueOrCutout(materialId,uv);
 }
 struct Hit { vec3 point; vec3 normal; PrismMaterialSample surface; uint id; uint triangle; vec2 uv; vec3 geometricNormal; };
 bool trace(vec3 origin,vec3 direction,float maxDistance,out Hit hit){
@@ -279,18 +289,29 @@ float cellEnd(vec2 at,vec2 dir){
 vec2 cloudInterval(vec3 p,vec3 d){
     return vec2(max(0.,(cloudBase()-p.y)/d.y),min((cloudBase()+4.-p.y)/d.y,1728.));
 }
-float solarT(vec3 p) {
-    if(false||p.y>=cloudBase()+4.)return 1.;
-    vec2 span=cloudInterval(p,lightDirection);
-    float optical=0.;
-    for(int i=0;i<4&&span.x<span.y;i++){
-        float probe=min(span.x+.001,span.y);
-        vec2 at=grid(p+lightDirection*probe);
-        float end=min(probe+max(.0001,cellEnd(at,lightDirection.xz)),span.y);
-        optical+=(end-span.x)*cellDensity(ivec2(floor(at)));
-        span.x=end;
+float cloudTransmittance(vec3 p,vec3 wi,float extent) {
+    float start=0., end=min(extent,1728.);
+    float bottom=cloudBase(), top=bottom+4.;
+    if (abs(wi.y)<1.e-8) {
+        if (p.y<bottom || p.y>=top) return 1.;
+    } else {
+        float a=(bottom-p.y)/wi.y, b=(top-p.y)/wi.y;
+        start=max(start,min(a,b));
+        end=min(end,max(a,b));
     }
-    return exp(-extinction*optical);
+    float tau=0.;
+    // In 1728 blocks a unit ray crosses at most 206 cells of the 12-block XZ grid.
+    for (int i=0;i<208 && start<end;i++) {
+        float probe=min(start+.0001,end);
+        vec2 at=grid(p+wi*probe);
+        float next=min(probe+max(.0001,cellEnd(at,wi.xz)),end);
+        tau+=extinction*(next-start)*cellDensity(ivec2(floor(at)));
+        start=next;
+    }
+    return exp(-tau);
+}
+float solarT(vec3 p) {
+    return cloudTransmittance(p,normalize(lightDirection),1728.);
 }
 vec3 airSky(vec3 dir) {
     float altitude=sqrt(clamp(dir.y,0.,1.));
@@ -418,31 +439,240 @@ float airTransmittance(vec3 start, vec3 unitRay, float length) {
     return exp(-fogOpticalDepth(start,unitRay,length));
 }
 struct FogSegment { vec3 addedRadiance; float transmittance; };
-FogSegment fogBetween(vec3 start, vec3 unitRay, float length,float frontierTau) {
-    float opticalDepth = fogOpticalDepth(start,unitRay,length)+frontierTau;
-    if (opticalDepth <= 0.) return FogSegment(vec3(0),1.);
-    float transmittance = exp(-opticalDepth);
-    // One representative source sample, biased toward the optically nearer portion
-    // for thick rays; extinction is exact for the configured vertical profile.
-    float probeLength = .5*length/(1.+.5*opticalDepth);
-    vec3 probe = start + unitRay*probeLength;
-    float sunVisibility = 0.;
-    float skyVisibility = 1.;
-    if (fogSceneVisibility) {
-        Hit blocker;
-        if (trace(probe,lightDirection,180.,blocker)) sunVisibility = 0.;
-        if (trace(probe,vec3(0,1,0),120.,blocker)) skyVisibility = .20;
-    }
-    float phase = phaseHG(dot(unitRay,lightDirection),.37);
-    vec3 skyScatter = camera.skyScale*mix(vec3(.045,.055,.075),airSky(vec3(0,.22,0)),skyVisibility);
-    vec3 sunScatter = vec3(1.52,1.34,1.08) * sunVisibility * phase *
-        airTransmittance(probe,lightDirection,fogFar);
-    // Use tau*factor(tau) rather than 1-exp(-tau) to preserve thin near-camera fog.
-    float scatterWeight = opticalDepth*expIntegralFactor(opticalDepth);
-    return FogSegment(fogSingleScatterAlbedo*scatterWeight*(skyScatter+sunScatter),transmittance);
+// Planes have unit normals oriented from the scattering point towards the emitter.
+struct GlassPair {
+    vec3 entryPoint, entryNormal, exitPoint, exitNormal;
+    uint optics;
+    uvec2 planes;
+};
+const float connectionEpsilon = .0001;
+
+uint glassTable() {
+    uint last=uint(material.length())-1u;
+    return last-material[last];
+}
+uint glassPlaneId(uint triangle) {
+    uint base=glassTable();
+    return material[base+1u+material[base]+triangle];
+}
+void readGlassPlane(uint id,out vec3 point,out vec3 normal,out uint optics) {
+    uint tri=material[glassTable()+id];
+    uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*tri;
+    point=prismReadMeshVec3(at);
+    normal=normalize(cross(prismReadMeshVec3(at+3u)-point,prismReadMeshVec3(at+6u)-point));
+    optics=glassOptics(PRISM_MESH_WORD(at+15u));
+}
+bool readGlassPair(uvec2 planes,out GlassPair pane) {
+    if (planes.x==planes.y) return false;
+    uint exitOptics;
+    readGlassPlane(planes.x,pane.entryPoint,pane.entryNormal,pane.optics);
+    readGlassPlane(planes.y,pane.exitPoint,pane.exitNormal,exitOptics);
+    pane.entryNormal=-pane.entryNormal;
+    pane.planes=planes;
+    return pane.optics==exitOptics;
 }
 
+bool seedGlassPair(vec3 start, vec3 direction, float limit, out GlassPair pane) {
+    PrismMeshHit entry, exitHit;
+    if (!prismMeshTraceRaw(start,direction,connectionEpsilon,limit,glassBoundaries,entry)) return false;
+    if (!prismMeshTraceRaw(start,direction,entry.t+connectionEpsilon,limit,glassBoundaries,exitHit)) return false;
+    pane = GlassPair(start+entry.t*direction,-entry.geometricNormal,
+                     start+exitHit.t*direction,exitHit.geometricNormal,glassOptics(entry.materialId),
+                     uvec2(glassPlaneId(entry.triangle),glassPlaneId(exitHit.triangle)));
+    return all(notEqual(pane.planes,uvec2(0))) && pane.planes.x!=pane.planes.y
+        && pane.optics == glassOptics(exitHit.materialId)
+        && dot(direction,pane.entryNormal)>0. && dot(direction,pane.exitNormal)>0.;
+}
 
+float glassIor(GlassPair pane) { return 1.+float(pane.optics>>24u)*.01; }
+
+float interfaceTransmission(float n1, float n2, float ci, float ct) {
+    vec2 a=vec2(n1,n2)*ci, b=vec2(n2,n1)*ct;
+    vec2 reflection=(a-b)/(a+b);
+    return 1.-.5*dot(reflection,reflection);
+}
+
+bool reachesInterface(vec3 p,vec3 d,float distanceToPlane,vec3 outward,uint planeId) {
+    float tolerance=connectionEpsilon+distanceToPlane*1.e-6;
+    PrismMeshHit h;
+    if (!prismMeshTraceRaw(p,d,connectionEpsilon,distanceToPlane+tolerance,fogBoundaries,h)) return false;
+    if (abs(h.t-distanceToPlane)>tolerance || glassOptics(h.materialId)==0u || glassPlaneId(h.triangle)!=planeId ||
+        dot(h.geometricNormal,outward)<.99999) return false;
+    // A frame or cutout mark can occupy the very same plane as the dielectric.
+    float t=h.t;
+    return !prismMeshTraceRaw(p,d,max(connectionEpsilon,t-tolerance),t+tolerance,fogBlockers,h);
+}
+
+bool openFogSegment(vec3 p,vec3 d,float distanceToEnd) {
+    PrismMeshHit h;
+    return distanceToEnd<=2.*connectionEpsilon ||
+           !prismMeshTraceRaw(p,d,connectionEpsilon,distanceToEnd-connectionEpsilon,fogBoundaries,h);
+}
+
+mat2x3 tangentFrame(vec3 n) {
+    vec3 x=normalize(cross(abs(n.y)<.9?vec3(0,1,0):vec3(1,0,0),n));
+    return mat2x3(x,cross(n,x));
+}
+
+// The two columns differentiate position/direction w.r.t. orthonormal angular
+// perturbations at the scattering point. Propagate through actual Snell refractions.
+struct RayDifferential { vec3 p,d; mat2x3 dp,dd; };
+bool intersectPlane(inout RayDifferential ray,vec3 point,vec3 n) {
+    float cosine=dot(ray.d,n);
+    if (cosine<=1.e-6) return false;
+    float t=dot(point-ray.p,n)/cosine;
+    if (t<=connectionEpsilon) return false;
+    ray.p+=t*ray.d;
+    ray.dp+=t*ray.dd;
+    for (int i=0;i<2;i++) ray.dp[i]-=ray.d*(dot(n,ray.dp[i])/cosine);
+    return true;
+}
+bool transmitAtPlane(inout RayDifferential ray,vec3 n,float eta) {
+    float ci=dot(n,ray.d);
+    vec3 tangent=eta*(ray.d-ci*n);
+    float square=1.-dot(tangent,tangent);
+    if (ci<=0. || square<=1.e-8) return false;
+    float ct=sqrt(square);
+    ray.d=tangent+ct*n;
+    for (int i=0;i<2;i++) ray.dd[i]=eta*ray.dd[i]+n*((eta*eta*ci/ct-eta)*dot(n,ray.dd[i]));
+    return true;
+}
+struct GlassPath { vec3 wi,entry,inside,exitPoint,wo; };
+bool tracePlanes(vec3 start,vec3 wi,GlassPair pane,out GlassPath path,out RayDifferential ray) {
+    ray=RayDifferential(start,wi,mat2x3(0.),tangentFrame(wi));
+    if (!intersectPlane(ray,pane.entryPoint,pane.entryNormal)) return false;
+    path.entry=ray.p;
+    path.wi=wi;
+    float ior=glassIor(pane);
+    if (!transmitAtPlane(ray,pane.entryNormal,1./ior)) return false;
+    path.inside=ray.d;
+    if (!intersectPlane(ray,pane.exitPoint,pane.exitNormal)) return false;
+    path.exitPoint=ray.p;
+    if (!transmitAtPlane(ray,pane.exitNormal,ior)) return false;
+    path.wo=ray.d;
+    return true;
+}
+
+bool visibleGlassPath(vec3 start,GlassPair pane,GlassPath path,float finalDistance,out vec3 filterWeight) {
+    float firstDistance=distance(start,path.entry);
+    float glassDistance=distance(path.entry,path.exitPoint);
+    if (!reachesInterface(start,path.wi,firstDistance,-pane.entryNormal,pane.planes.x) ||
+        !reachesInterface(path.entry,path.inside,glassDistance,pane.exitNormal,pane.planes.y) ||
+        !openFogSegment(path.exitPoint,path.wo,finalDistance)) return false;
+    float ior=glassIor(pane);
+    float entryT=interfaceTransmission(1.,ior,dot(path.wi,pane.entryNormal),dot(path.inside,pane.entryNormal));
+    float exitT=interfaceTransmission(ior,1.,dot(path.inside,pane.exitNormal),dot(path.wo,pane.exitNormal));
+    vec3 unitT=unpackUnorm4x8(pane.optics).rgb;
+    filterWeight=entryT*exitT*pow(unitT,vec3(glassDistance))*airTransmittance(start,path.wi,firstDistance);
+    return true;
+}
+
+// In equal exterior media the air legs of a parallel slab have one slope u.
+// Lateral offset = airDepth*u + thickness*u/sqrt(ior^2+(ior^2-1)*u^2).
+bool parallelSlabDirection(vec3 start,vec3 end,GlassPair pane,out vec3 wi) {
+    vec3 n=pane.entryNormal, displacement=end-start;
+    float thickness=dot(pane.exitPoint-pane.entryPoint,n);
+    float total=dot(displacement,n), airDepth=total-thickness;
+    if (thickness<=0. || airDepth<=0.) return false;
+    vec3 lateral=displacement-total*n;
+    float span=length(lateral);
+    if (span<=1.e-7) { wi=n; return true; }
+    float ior=glassIor(pane), lo=span/total, hi=span/airDepth;
+    for (int i=0;i<28;i++) {
+        float u=.5*(lo+hi);
+        float shift=airDepth*u+thickness*u/sqrt(ior*ior+(ior*ior-1.)*u*u);
+        if (shift<span) lo=u; else hi=u;
+    }
+    wi=normalize(n+(.5*(lo+hi)/span)*lateral);
+    return true;
+}
+
+// Fixed-endpoint MNEE shooting for one air/glass/air pair. Newton steps are
+// in the incident direction's tangent space, with backtracking near silhouettes.
+bool connectGlassEmitter(vec3 start,vec3 end,vec3 lightNormal,GlassPair pane,
+                         out vec3 wi,out vec3 transport) {
+    vec3 chord=normalize(end-start);
+    wi=chord;
+    bool parallel=length(pane.entryNormal-pane.exitNormal)<1.e-6;
+    if (parallel && !parallelSlabDirection(start,end,pane,wi)) return false;
+    mat2x3 basis=tangentFrame(chord);
+    float tolerance=connectionEpsilon+1.e-6*distance(start,end);
+    for (int i=0;i<12;i++) {
+        RayDifferential ray;
+        GlassPath path;
+        if (!tracePlanes(start,wi,pane,path,ray) || !intersectPlane(ray,end,chord)) return false;
+        vec2 residual=transpose(basis)*(ray.p-end);
+        if (length(residual)<=tolerance) {
+            float projectedArea=abs(dot(cross(ray.dp[0],ray.dp[1]),path.wo));
+            float cosLight=dot(lightNormal,-path.wo);
+            if (projectedArea<=1.e-12 || cosLight<=0.) return false;
+            float finalDistance=distance(path.exitPoint,end);
+            if (!visibleGlassPath(start,pane,path,finalDistance,transport)) return false;
+            // dOmega_start/dA_light, including refractive focusing.
+            transport*=airTransmittance(path.exitPoint,path.wo,finalDistance)*cosLight/projectedArea;
+            return true;
+        }
+        mat2 jacobian=transpose(basis)*ray.dp;
+        if (abs(determinant(jacobian))<1.e-12) return false;
+        vec3 correction=tangentFrame(wi)*(inverse(jacobian)*residual);
+        bool improved=false;
+        for (int backtrack=0;backtrack<6;backtrack++) {
+            vec3 next=normalize(wi-correction);
+            GlassPath trial;
+            RayDifferential candidate;
+            if (tracePlanes(start,next,pane,trial,candidate) && intersectPlane(candidate,end,chord)
+                && distance(candidate.p,end)<length(residual)) { wi=next; improved=true; break; }
+            correction*=.5;
+        }
+        if (!improved) return false;
+    }
+    return false;
+}
+
+float airToSky(vec3 p,vec3 wi) {
+    float height=p.y-(cloudBase()-fogBelowCloud);
+    float column=max(-height,0.)+fogScaleHeight*exp(-max(height,0.)/fogScaleHeight);
+    return exp(-nearGroundExtinction*column/wi.y);
+}
+
+float sceneRayLimit(vec3 p) {
+    if (PRISM_MESH_WORD(1u)==0u) return fogFar;
+    return 1.+length(max(abs(prismReadMeshVec3(4u)-p),abs(prismReadMeshVec3(7u)-p)));
+}
+
+uvec2 proposeFogPath(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf);
+
+vec3 fogSunlight(vec3 p,vec3 viewDirection,inout uint rng) {
+    vec3 sun=normalize(lightDirection);
+    if (camera.skyScale<=0. || sun.y<=0.) return vec3(0);
+    float limit=sceneRayLimit(p);
+    float pmf;
+    uvec2 planes=proposeFogPath(p,p+sun*limit,true,material[glassTable()],rng,pmf);
+    vec3 wi=sun, transmission;
+    if (planes.x==0u) {
+        if (!openFogSegment(p,sun,limit)) return vec3(0);
+        transmission=vec3(solarT(p)*airToSky(p,sun));
+    } else {
+        GlassPair pane;
+        if (!readGlassPair(planes,pane)) return vec3(0);
+        float ior=glassIor(pane);
+        if (dot(sun,pane.exitNormal)<=0.) return vec3(0);
+        vec3 reverseInside=refract(-sun,pane.exitNormal,1./ior);
+        if (dot(reverseInside,reverseInside)<.5 || dot(reverseInside,pane.entryNormal)>=0.) return vec3(0);
+        wi=-refract(reverseInside,pane.entryNormal,ior);
+        if (dot(wi,wi)<.5) return vec3(0);
+        GlassPath path;
+        RayDifferential ray;
+        if (!tracePlanes(p,wi,pane,path,ray) || dot(path.wo,sun)<.99999 ||
+            !visibleGlassPath(p,pane,path,sceneRayLimit(path.exitPoint),transmission)) return vec3(0);
+        // Map the directional sun's solid angle back through both interfaces.
+        float angularScale=(dot(path.inside,pane.entryNormal)*dot(path.wo,pane.exitNormal))/
+                           (dot(wi,pane.entryNormal)*dot(path.inside,pane.exitNormal));
+        transmission*=angularScale*cloudTransmittance(p,wi,distance(p,path.entry))*
+                      solarT(path.exitPoint)*airToSky(path.exitPoint,path.wo);
+    }
+    return camera.skyScale*vec3(1.52,1.34,1.08)*transmission*(phaseHG(dot(viewDirection,wi),.37)/pmf);
+}
 
 #define PRISM_EMITTER_WORD(i) material[emissionStart()+(i)]
 // PBE1 supplemental table, one-sided emitting native model triangles.
@@ -470,44 +700,222 @@ float prismEmitterHitPdf(uint tri,float distanceSquared,float cosLight){
     uint reverseStart=8u+4u*(PRISM_EMITTER_WORD(1u)+PRISM_EMITTER_WORD(3u));
     return cosLight>0.?prismEmitterF(reverseStart+tri)*distanceSquared/cosLight:0.;
 }
-vec3 prismEstimateDiffuseDirect(vec3 p,vec3 normal,vec3 albedo,vec3 randoms){
+struct EmitterPoint { vec3 p,normal,radiance; float areaPdf; };
+bool sampleEmitter(vec3 randoms,out EmitterPoint light) {
     uint count=PRISM_EMITTER_WORD(3u);
-    if(count==0u)return vec3(0);
+    if (count==0u) { light=EmitterPoint(vec3(0),vec3(0),vec3(0),0.); return false; }
     uint base=8u+4u*PRISM_EMITTER_WORD(1u);
     uint lower=0u,upper=count;
-    while(lower<upper){
+    while (lower<upper) {
         uint mid=(lower+upper)>>1;
-        if(randoms.x<prismEmitterF(base+4u*mid+1u))upper=mid;
-        else lower=mid+1u;
+        if (randoms.x<prismEmitterF(base+4u*mid+1u)) upper=mid; else lower=mid+1u;
     }
     uint record=base+4u*min(lower,count-1u);
-    uint triangle=PRISM_EMITTER_WORD(record);
-    uint i=4u+10u*PRISM_MESH_WORD(1u)+16u*triangle;
+    uint i=4u+10u*PRISM_MESH_WORD(1u)+16u*PRISM_EMITTER_WORD(record);
     vec3 a=prismReadMeshVec3(i), b=prismReadMeshVec3(i+3u), c=prismReadMeshVec3(i+6u);
-    vec3 n=normalize(cross(b-a,c-a));
     float r=sqrt(randoms.y);
     vec3 w=vec3(1.-r,r*(1.-randoms.z),r*randoms.z);
-    vec3 offset=a*w.x+b*w.y+c*w.z-p;
-    float d2=dot(offset,offset);
-    if(d2<=1e-10)return vec3(0);
-    float d=sqrt(d2);
-    vec3 wi=offset/d;
-    float cosLight=dot(n,-wi),cosReceiver=dot(normal,wi);
-    if(cosLight<=0.||cosReceiver<=0.)return vec3(0);
     vec2 uv=w.x*prismReadMeshVec2(i+9u)+w.y*prismReadMeshVec2(i+11u)+w.z*prismReadMeshVec2(i+13u);
-    vec3 le=prismEmittedRadiance(PRISM_MESH_WORD(i+15u),uv);
-    if(!any(greaterThan(le,vec3(0))))return vec3(0);
-    float pLight=prismEmitterF(record+2u)*d2/cosLight, pBsdf=cosReceiver*.318309886;
-    if(pLight<=0.||prismEmitterOccluded(p+normal*.0002,wi,d-.0005))return vec3(0);
-    return le*albedo*(pBsdf/pLight)*prismEmitterPowerWeight(pLight,pBsdf)*airTransmittance(p,wi,d);
+    light=EmitterPoint(w.x*a+w.y*b+w.z*c,normalize(cross(b-a,c-a)),
+                       prismEmittedRadiance(PRISM_MESH_WORD(i+15u),uv),prismEmitterF(record+2u));
+    return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
+}
+vec3 prismEstimateDiffuseDirect(vec3 p,vec3 normal,vec3 albedo,vec3 randoms) {
+    EmitterPoint light;
+    if (!sampleEmitter(randoms,light)) return vec3(0);
+    vec3 offset=light.p-p;
+    float d=length(offset);
+    if (d<=1.e-5) return vec3(0);
+    vec3 wi=offset/d;
+    float cosLight=dot(light.normal,-wi),cosReceiver=dot(normal,wi);
+    if (cosLight<=0. || cosReceiver<=0.) return vec3(0);
+    float pLight=light.areaPdf*d*d/cosLight, pBsdf=cosReceiver*.318309886;
+    if (prismEmitterOccluded(p+normal*.0002,wi,d-.0005)) return vec3(0);
+    return light.radiance*albedo*(pBsdf/pLight)*prismEmitterPowerWeight(pLight,pBsdf)*airTransmittance(p,wi,d);
 }
 
+struct FogViewSegment { vec3 start,direction; float extent; };
+float equiangularDistance(FogViewSegment view,vec3 light,float u,out float inversePdf) {
+    vec3 offset=light-view.start;
+    float along=dot(offset,view.direction), radius=length(offset-along*view.direction);
+    float a=atan(-along,max(radius,1.e-7)), b=atan(view.extent-along,max(radius,1.e-7));
+    if (radius<1.e-4 || b-a<.001) {
+        inversePdf=view.extent;
+        return u*view.extent;
+    }
+    float relative=radius*tan(mix(a,b,u));
+    inversePdf=(b-a)*(radius+relative*relative/radius);
+    return clamp(along+relative,0.,view.extent);
+}
+
+// A sample has four continuous variates (replayed by seed) and an ordered
+// pair of optical support IDs. Zero/zero selects the ordinary direct path.
+struct FogSample { uint seed; uvec2 planes; };
+
+float basePathPmf(uvec2 planes,uint count) {
+    if (count<2u) return 1.;
+    return planes.x==0u ? .5 : .5/(float(count)*float(count));
+}
+
+bool fogEndpoints(FogViewSegment view,uint seed,out EmitterPoint light,out vec3 point,out float viewWeight) {
+    // Domain-separate endpoint draws from the proposal/selection stream.
+    // Replaying this stream also fixes the emitter triangle and its barycentrics.
+    seed=hash(seed^0x85ebca6bu);
+    float pick=sample01(seed);
+    float u=sample01(seed);
+    float v=sample01(seed);
+    if (!sampleEmitter(vec3(pick,u,v),light)) { point=view.start; viewWeight=0.; return false; }
+    float inversePdf;
+    float d=equiangularDistance(view,light.p,sample01(seed),inversePdf);
+    point=view.start+view.direction*d;
+    float height=max(point.y-(cloudBase()-fogBelowCloud),0.);
+    float scattering=fogSingleScatterAlbedo*nearGroundExtinction*exp(-height/fogScaleHeight);
+    viewWeight=airTransmittance(view.start,view.direction,d)*scattering*inversePdf/light.areaPdf;
+    return true;
+}
+
+// Mix the straight-chord interface seed with a full-support proposal. A window
+// missed by the chord can still be sampled and subsequently reused by its ID.
+uvec2 proposeFogPath(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf) {
+    if (count<2u) { pmf=1.; return uvec2(0); }
+    uvec2 preferred=uvec2(0);
+    if (hasEndpoints) {
+        vec3 chord=end-point;
+        float d=length(chord);
+        GlassPair pane;
+        if (d>2.*connectionEpsilon && seedGlassPair(point,chord/d,d-connectionEpsilon,pane))
+            preferred=pane.planes;
+    }
+    uvec2 result=preferred;
+    if (sample01(rng)<.125) {
+        result=uvec2(0);
+        if (sample01(rng)<.5) {
+            result.x=1u+min(count-1u,uint(sample01(rng)*float(count)));
+            result.y=1u+min(count-1u,uint(sample01(rng)*float(count)));
+        }
+    }
+    pmf=.125*basePathPmf(result,count);
+    if (all(equal(result,preferred))) pmf+=.875;
+    return result;
+}
+
+vec3 fogPathEstimate(vec3 point,vec3 viewDirection,EmitterPoint light,float viewWeight,uvec2 planes) {
+    vec3 chord=light.p-point;
+    float d=length(chord);
+    if (d<=2.*connectionEpsilon) return vec3(0);
+    vec3 wi=chord/d, transport;
+    if (planes.x==0u) {
+        float cosine=dot(light.normal,-wi);
+        if (cosine<=0. || !openFogSegment(point,wi,d)) return vec3(0);
+        transport=vec3(cosine*airTransmittance(point,wi,d)/(d*d));
+    } else {
+        GlassPair pane;
+        if (!readGlassPair(planes,pane) ||
+            !connectGlassEmitter(point,light.p,light.normal,pane,wi,transport)) return vec3(0);
+    }
+    return light.radiance*transport*(phaseHG(dot(viewDirection,wi),.37)*viewWeight);
+}
+
+struct FogReservoir {
+    FogSample selected;
+    float weightSum,target;
+    vec3 estimate;
+};
+
+void considerFogSample(inout FogReservoir r,FogViewSegment view,FogSample candidate,
+                       bool fresh,float sourceWeight,uint count,inout uint rng) {
+    EmitterPoint light;
+    vec3 point;
+    float viewWeight;
+    bool valid=fogEndpoints(view,candidate.seed,light,point,viewWeight);
+    if (fresh) {
+        float pmf;
+        candidate.planes=proposeFogPath(point,light.p,valid,count,rng,pmf);
+        sourceWeight=1./pmf;
+    }
+    vec3 estimate=vec3(0);
+    if (valid) estimate=fogPathEstimate(point,view.direction,light,viewWeight,candidate.planes);
+    // Previously occluded paths retain support when reused elsewhere. The floor
+    // integrates to a constant across the discrete manifold proposals.
+    float target=max(1.e-5*basePathPmf(candidate.planes,count),dot(estimate,vec3(.2126,.7152,.0722)));
+    float weight=target*sourceWeight;
+    r.weightSum+=weight;
+    if (r.target==0. || sample01(rng)*r.weightSum<weight) {
+        r.selected=candidate;
+        r.target=target;
+        r.estimate=estimate;
+    }
+}
+
+vec3 localFogLighting(FogViewSegment view,ivec2 pixel,bool reuse,inout uint rng) {
+    uint count=material[glassTable()];
+    FogReservoir r=FogReservoir(FogSample(0u,uvec2(0)),0.,0.,vec3(0));
+    rng=hash(rng+0x9e3779b9u);
+    FogSample fresh=FogSample(rng,uvec2(0));
+    considerFogSample(r,view,fresh,true,1.,count,rng);
+    if (!reuse || camera.fogHistory<0) return r.estimate*(r.weightSum/r.target);
+
+    ivec2 tiles=(imageSize(outputImage)+1)/2, tile=pixel/2;
+    int tileCount=tiles.x*tiles.y;
+    int index=tile.y*tiles.x+tile.x, writeBase=(camera.fogHistory&1)*tileCount;
+    rng=hash(rng+0x9e3779b9u);
+    fresh.seed=rng;
+    considerFogSample(r,view,fresh,true,1.,count,rng);
+    // Publish fresh reservoirs only. Equal source candidate counts allow equal
+    // group weights and bound history to one prior dispatch of this renderer.
+    r.weightSum*=.5;
+    if (all(equal(pixel,tile*2)))
+        fogSamples[writeBase+index]=uvec4(r.selected.seed,r.selected.planes,floatBitsToUint(r.weightSum/r.target));
+    float groups=1.;
+    if (camera.fogHistory>=2) {
+        int readBase=tileCount-writeBase;
+        int neighbor=int(sample01(rng)*4.);
+        const ivec2 offsets[4]=ivec2[4](ivec2(1,0),ivec2(0,1),ivec2(-1,0),ivec2(0,-1));
+        for (int i=0;i<2;i++) {
+            ivec2 source=tile;
+            if (i==1) source+=offsets[neighbor];
+            if (any(lessThan(source,ivec2(0))) || any(greaterThanEqual(source,tiles))) continue;
+            uvec4 previous=fogSamples[readBase+source.y*tiles.x+source.x];
+            // Identity shift in (sample seed, ordered supports). Reevaluate the
+            // receiving view distance/PDF, Snell solution, Jacobian and visibility.
+            considerFogSample(r,view,FogSample(previous.x,previous.yz),false,uintBitsToFloat(previous.w),count,rng);
+            groups+=1.;
+        }
+    }
+    return r.estimate*(r.weightSum/(groups*r.target));
+}
+
+FogSegment fogBetween(FogViewSegment view,float frontierTau,ivec2 pixel,bool reuse,inout uint rng) {
+    float tau=fogOpticalDepth(view.start,view.direction,view.extent);
+    float physicalT=exp(-tau);
+    float interaction=tau*expIntegralFactor(tau);
+    // Sample an interaction conditioned on scattering before the end of the view segment.
+    float targetTau=-log(max(1.e-30,1.-sample01(rng)*interaction));
+    float lo=0.,hi=view.extent;
+    for (int i=0;i<18;i++) {
+        float middle=.5*(lo+hi);
+        if (fogOpticalDepth(view.start,view.direction,middle)<targetTau) lo=middle; else hi=middle;
+    }
+    vec3 probe=view.start+view.direction*(.5*(lo+hi));
+    float skyVisibility=1.;
+    if (fogSceneVisibility) {
+        Hit blocker;
+        if (trace(probe,vec3(0,1,0),120.,blocker)) skyVisibility=.20;
+    }
+    vec3 sky=camera.skyScale*mix(vec3(.045,.055,.075),airSky(vec3(0,.22,0)),skyVisibility);
+    vec3 scatter=fogSingleScatterAlbedo*interaction*(sky+fogSunlight(probe,view.direction,rng));
+    if (PRISM_EMITTER_WORD(3u)>0u) scatter+=localFogLighting(view,pixel,reuse,rng);
+    // The streaming-boundary fade is behind the physical medium. It must never
+    // increase the scattering coefficient illuminated by a torch or the sun.
+    float frontierT=exp(-frontierTau);
+    return FogSegment(scatter+physicalT*(1.-frontierT)*sky,physicalT*frontierT);
+}
 
 bool prismEmitterOccluded(vec3 p,vec3 wi,float maxDistance) {
     PrismMeshHit hit;
     return prismMeshTrace(p,wi,.00001,maxDistance,hit);
 }
-vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
+vec3 tracePath(vec3 eye,vec3 direction,ivec2 pixel,bool reuse,inout uint rng) {
     vec3 throughput=vec3(1);
     vec3 radiance=vec3(0),prevPoint=eye; float prevBsdf=0.;
     for(int depth=0;depth<3;depth++) {
@@ -521,7 +929,8 @@ vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
             FrontierFog frontier=makeFrontierFog(eye,direction,LoadedFrontier(edgeDistance,terrainTop),22.,36.,15.,35.,.04);
             frontierTau=frontierOpticalDepthBetween(frontier,0.,segmentLength);
         }
-        FogSegment air=fogBetween(eye,direction,segmentLength,frontierTau);
+        uint fogRng=hash(rng^0x6e624eb7u);
+        FogSegment air=fogBetween(FogViewSegment(eye,direction,segmentLength),frontierTau,pixel,reuse && depth==0,fogRng);
         radiance+=throughput*air.addedRadiance;
         throughput*=air.transmittance;
         if(!hasHit){
@@ -604,7 +1013,7 @@ void main(){
     for(uint sampleIndex=0;sampleIndex<camera.samples;sampleIndex++){
         vec2 uv=2*((vec2(p)+vec2(sample01(rng),sample01(rng)))/vec2(size))-1;
         vec3 d=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*(uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
-        sum+=tracePath(camera.eyeFov.xyz,d,rng);
+        sum+=tracePath(camera.eyeFov.xyz,d,p,sampleIndex==0u,rng);
     }
     vec3 linear=sum/float(camera.samples);
     imageStore(hdr,p,vec4(linear,1));

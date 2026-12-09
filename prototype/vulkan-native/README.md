@@ -60,3 +60,49 @@ AS build are not part of the shader traversal speed. This adapter is
 static; streaming/PTLAS, CLAS and opacity micromaps remain separate
 experimental branches. It does not contain Minecraft captures, proprietary
 SDK files or driver binaries.
+
+## Fog lighting through windows
+
+The native path samples direct sunlight and PBE1 emitting texels along camera and
+bounce segments. Sun and sky strength follow the scene's `skyScale`. Local lights
+use the captured emission map, including when `skyScale=0`. The loaded-terrain
+fade acts behind the physical fog. Its density does not illuminate the fog.
+
+Local-light candidates select a point on the emitter and an equiangular distance on
+the view segment. The connector holds these endpoints fixed. Parallel windows use
+a scalar Snell solve. Other pairs of smooth planar interfaces use a damped manifold
+solve. An accepted connection must hit both real captured interfaces, pass the
+frame and cutout checks on the bent path, and exit towards the emitting face.
+The contribution includes the projected-area Jacobian, both Fresnel factors,
+air attenuation and the RGB transmission raised to the glass path length in blocks.
+Sunlight uses a directional endpoint and the corresponding solid-angle Jacobian.
+
+The first camera sample uses two fresh proposals and resamples the previous
+dispatch's corresponding tile and one neighboring tile. Each 2×2 tile stores an
+endpoint seed, an ordered interface pair and a weight. On reuse the shader replays
+the light sample, maps the medium distance onto the current segment, solves the
+connection again and reevaluates its visibility and weight. Remaining camera samples
+and indirect rays use independent proposals. Set `-Dprism.fog.resampling=false`
+to use independent proposals throughout. The same fallback applies when the history
+would exceed the device's storage-buffer range.
+
+### Captured glass materials
+
+The native material packer recognizes vanilla clear, tinted and stained glass sprites.
+For resource packs, a material entry in the exported materials JSON can set
+`"volume_glass": {"ior": 1.5, "transmittance_rgb_per_block": [0.98, 0.91, 0.84]}`.
+The RGB values describe linear bulk transmission over one block inside the glass.
+The default clear-glass IOR is 1.5. Stained-glass transmission is estimated from
+the captured sprite unless an optical profile is supplied.
+
+New MTL1 packs carry these optics in descriptor word 7. For an existing scene,
+run the material packer with its original material JSON and sprite captures, adding
+`--fog-optics-for /path/to/scene/materials.mtl --output /path/to/scene/fog-optics.bin`.
+This makes a small sidecar bound to the original MTL1 digest and preserves existing
+ray-layout fingerprints. A legacy MTL1 alone carries no glass identity. Untagged
+translucent faces block the fog-light connection, and cutouts use captured alpha.
+
+This estimator covers single scattering with a direct path or one air/glass/air
+transmission pair. It requires both pane faces with outward winding. Nested glass,
+rough interfaces and internal-reflection chains need additional path families.
+Camera surface shading uses its existing material policy.
