@@ -21,6 +21,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class FarRenderer implements ClientModInitializer {
+    private static final Identifier SHADER_ID=Identifier.fromNamespaceAndPath("prism_ultrafar","core/terrain");
     private static RenderPipeline pipeline;
     private static CompiledRenderPipeline compiled;
     private static TerrainField tile;
@@ -40,8 +41,8 @@ public final class FarRenderer implements ClientModInitializer {
         if(!java.util.Set.of("off","flat","hierarchy","compare").contains(MODE) || SAMPLES<1 || SAMPLES>4)
             throw new IllegalArgumentException("prism.far.mode=off|flat|hierarchy|compare; prism.far.samples=1..4");
         pipeline=RenderPipeline.builder()
-                .withLocation("prism_ultrafar:pipeline/terrain")
-                .withVertexShader("prism_ultrafar:core/terrain").withFragmentShader("prism_ultrafar:core/terrain")
+                .withLocation(Identifier.fromNamespaceAndPath("prism_ultrafar","pipeline/terrain"))
+                .withVertexShader(SHADER_ID).withFragmentShader(SHADER_ID)
                 .withBindGroupLayout(BindGroupLayout.builder().withUniform("FarCamera",UniformType.UNIFORM_BUFFER)
                         .withUniform("FarTerrain",UniformType.TEXEL_BUFFER,GpuFormat.R32_UINT).build())
                 .withPrimitiveTopology(PrimitiveTopology.TRIANGLES).withCull(false)
@@ -67,11 +68,10 @@ public final class FarRenderer implements ClientModInitializer {
         var vertex=shader("core/terrain.vsh");
         var fragment=shader("core/terrain.fsh");
         var includeId=Identifier.fromNamespaceAndPath("prism_ultrafar","terrain.glsl");
-        var sourceId=Identifier.fromNamespaceAndPath("prism_ultrafar","core/terrain");
         var include=ShaderSource.CachedIncludeSource.create(includeId,shader("include/terrain.glsl"));
         try(var source=new ShaderSource(){
             public String getShader(Identifier id,ShaderType stage){
-                return sourceId.equals(id)?(stage==ShaderType.VERTEX?vertex:fragment):null;
+                return SHADER_ID.equals(id)?(stage==ShaderType.VERTEX?vertex:fragment):null;
             }
             public CachedIncludeSource getInclude(Identifier id){return includeId.equals(id)?include:null;}
             public void close(){include.close();}
