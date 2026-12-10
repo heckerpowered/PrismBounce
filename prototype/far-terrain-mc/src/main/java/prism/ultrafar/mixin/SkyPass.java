@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class SkyPass {
     @Shadow @Final private RenderTarget renderTarget;
     @Inject(method="render",at=@At("RETURN"))
-    private void afterSky(GpuBufferSlice fog,SkyRenderState sky,CallbackInfo ci){FarRenderer.draw(renderTarget,sky);}
+    private void afterSky(GpuBufferSlice fog,SkyRenderState sky,CallbackInfo ci){FarRenderer.draw(renderTarget,sky,fog);}
     @Inject(method="close",at=@At("HEAD"))
     private void closeFar(CallbackInfo ci){FarRenderer.close();}
 }

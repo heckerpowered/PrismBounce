@@ -1,1 +1,1 @@
-{"required":true,"package":"prism.ultrafar.mixin","client":["SkyPass"],"injectors":{"defaultRequire":1}}
+{"required":true,"package":"prism.ultrafar.mixin","client":["SkyPass","SectionDraws","EmptySections","TerrainFog"],"injectors":{"defaultRequire":1}}

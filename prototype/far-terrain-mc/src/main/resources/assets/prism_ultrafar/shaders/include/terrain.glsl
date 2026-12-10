@@ -13,6 +13,16 @@ int farCell(float p,float d,float pitch) {
 float farNext(float o,float d,int base,int size,float pitch) {
     return d==0. ? 3.4e38 : (float(base+(d>0.?size:0))*pitch-o)/d;
 }
+// GLSL 330 nonzero integer bit scans (no GLSL 400 builtins).
+int farMsbNonzero(uint x) {
+    int b=0;
+    if ((x>>16u)!=0u) {x>>=16u;b+=16;}
+    if ((x>> 8u)!=0u) {x>>= 8u;b+= 8;}
+    if ((x>> 4u)!=0u) {x>>= 4u;b+= 4;}
+    if ((x>> 2u)!=0u) {x>>= 2u;b+= 2;}
+    if ((x>> 1u)!=0u) {b+=1;}
+    return b;
+}
 bool farLeaf(int words,int column,float y,float dy,float first,float last,out float hit,out bool vertical) {
     float a=y+first*dy, b=y+last*dy;
     int lo=clamp(int(floor(min(a,b))),0,383), hi=clamp(int(floor(max(a,b))),0,383);
@@ -24,7 +34,7 @@ bool farLeaf(int words,int column,float y,float dy,float first,float last,out fl
         if(bits==0u) continue;
         // A run touched only at the segment endpoint can be followed by another run.
         while(bits!=0u) {
-            int bit=dy<0.?findMSB(bits):findLSB(bits), blockY=32*w+bit;
+            int bit=dy<0.?farMsbNonzero(bits):farMsbNonzero(bits & (0u-bits)), blockY=32*w+bit;
             if(dy==0.) {hit=first;vertical=false;return true;}
             float t0=(float(blockY)-y)/dy,t1=(float(blockY+1)-y)/dy;
             float t=max(first,min(t0,t1));
