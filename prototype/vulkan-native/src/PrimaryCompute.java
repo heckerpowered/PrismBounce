@@ -202,6 +202,15 @@ final class PrimaryCompute implements AutoCloseable {
             source=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
         }
         String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
+        if(System.getProperty("prism.native.farField")!=null){
+            try(var include=PrimaryCompute.class.getResourceAsStream("/assets/prism_ultrafar/shaders/include/terrain.glsl")){
+                if(include==null)throw new IllegalStateException("Missing far terrain traversal");
+                active=active.replace("// PRISM_FAR_SOURCE", "#define PRISM_FAR 1\n"
+                        + "uint farHeader(){return material[material.length()-1];}\n"
+                        + "#define FAR_WORD(i) material[farHeader()+6u+uint(i)]\n"
+                        + new String(include.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+            }
+        }
         String name=dispatch.isRayGen()?"prism-primary.rgen":"prism-primary.comp";
         return compileModule(s,active,name,hardware!=null,dispatch.isRayGen());
     }

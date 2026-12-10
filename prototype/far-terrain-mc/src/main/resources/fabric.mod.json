@@ -1,0 +1,1 @@
+{"schemaVersion":1,"id":"prism_ultrafar","version":"0.1.0","name":"PrismBounce Ultra-Far Experiment","environment":"client","entrypoints":{"client":["prism.ultrafar.FarRenderer"]},"mixins":["prism-ultrafar.mixins.json"],"depends":{"minecraft":"26.3","fabricloader":">=0.19.5","java":">=25"}}

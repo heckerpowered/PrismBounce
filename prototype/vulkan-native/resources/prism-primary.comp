@@ -238,10 +238,35 @@ bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
 bool prismAcceptSurface(uint materialId,vec2 uv){
     return prismAcceptOpaqueOrCutout(materialId,uv);
 }
+// PRISM_FAR_SOURCE
 struct Hit { vec3 point; vec3 normal; PrismMaterialSample surface; uint id; uint triangle; vec2 uv; vec3 geometricNormal; };
+#ifdef PRISM_FAR
+const float pathLimit=1.e8;
+const float fogSunLimit=pathLimit;
+bool terrainHit(vec3 origin,vec3 direction,float minT,float maxT,out FarHit h,out float worldY){
+    uint i=farHeader();
+    vec3 base=uintBitsToFloat(uvec3(material[i],material[i+1u],material[i+2u]));
+    vec3 local=origin-base;
+    bool hit=farTrace(local,direction,minT,maxT,int(material[i+3u]),float(material[i+4u]),int(material[i+5u]),true,h);
+    worldY=hit?local.y+h.t*direction.y:0.;
+    return hit;
+}
+#else
+const float pathLimit=190.;
+const float fogSunLimit=180.;
+#endif
 bool trace(vec3 origin,vec3 direction,float maxDistance,out Hit hit){
     PrismMeshHit h;
-    if(!prismMeshTrace(origin,direction,.001,maxDistance,h))return false;
+    bool nearHit=prismMeshTrace(origin,direction,.001,maxDistance,h);
+#ifdef PRISM_FAR
+    FarHit f;float y;
+    if(terrainHit(origin,direction,.001,nearHit?h.t:maxDistance,f,y)){
+        hit=Hit(origin+direction*f.t,f.normal,PrismMaterialSample(farAlbedo(y),1.,0,0u,0u),
+                0xffffffffu,0xffffffffu,vec2(0),f.normal);
+        return true;
+    }
+#endif
+    if(!nearHit)return false;
     hit=Hit(origin+direction*h.t,h.normal,prismSampleNativeMaterial(h.materialId,h.uv),h.materialId,h.triangle,h.uv,h.geometricNormal);
     return true;
 }
@@ -426,11 +451,15 @@ FogSegment fogBetween(vec3 start, vec3 unitRay, float length,float frontierTau) 
     // for thick rays; extinction is exact for the configured vertical profile.
     float probeLength = .5*length/(1.+.5*opticalDepth);
     vec3 probe = start + unitRay*probeLength;
+#ifdef PRISM_FAR
+    float sunVisibility = 1.;
+#else
     float sunVisibility = 0.;
+#endif
     float skyVisibility = 1.;
     if (fogSceneVisibility) {
         Hit blocker;
-        if (trace(probe,lightDirection,180.,blocker)) sunVisibility = 0.;
+        if (trace(probe,lightDirection,fogSunLimit,blocker)) sunVisibility = 0.;
         if (trace(probe,vec3(0,1,0),120.,blocker)) skyVisibility = .20;
     }
     float phase = phaseHG(dot(unitRay,lightDirection),.37);
@@ -505,14 +534,19 @@ vec3 prismEstimateDiffuseDirect(vec3 p,vec3 normal,vec3 albedo,vec3 randoms){
 
 bool prismEmitterOccluded(vec3 p,vec3 wi,float maxDistance) {
     PrismMeshHit hit;
-    return prismMeshTrace(p,wi,.00001,maxDistance,hit);
+    if(prismMeshTrace(p,wi,.00001,maxDistance,hit))return true;
+#ifdef PRISM_FAR
+    FarHit far;float y;return terrainHit(p,wi,.00001,maxDistance,far,y);
+#else
+    return false;
+#endif
 }
 vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
     vec3 throughput=vec3(1);
     vec3 radiance=vec3(0),prevPoint=eye; float prevBsdf=0.;
     for(int depth=0;depth<3;depth++) {
         Hit h;
-        bool hasHit=trace(eye,direction,190.,h);
+        bool hasHit=trace(eye,direction,pathLimit,h);
         float segmentLength=hasHit?distance(eye,h.point):fogFar;
         float frontierTau=0.;
         if(depth==0){
@@ -530,7 +564,7 @@ vec3 tracePath(vec3 eye,vec3 direction,inout uint rng) {
         }
         vec3 albedo=h.surface.albedo*.86;
         float cosLight=max(0.,dot(h.geometricNormal,-direction));
-        if(cosLight>0.){
+        if(cosLight>0. && h.triangle!=0xffffffffu){
             vec3 le=prismEmittedRadiance(h.id,h.uv);
             vec3 segment=h.point-prevPoint;
             float pLight=prismEmitterHitPdf(h.triangle,dot(segment,segment),cosLight);
@@ -572,7 +606,7 @@ void main(){
     float viewDepth=0., reversed=0.;
     bool valid=false;
     uint color=0;
-    if(trace(camera.eyeFov.xyz,d0,190.,h)) {
+    if(trace(camera.eyeFov.xyz,d0,pathLimit,h)) {
         color=h.id;
         albedo=h.surface.albedo*.86;
         normal=vec4(h.normal,1.);

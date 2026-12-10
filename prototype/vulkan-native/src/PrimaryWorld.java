@@ -118,6 +118,23 @@ public final class PrimaryWorld implements ClientModInitializer {
             Files.readAllBytes(scene.resolve("emission.pbe")),cloudWords).words();
         var output=new int[packed.remaining()];
         packed.get(output);
+        String field=System.getProperty("prism.native.farField");
+        if(field!=null){
+            var far=prism.ultrafar.TerrainField.load(Path.of(field));
+            var server=mc.getSingleplayerServer();
+            Long worldSeed=server==null?Long.getLong("prism.far.serverSeed"):Long.valueOf(server.overworld().getSeed());
+            if(mc.level.dimension()!=net.minecraft.world.level.Level.OVERWORLD || worldSeed==null || worldSeed.longValue()!=far.seed())
+                throw new IllegalArgumentException("PFT1 seed or dimension mismatch");
+            // Append after existing cloud/contact records. The final index locates the new header.
+            int at=output.length;
+            output=java.util.Arrays.copyOf(output,Math.addExact(at,7+far.words().length));
+            output[at]=Float.floatToRawIntBits((float)(far.x()-options.ox()));
+            output[at+1]=Float.floatToRawIntBits((float)-options.oy());
+            output[at+2]=Float.floatToRawIntBits((float)(far.z()-options.oz()));
+            output[at+3]=far.cells();output[at+4]=far.pitch();output[at+5]=far.maskOffset();
+            System.arraycopy(far.words(),0,output,at+6,far.words().length);
+            output[output.length-1]=at;
+        }
         return new CapturedScene(output,rays);
     }
 

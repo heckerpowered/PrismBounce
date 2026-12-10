@@ -11,6 +11,10 @@ Minecraft 路径追踪实验项目。目标是用同一套光传输计算世界�
 
 生产目标：可用时优先 RR，否则走自研降噪；自动回退、实际插帧、完整材质与实时场景尚未验收。实时验收以画面和同帧 GPU 数据为准，不以配置显示为准。
 
+## Windows 超远景实验
+
+[Fabric 客户端测试和 CUDA 生成说明](prototype/far-terrain-mc/README.md)提供 10 万格固定机位、GPU 求交计时和整帧对照，同一份密度代理也可接入原生路径追踪器。
+
 ## 快速验证
 
 在对应子目录运行 Python 的 `test_*.py`；可用 `glslc` 编译 `prototype/vulkan/resources/` 下的 `*.comp`。
