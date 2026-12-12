@@ -312,9 +312,11 @@ traced segment. It never changes the phase, source power or disk PDF.
 
 Realtime and reference draw competing free flights in the height fog,
 captured voxel clouds and local clear air. The first event wins. The fog
-uses an analytic column integral and its inverse. Cloud traversal visits
-12-block horizontal cells in a four-block-high layer, limited to 1728 blocks
-per segment. The assumed single-scattering albedo and Henyey–Greenstein
+uses an analytic column integral and its inverse. Both cloud free flights
+and shadow transmittance use a two-axis DDA over the periodic texture.
+The entry cell depends on the direction at an exact face. Corner crossings
+advance both axes. The layer is four blocks high with 12-block horizontal
+cells and a range of 1728 blocks per segment. The assumed single-scattering albedo and Henyey–Greenstein
 anisotropy are 0.86 and 0.37 for near-ground fog, 1 and 0.82 for clouds.
 Finite connections use the same extinction fields. An escape uses the
 clear sky after surviving the local media.

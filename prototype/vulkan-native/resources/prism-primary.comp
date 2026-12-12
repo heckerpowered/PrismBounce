@@ -549,45 +549,72 @@ int cloudOffset(){
     uint e=emissionStart();
     return int(e+material[e+4u]+4u*material[e+5u]);
 }
-const float cellSize=12., extinction=.49;
+const float cloudCellSize=12.,cloudExtinction=.49,cloudRange=1728.;
 float cloudBase(){return camera.cloudBase;}
-vec2 grid(vec3 p){return (p.xz+vec2(camera.drift,3.96-24.-453.))/cellSize;}
-float cellDensity(ivec2 cell){
-    int w=int(material[cloudOffset()]),h=int(material[cloudOffset()+1]);
-    ivec2 size=ivec2(w,h);
-    ivec2 c=(cell%size+size)%size;
-    uint alpha=material[cloudOffset()+2+c.x+w*c.y];
-    return alpha<10u?0.:mix(.67,1.15,float(alpha)/255.);
-}
-float cellEnd(vec2 at,vec2 dir){
-    vec2 next=floor(at)+step(vec2(0.),dir);
-    vec2 dt=(next-at)*cellSize*sign(dir)/max(abs(dir),vec2(1e-8));
-    dt=mix(dt,vec2(1e10),lessThan(abs(dir),vec2(1e-8)));
-    return min(dt.x,dt.y);
-}
-const float cloudRange=1728.;
-// Visibility and visible-sky scattering follow the same cells. Limit a
-// finite segment at its glass interface before starting the next segment.
 vec2 cloudInterval(vec3 p,vec3 wi,float extent){
     float bottom=cloudBase(),top=bottom+4.;
     vec2 span=vec2(0,min(extent,cloudRange));
-    if(abs(wi.y)<1.e-8)return p.y<bottom || p.y>=top?vec2(0):span;
+    if(wi.y==0.)return p.y<bottom || p.y>=top?vec2(0):span;
     float a=(bottom-p.y)/wi.y,b=(top-p.y)/wi.y;
     return vec2(max(0.,min(a,b)),min(span.y,max(a,b)));
 }
-float cloudStep(vec3 p,vec3 wi,inout vec2 span){
-    float probe=min(span.x+.0001,span.y);
-    vec2 at=grid(p+wi*probe);
-    float next=min(probe+max(.0001,cellEnd(at,wi.xz)),span.y);
-    float lengthInCell=next-span.x;
-    span.x=next;
-    return extinction*lengthInCell*cellDensity(ivec2(floor(at)));
+
+// XZ DDA over the periodic cloud texture. Only the initial cell needs a
+// modulo. All subsequent crossings advance an integer texture coordinate.
+struct CloudTraversal {
+    ivec2 cell,size,stride;
+    vec2 face,delta;
+    int base;
+};
+
+int wrapCloudCell(int cell,int size){
+    return cell>=0?cell%size:size-1-((-1-cell)%size);
 }
+
+CloudTraversal beginCloud(vec3 p,vec3 wi,float start){
+    int base=cloudOffset();
+    ivec2 size=ivec2(material[base],material[base+1]);
+    vec2 origin=(p.xz+vec2(camera.drift,3.96-24.-453.))/cloudCellSize;
+    // Keep the fractional coordinate local even on long, grazing rays.
+    vec2 at=fract(origin)+wi.xz*(start/cloudCellSize);
+    ivec2 stride=ivec2(sign(wi.xz));
+    vec2 first=mix(floor(at),ceil(at)-1.,lessThan(wi.xz,vec2(0)));
+    ivec2 cell=ivec2(floor(origin))+ivec2(first);
+    cell=ivec2(wrapCloudCell(cell.x,size.x),wrapCloudCell(cell.y,size.y));
+    vec2 delta=cloudCellSize/max(abs(wi.xz),vec2(1.e-30));
+    vec2 edge=first+vec2(max(stride,ivec2(0)));
+    vec2 face=start+abs(edge-at)*delta;
+    face=mix(face,vec2(1.e30),equal(stride,ivec2(0)));
+    return CloudTraversal(cell,size,stride,face,delta,base+2);
+}
+
+float cloudStep(inout CloudTraversal grid,inout vec2 span){
+    int at=grid.base+grid.cell.x+grid.size.x*grid.cell.y;
+    uint alpha=material[at];
+    float end=clamp(min(grid.face.x,grid.face.y),span.x,span.y);
+    float distanceInCell=end-span.x;
+    span.x=end;
+    if(end<span.y){
+        // A corner belongs to the diagonal successor, in either direction.
+        for(int axis=0;axis<2;axis++){
+            if(grid.face[axis]>end)continue;
+            grid.face[axis]+=grid.delta[axis];
+            int cell=grid.cell[axis]+grid.stride[axis];
+            if(cell<0)cell+=grid.size[axis];
+            else if(cell>=grid.size[axis])cell=0;
+            grid.cell[axis]=cell;
+        }
+    }
+    return alpha<10u?0.:cloudExtinction*distanceInCell*mix(.67,1.15,float(alpha)/255.);
+}
+
 float cloudTransmittance(vec3 p,vec3 wi,float extent){
     vec2 span=cloudInterval(p,wi,extent);
+    if(span.x>=span.y)return 1.;
+    CloudTraversal grid=beginCloud(p,wi,span.x);
     float tau=0.;
-    // In 1728 blocks a unit ray crosses at most 206 cells of the 12-block XZ grid.
-    for(int i=0;i<208 && span.x<span.y;i++)tau+=cloudStep(p,wi,span);
+    // The 1728-block interval crosses at most 206 cells at unit speed.
+    while(span.x<span.y)tau+=cloudStep(grid,span);
     return exp(-tau);
 }
 #include "transport/celestial.glsl"
@@ -643,9 +670,10 @@ vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
     vec3 ambient=vec3(.38,.42,.49)*ambientTint();
     float trans=1.;
     vec3 scatter=vec3(0.);
-    for(int i=0;i<208 && span.x<span.y;i++){
+    CloudTraversal grid=beginCloud(p,dir,span.x);
+    while(span.x<span.y){
         float start=span.x;
-        float tau=cloudStep(p,dir,span);
+        float tau=cloudStep(grid,span);
         if(tau<=0.)continue;
         float stepT=exp(-tau);
         vec3 point=p+dir*(.5*(start+span.x));

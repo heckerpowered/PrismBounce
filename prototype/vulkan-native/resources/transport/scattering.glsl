@@ -110,9 +110,10 @@ AirFlight sampleAirFlight(vec3 p,vec3 d,bool hit,float span,uint seed){
     if(interval.x<interval.y){
         uint cloudRng=hash(seed^0x1586f0efu);
         float target=scatteringDistance(1.,cloudRng);
-        for(int i=0;i<208 && interval.x<interval.y;i++){
+        CloudTraversal grid=beginCloud(p,d,interval.x);
+        while(interval.x<interval.y){
             float start=interval.x;
-            float cellTau=cloudStep(p,d,interval);
+            float cellTau=cloudStep(grid,interval);
             if(target<cellTau){
                 flight.extent=mix(start,interval.x,target/cellTau);
                 flight.kind=cloudCollision;
