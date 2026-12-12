@@ -75,7 +75,8 @@ final class PrimaryCompute implements AutoCloseable {
         pathMedia=TransportSettings.PATH_MEDIA && map[glass]>0;
         densityGrid=pathMedia && TransportMedia.hasDensity(map);
         layerBits=pathMedia?TransportMedia.layerBits(map):0;
-        guide=new Guide[writeGuides?6:0];
+        int guideCount=TransportSettings.REALTIME && !(TransportSettings.OPTICAL_MOTION && pathMedia)?5:6;
+        guide=new Guide[writeGuides?guideCount:0];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
         this.hardware=hardware;this.contacts=contacts;this.dispatch=dispatch;
@@ -109,7 +110,7 @@ final class PrimaryCompute implements AutoCloseable {
                 guide[2]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
                 guide[3]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
                 guide[4]=newGuide(s,VK_FORMAT_R32_SFLOAT,4);
-                guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
+                if(guide.length>5)guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
             }
             var deviceProps = VkPhysicalDeviceProperties.calloc(s);
             vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
@@ -355,7 +356,7 @@ final class PrimaryCompute implements AutoCloseable {
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1\n#define PRISM_LAYER_BITS "+layerBits);
             if(densityGrid)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_DENSITY_GRID 1");
-            if(guide.length!=0 && TransportSettings.OPTICAL_MOTION)
+            if(hasOpticalMotion())
                 kernel=kernel.replace("#version 450","#version 450\n#define PRISM_OPTICAL_MOTION 1");
             if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
             source=hardware!=null && hardware.khrMicromap()
@@ -571,6 +572,8 @@ final class PrimaryCompute implements AutoCloseable {
         VulkanFailure(int result,String operation){super(operation+": "+result);this.result=result;}
     }
     static void check(int result,String msg){if(result!=VK_SUCCESS)throw new VulkanFailure(result,msg);}
+
+    boolean hasOpticalMotion(){return TransportSettings.OPTICAL_MOTION && guide.length>5;}
 
     /** Borrowed image handles. Valid until this renderer is closed. */
     record Attachment(long view,long image,int format) {}

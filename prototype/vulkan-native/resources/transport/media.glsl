@@ -188,7 +188,7 @@ float opticalGuide(vec3 origin,vec3 direction,Hit h){
 struct OpticalFilter {vec4 gain;float hero;bool dispersive;float pdfScale;};
 OpticalFilter rgbFilter(){return OpticalFilter(vec4(1),-1.,false,1.);}
 OpticalFilter pathFilter(PathWeight w){
-#if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA) && !defined(PASS_VISIBILITY)
+#if defined(PRISM_SPECTRAL) && (defined(PRISM_MEDIA) || defined(PRISM_VOLUME_WALK)) && !defined(PASS_VISIBILITY)
     return OpticalFilter(vec4(1),w.hero,false,1.);
 #else
     return rgbFilter();

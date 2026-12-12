@@ -90,11 +90,9 @@ bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
         pdf=diskPdf(outside);
     }else outside=sampleEnvironment(p,rng,pdf);
     if(pdf<=0. || outside.y<=0.)return false;
-    uint count=material[glassTable()];
-    if(count==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
     float pmf=1.;
     uvec2 planes=uvec2(0);
-#ifdef PRISM_REALTIME
+#ifdef PRISM_CHORD
     if(!selectConnection(p,outside,vec3(0),true,rng,planes,pmf))return false;
     const bool straightVisible=true;
 #else
@@ -125,12 +123,15 @@ vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth
         uint rng=hash(seed^(0x1fa29b35u+uint(i)*0xe951acfdu));
         PathWeight w=state.throughput;
         DirectSample direct;
+#ifdef PRISM_MEDIA
         if(state.layers.x!=0u){
             InteriorSample inside;
             if(!sampleInterior(p,n,state.layers,w.hero,i,draws,rng,inside))continue;
             filterInterior(w,p,state.layers.x,inside);
             direct=DirectSample(inside.wi,inside.radiance,inside.scale,inside.lightPdf);
-        }else if(!sampleAirLight(w,p,n,i,draws,rng,direct))continue;
+        }else
+#endif
+        if(!sampleAirLight(w,p,n,i,draws,rng,direct))continue;
         float phase=volume?phaseHG(dot(state.direction,direct.wi),g):1.;
         float weight=direct.scale/rate;
         if(depth<PRISM_MAX_BOUNCES && direct.lightPdf>0.){

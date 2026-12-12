@@ -52,7 +52,7 @@ public final class NativeReconstruction implements ClientModInitializer, Primary
             (buffer, src, dst, w, h) -> {
                 PrimaryWorld.displayed(RrDisplay.record(buffer, src, dst, w, h));
             }, new ImageBinding(0, 0, 0), reset, guide(trace, 4),
-            TransportSettings.OPTICAL_MOTION ? guide(trace, 5) : null, null);
+            trace.hasOpticalMotion() ? guide(trace, 5) : null, null);
         RayReconstruction.enabled = true;
     }
 

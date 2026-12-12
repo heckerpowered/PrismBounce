@@ -41,16 +41,16 @@ bool chordConnection(vec3 p,vec3 end,vec3 nl,bool sky,out uvec2 ids){
     ids=uvec2(0);
     vec3 delta=sky?end:offsetPlane(end,nl,1.)-p;
     float limit=sky?sceneRayLimit(p):length(delta);
-    if(limit<=1.e-6)return false;
+    if(limit<=pathRayMin)return false;
     vec3 d=sky?delta:delta/limit;
     uint count=material[glassTable()];
-    if(!mayCrossGlass(p,d,limit,count))return !traceOccluded(p,d,0.,limit,surfaceShadow);
+    if(!mayCrossGlass(p,d,limit,count))return !traceOccluded(p,d,pathRayMin,limit,surfaceShadow);
 
     PrismMeshHit first;
-    if(!prismMeshTraceRaw(p,d,0.,limit,surfaceShadow,first)){
+    if(!prismMeshTraceRaw(p,d,pathRayMin,limit,surfaceShadow,first)){
         FarHit terrain;
         float height;
-        return !terrainHit(p,d,0.,limit,terrain,height);
+        return !terrainHit(p,d,pathRayMin,limit,terrain,height);
     }
     if(glassOptics(first.materialId)==0u || dot(first.geometricNormal,d)>=0.)return false;
     GlassPair pane;

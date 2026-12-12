@@ -67,6 +67,11 @@ in `scene.properties`. This selects the same camera and medium walk as
 override `prism.restir`, skip SHaRC and leave F2 VCM disabled. The default
 without a transport switch remains `legacy`.
 
+If the capture has no tagged optical surfaces, both walks omit boundary
+tracking and explicit glass proposals. They still sample the same height
+fog and cloud free flights. Straight shadow connections use the same near
+bound as the continued ray.
+
 The realtime path has a **light sampling budget per vertex**. When the
 celestial disks can contribute, the first scattering vertex reserves
 one draw for them. It also draws one of the available local and sky
@@ -126,8 +131,10 @@ still have high variance.
 
 ### Reconstruction
 
-Only the full realtime client publishes the optional specular motion
-field. Set `-Dprism.opticalMotion=false` to omit it. The first physical
+Only the full realtime client with tagged optical geometry publishes the
+optional specular motion field. Set `-Dprism.opticalMotion=false` to omit
+it. When unused, realtime skips the RG16F allocation and write (four bytes
+per render pixel before image alignment). The first physical
 depth remains available to the host for ordinary camera motion. The
 specular field uses current-to-previous NDC displacement in RG16F.
 The diagnostic witness keeps first-surface motion in pixels.
