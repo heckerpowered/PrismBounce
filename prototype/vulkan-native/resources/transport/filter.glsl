@@ -77,6 +77,7 @@ bool shareTaps(uint id,MaterialLevel level,ivec2 base,vec2 f,out vec4 result){
         }
     }
     first=lane&~3u;
+    live=subgroupBallot(true);
     if(fullBlock(live,first,15u)){
         uint other=subgroupShuffle(id,first);
         ivec2 start=subgroupShuffle(base,first);

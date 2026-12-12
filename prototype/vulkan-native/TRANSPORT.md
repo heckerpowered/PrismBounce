@@ -162,9 +162,13 @@ dispatch sizes, including zero for empty queues. No CPU readback is needed.
 | `waveMiB` | 64 | Maximum temporary queue and state storage per renderer. Must fit at least eight scanlines or the entire image for shorter targets. |
 | `waveGroups` | 1024 | Upper bound on workgroups per indirect dispatch. Workers consume a finite strided portion of the queue. |
 | `halfState` | true | Pack throughput in FP16 and the previous normal into two signed 16-bit coordinates. Positions, directions, PDFs, footprint and accumulated radiance stay FP32. |
-| `subgroupQueue` | true | One reservation per participating subgroup. Unsupported devices use per-path atomics. |
+| `subgroupQueue` | true | One reservation per participating subgroup, with histogram and scatter cursor updates grouped by bin. Unsupported devices use per-path atomics. |
 | `raySort` | true | Sort by octant and dominant axis before intersection. |
 | `materialShaders` | true | Launch separate Lambert, rough diffuse and general shaders. The general queue also handles emissive hits, misses and far terrain. Set false to use a single general shader. |
+
+Queue ballots run at workgroup-uniform points even for partial batches
+and paths that have terminated. This keeps leader election and broadcast
+together under [Vulkan reconvergence rules](https://docs.vulkan.org/guide/latest/extensions/VK_KHR_shader_subgroup_uniform_control_flow.html).
 
 ## Spatially hashed radiance cache
 

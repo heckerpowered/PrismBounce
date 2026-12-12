@@ -150,25 +150,49 @@ uint materialBin(Hit h){
     return 0u;
 }
 
-void enqueue(uint job,uint bucket){
 #ifdef PRISM_SUBGROUP_QUEUE
-    uvec4 lanes=subgroupBallot(true);
-    uint base=0u;
-    if(gl_SubgroupInvocationID==subgroupBallotFindLSB(lanes))
-        base=atomicAdd(wave[1],subgroupBallotBitCount(lanes));
-    uint slot=subgroupBroadcastFirst(base)+subgroupBallotExclusiveBitCount(lanes);
+// A bit ballot partitions a subgroup without requiring vendor-specific
+// partitioned subgroup operations. There are 24 ray bins or 3 material bins.
+uvec4 sameBucket(uvec4 live,uint bucket){
+#if defined(PASS_WAVE_TRACE) || !defined(PRISM_RAY_SORT)
+    const uint limit=4u;
 #else
+    const uint limit=32u;
+#endif
+    for(uint bit=1u;bit<limit;bit<<=1u){
+        bool one=(bucket&bit)!=0u;
+        uvec4 setBits=subgroupBallot(one);
+        live&=one?setBits:~setBits;
+    }
+    return live;
+}
+#endif
+
+// All 64 invocations enter the allocation block together, including misses,
+// skipped pixels and the final partial batch. The leader branch must merge
+// before broadcasting, even without subgroup uniform control flow support.
+void enqueue(uint job,uint bucket,bool ready){
+#ifdef PRISM_SUBGROUP_QUEUE
+    uvec4 live=subgroupBallot(ready);
+    uint size=subgroupBallotBitCount(live),base=0u;
+    if(subgroupElect() && size!=0u)base=atomicAdd(wave[1],size);
+    uint slot=subgroupBroadcastFirst(base)+subgroupBallotExclusiveBitCount(live);
+    uvec4 peers=sameBucket(live,bucket);
+    if(!ready)return;
+    if(gl_SubgroupInvocationID==subgroupBallotFindLSB(peers))
+        atomicAdd(wave[HISTOGRAM+bucket],subgroupBallotBitCount(peers));
+#else
+    if(!ready)return;
     uint slot=atomicAdd(wave[1],1u);
+    atomicAdd(wave[HISTOGRAM+bucket],1u);
 #endif
     wave[PENDING+slot]=job|(bucket<<27u);
-    atomicAdd(wave[HISTOGRAM+bucket],1u);
 }
 
-void startWave(){
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,wave[0]);
-    if(any(greaterThanEqual(p,imageSize(outputImage))))return;
+bool startPath(ivec2 p,uint job,out uint bucket){
+    bucket=0u;
     CameraRay pinhole=visibleRay(p);
-    uint job=waveJob(p),at=waveAddress(job),stream=primaryStream(p);
+    uint at=waveAddress(job),stream=primaryStream(p);
 #ifdef PRISM_ADAPTIVE
     Budget budget=pixelBudget(pinhole);
     if(!budget.shade){
@@ -176,7 +200,7 @@ void startWave(){
         writeVector(at,budget.previous);
         wave[at+4u]=floatBitsToUint(budget.uncertainty);
         wave[at+5u]=budget.age;
-        return;
+        return false;
     }
     // Misses and terminated paths never reach saveRay.
     wave[at+3u]=0u;
@@ -192,7 +216,7 @@ void startWave(){
     wave[at+WAVE_STRIDE-2u]=coordinates.y;
     wave[at+WAVE_STRIDE-1u]=floatBitsToUint(correction);
 #endif
-    if(!ray.hit)return;
+    if(!ray.hit)return false;
     writeVector(at+RESULT,vec3(0));
     wave[at+FIRST_HIT]=0u;
     Hit h=ray.surface;
@@ -203,9 +227,18 @@ void startWave(){
     uvec2 seeds=legSeeds(indirectSeed(stream));
     vec3 wi=continuationSample(origin,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(origin,b,wi);
-    if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return;
+    if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return false;
     saveRay(at,initialPath(ray,b,seeds,wi,pdf));
-    enqueue(job,directionBin(wi));
+    bucket=directionBin(wi);
+    return true;
+}
+
+void startWave(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,wave[0]);
+    uint job=waveJob(p),bucket=0u;
+    bool ready=false;
+    if(all(lessThan(p,imageSize(outputImage))))ready=startPath(p,job,bucket);
+    enqueue(job,bucket,ready);
 }
 
 void writeDispatch(uint at,uint count){
@@ -239,29 +272,76 @@ void waveOffsets(){
 #endif
 }
 
-// Dispatches are limited by the configured worker count. Each lane owns a
-// finite strided subset of the immutable source queue, with no polling.
-uint worker(){return gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;}
-uint workerCount(){return gl_NumWorkGroups.x*64u;}
+// The loop bounds are workgroup-uniform. Only the body that actually
+// processes a path diverges. Workers stop after a finite number of batches.
+uint batchStart(){return gl_WorkGroupID.x*64u;}
+uint batchStride(){return gl_NumWorkGroups.x*64u;}
 void scatterWave(){
-    for(uint i=worker();i<wave[2];i+=workerCount()){
-        uint item=wave[PENDING+i];
-        uint destinationIndex=atomicAdd(wave[CURSOR+(item>>27u)],1u);
-        wave[SORTED+destinationIndex]=item&0x07ffffffu;
+    uint end=wave[2];
+    for(uint start=batchStart();start<end;start+=batchStride()){
+        uint i=start+gl_LocalInvocationIndex;
+        bool ready=i<end;
+        uint item=ready?wave[PENDING+i]:0u;
+        uint bucket=item>>27u;
+#ifdef PRISM_SUBGROUP_QUEUE
+        uvec4 peers=sameBucket(subgroupBallot(ready),bucket);
+        uint leader=ready?subgroupBallotFindLSB(peers):gl_SubgroupInvocationID;
+        uint base=0u;
+        if(ready && gl_SubgroupInvocationID==leader)
+            base=atomicAdd(wave[CURSOR+bucket],subgroupBallotBitCount(peers));
+        uint dst=subgroupShuffle(base,leader)+subgroupBallotExclusiveBitCount(peers);
+#else
+        uint dst=ready?atomicAdd(wave[CURSOR+bucket],1u):0u;
+#endif
+        if(ready)wave[SORTED+dst]=item&0x07ffffffu;
     }
 }
+uint traceJob(uint job){
+    uint at=waveAddress(job);
+    vec3 origin=readVector(at),direction=readVector(at+4u);
+    uint hitAddress=at+(wave[3]==1u?FIRST_HIT:SECOND_HIT);
+    Hit h;
+    bool found=wave[3]==1u?firstIntersection(wavePixel(job),origin,direction,h)
+                          :trace(origin,direction,sceneRayLimit(origin),h);
+    if(found)saveHit(hitAddress,origin,h);
+    else wave[hitAddress]=0u;
+    return found?materialBin(h):0u;
+}
 void traceWave(){
-    for(uint i=worker();i<wave[2];i+=workerCount()){
-        uint job=wave[SORTED+i],at=waveAddress(job);
-        vec3 origin=readVector(at),direction=readVector(at+4u);
-        uint hitAddress=at+(wave[3]==1u?FIRST_HIT:SECOND_HIT);
-        Hit h;
-        bool found=wave[3]==1u?firstIntersection(wavePixel(job),origin,direction,h)
-                              :trace(origin,direction,sceneRayLimit(origin),h);
-        if(found)saveHit(hitAddress,origin,h);
-        else wave[hitAddress]=0u;
-        enqueue(job,found?materialBin(h):0u);
+    uint end=wave[2];
+    for(uint start=batchStart();start<end;start+=batchStride()){
+        uint i=start+gl_LocalInvocationIndex,job=0u,bucket=0u;
+        if(i<end){
+            job=wave[SORTED+i];
+            bucket=traceJob(job);
+        }
+        enqueue(job,bucket,i<end);
     }
+}
+bool shadeJob(uint job,int depth,out uint nextBin){
+    uint at=waveAddress(job);
+    ivec2 p=wavePixel(job);
+    uint seed=legSeeds(indirectSeed(primaryStream(p))).y;
+    PathState state=loadRay(at,seed);
+    uint hitAddress=at+(depth==1?FIRST_HIT:SECOND_HIT);
+    Hit h;
+    bool found=wave[hitAddress]!=0u;
+    if(found)h=loadHit(hitAddress,state.origin,state.direction);
+    CameraRay ray=CameraRay(p,state.direction,found,h,0.,state.origin);
+    bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
+    writeVector(at+RESULT,state.radiance);
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+    if(depth==1 && found){
+        writeVector(at+WAVE_PREFIX,state.segmentRadiance);
+        writeVector(at+WAVE_PREFIX+3u,state.segmentWeight);
+    }
+#endif
+    nextBin=0u;
+    if(again){
+        saveRay(at,state);
+        nextBin=directionBin(state.direction);
+    }
+    return again;
 }
 void shadeWave(){
 #ifdef PASS_WAVE_LAMBERT
@@ -273,28 +353,14 @@ void shadeWave(){
 #endif
     int depth=int(wave[3]);
     uint end=wave[RANGE+bucket+1u];
-    for(uint i=wave[RANGE+bucket]+worker();i<end;i+=workerCount()){
-        uint job=wave[SORTED+i],at=waveAddress(job);
-        ivec2 p=wavePixel(job);
-        uint seed=legSeeds(indirectSeed(primaryStream(p))).y;
-        PathState state=loadRay(at,seed);
-        uint hitAddress=at+(depth==1?FIRST_HIT:SECOND_HIT);
-        Hit h;
-        bool found=wave[hitAddress]!=0u;
-        if(found)h=loadHit(hitAddress,state.origin,state.direction);
-        CameraRay ray=CameraRay(p,state.direction,found,h,0.,state.origin);
-        bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
-        writeVector(at+RESULT,state.radiance);
-#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
-        if(depth==1 && found){
-            writeVector(at+WAVE_PREFIX,state.segmentRadiance);
-            writeVector(at+WAVE_PREFIX+3u,state.segmentWeight);
+    for(uint start=wave[RANGE+bucket]+batchStart();start<end;start+=batchStride()){
+        uint i=start+gl_LocalInvocationIndex,job=0u,nextBin=0u;
+        bool again=false;
+        if(i<end){
+            job=wave[SORTED+i];
+            again=shadeJob(job,depth,nextBin);
         }
-#endif
-        if(again){
-            saveRay(at,state);
-            enqueue(job,directionBin(state.direction));
-        }
+        if(depth==1)enqueue(job,nextBin,again);
     }
 }
 #endif
