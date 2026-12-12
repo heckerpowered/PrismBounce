@@ -15,9 +15,9 @@ float directionalLoss(float mu,float r){
 }
 
 // Returns f * |n.wi|. Both wo and wi point away from the surface.
-vec3 reflected(Diffuse b,vec3 wi){
+vec4 diffuseResponse(Diffuse b,vec3 wi,vec4 rho){
     float ci=max(0.,dot(wi,b.n)),co=max(0.,dot(b.wo,b.n));
-    vec3 lambert=b.rho*(invPi*ci);
+    vec4 lambert=rho*(invPi*ci);
 #ifdef PRISM_EON
     float r=b.roughness;
     if(ci<=0. || r==0.)return lambert;
@@ -25,10 +25,34 @@ vec3 reflected(Diffuse b,vec3 wi){
     float scale=1./(1.+.287793409*r);
     float single=scale*(1.+r*(s>0.?s/max(ci,co):s));
     float avg=scale*(1.+r*(2./3.-28.*invPi/15.));
-    vec3 bounce=b.rho*avg/(1.-b.rho*(1.-avg));
+    vec4 bounce=rho*avg/(1.-rho*(1.-avg));
     return lambert*(single+bounce*directionalLoss(ci,r)*directionalLoss(co,r)/max(1.-avg,1.e-7));
 #else
     return lambert;
+#endif
+}
+
+vec3 reflected(Diffuse b,vec3 wi){
+    return diffuseResponse(b,wi,vec4(b.rho,0)).xyz;
+}
+
+void scatterWeight(inout PathWeight w,Diffuse b,vec3 wi){
+#ifdef PRISM_SPECTRAL
+    // Upsample material reflectance before the nonlinear multiple scattering
+    // term. Angular factors and sampling densities are wavelength independent.
+    w.beta*=diffuseResponse(b,wi,upsample(b.rho,w.hero));
+#else
+    w.beta.rgb*=reflected(b,wi);
+#endif
+}
+
+vec3 illuminate(PathWeight w,Diffuse b,vec3 wi,vec3 incident){
+#if SHARC_UPDATE || defined(PASS_VISIBILITY)
+    // Both training targets and the temporal-gradient pilot are RGB.
+    return reflected(b,wi)*incident;
+#else
+    scatterWeight(w,b,wi);
+    return contribution(w,incident);
 #endif
 }
 

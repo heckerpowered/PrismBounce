@@ -1,4 +1,5 @@
 vec3 combinedLighting(CameraRay ray,uint stream){
+    PathWeight weight=initialWeight(stream);
     float distanceToSurface=ray.hit?distance(ray.origin,ray.surface.point):sceneRayLimit(ray.origin);
     uint fogRng=hash(stream^0xf23006cdu);
 #ifdef PRISM_VOLUME
@@ -8,7 +9,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
 #endif
     FogSegment fog=fogBetween(FogViewSegment(ray.origin,ray.direction,distanceToSurface),ray.frontierTau,
         ray.pixel,reuseFog,fogRng);
-    if(!ray.hit)return fog.addedRadiance+fog.transmittance*escapedLight(ray.origin,ray.direction,0.,true);
+    if(!ray.hit)return fog.addedRadiance+fog.transmittance*contribution(weight,escapedLight(ray.origin,ray.direction,0.,true));
     vec3 transmission;
     vec3 atmosphereLight=aerialPerspective(ray.origin,ray.direction,distanceToSurface,transmission);
     Hit h=ray.surface;
@@ -18,17 +19,15 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
     vec3 emission=vec3(0);
     if(h.triangle<PRISM_MESH_WORD(2u) && dot(h.geometricNormal,-ray.direction)>0.)
-        emission=prismEmittedRadiance(h.id,h.uv);
+        emission=contribution(weight,prismEmittedRadiance(h.id,h.uv));
     ivec2 sources=sourceTiles(ray);
     uint solar=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
     vec3 direction=sampleSun(solar),wi;
     vec3 sun=distantLight(p,direction,true,solar,wi);
-    PathWeight weight=initialWeight(stream);
-    attenuate(weight,reflected(b,wi));
-    vec3 local=contribution(weight,sun);
-    local+=skyEstimate(p,b,true,sky);
+    vec3 local=illuminate(weight,b,wi,sun);
+    local+=skyEstimate(weight,p,b,true,sky);
     DirectReservoir direct;
-    local+=resampleDirect(ray,b,sources,hash(stream^0x9f4dff5u),direct);
+    local+=resampleDirect(weight,ray,b,sources,hash(stream^0x9f4dff5u),direct);
     local+=indirectLight(ray,b,sources,indirectSeed(stream),direct);
 #ifdef PRISM_SSS
     float radius=scatterRadius(h.id);

@@ -58,18 +58,21 @@ void scatterCone(inout RayCone cone,float roughness){
     cone.spread=min(2.,cone.spread+.5+.5*roughness);
 }
 
-float footprintLevel(Hit h,vec3 direction,float diameter){
-    if(h.triangle>=PRISM_MESH_WORD(2u))return 0.;
-    uint at=meshTriangle(h.triangle);
+float texelDensity(uint triangle,uint id){
+    uint at=meshTriangle(triangle);
     vec3 a=prismReadMeshVec3(at);
     vec3 edges=cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a);
     vec2 uv=prismReadMeshVec2(at+9u);
     mat2 chart=mat2(prismReadMeshVec2(at+11u)-uv,prismReadMeshVec2(at+13u)-uv);
-    uint entry=4u+8u*h.id;
+    uint entry=4u+8u*id;
     float texels=float(PRISM_MATERIAL_WORD(entry))*float(PRISM_MATERIAL_WORD(entry+1u));
-    float density=texels*abs(determinant(chart))/max(length(edges),1.e-16);
+    return sqrt(texels*abs(determinant(chart))/max(length(edges),1.e-16));
+}
+
+float footprintLevel(Hit h,vec3 direction,float diameter){
+    if(h.triangle>=PRISM_MESH_WORD(2u))return 0.;
     float projected=diameter/max(.001,abs(dot(direction,h.normal)));
-    return clamp(log2(max(1.,projected*sqrt(density))),0.,float(material[surfaceTable(h.id)+1u]));
+    return clamp(log2(max(1.,projected*texelDensity(h.triangle,h.id))),0.,float(material[surfaceTable(h.id)+1u]));
 }
 vec3 tintColor(uint id){
     uint word=PRISM_MATERIAL_WORD(4u+8u*id+4u);
@@ -93,4 +96,47 @@ vec3 surfaceColor(Hit h,vec3 direction,RayCone cone){
     }
 #endif
     return rgb*.86;
+}
+
+float coverageMip(uint id,vec2 uv,uint level){
+    uint entry=material[surfaceTable(id)]+3u*(level-1u);
+    uvec2 size=uvec2(material[entry+1u],material[entry+2u]);
+    uvec2 pos=min(uvec2(clamp(uv,vec2(0),vec2(1))*vec2(size)),size-1u);
+    uint index=pos.x+size.x*pos.y;
+    uint word=material[material[entry]+size.x*size.y+index/4u];
+    return float((word>>((index&3u)*8u))&255u)/255.;
+}
+
+float cellThreshold(vec3 p,uint id,int level){
+    uvec3 cell=uvec3(ivec3(floor(p*exp2(float(level)))));
+    uint bits=hash(id^hash(cell.x)^hash(cell.y*65537u)^hash(cell.z*1000003u)^hash(uint(level)));
+    return (float(bits>>9)+.5)/8388608.;
+}
+
+// Use the same capture-space pattern for a visible surface, an emitter and
+// any shadow query. Blend adjacent scales and invert the resulting triangular
+// or trapezoidal distribution so the threshold remains uniform.
+bool coveredCutout(uint id,uint triangle,vec2 bary,vec2 uv,float alpha){
+    vec3 point=trianglePoint(triangle,bary);
+    float footprint=max(1.e-6,distance(point,camera.eyeFov.xyz)*cameraCone().spread);
+#ifdef PRISM_COVERAGE_MIPS
+    float level=clamp(log2(max(1.,footprint*texelDensity(triangle,id))),0.,float(material[surfaceTable(id)+1u]));
+    if(level>0.){
+        uint upper=uint(ceil(level));
+        float lower=upper==1u?alpha:coverageMip(id,uv,upper-1u);
+        alpha=mix(lower,coverageMip(id,uv,upper),level-float(upper-1u));
+    }
+#endif
+    if(alpha<=0. || alpha>=1.)return alpha>=1.;
+    float density=clamp(log2(2./footprint),-10.,13.);
+    int coarse=int(floor(density));
+    float f=fract(density);
+    float x=mix(cellThreshold(point,id,coarse),cellThreshold(point,id,coarse+1),f);
+    float a=min(f,1.-f),b=1.-a;
+    if(a>1.e-5){
+        if(x<a)x=.5*x*x/(a*b);
+        else if(x>b)x=1.-.5*(1.-x)*(1.-x)/(a*b);
+        else x=(x-.5*a)/b;
+    }
+    return alpha>x;
 }

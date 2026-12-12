@@ -133,7 +133,7 @@ float pilot(CameraRay ray,uint seed){
     vec3 incident=distantLight(p,sun,true,seed,wi);
     vec3 estimate=reflected(b,wi)*incident;
     EmitterPoint l;
-    if(sampleEmitter(p,b.n,sobol(seed,0x3a90ba34u),l))estimate+=estimateDirect(p,b,l,seed);
+    if(sampleEmitter(p,b.n,sobol(seed,0x3a90ba34u),l))estimate+=estimateDirect(initialWeight(seed),p,b,l,seed);
     return pathTarget(estimate);
 }
 #ifdef PASS_VISIBILITY

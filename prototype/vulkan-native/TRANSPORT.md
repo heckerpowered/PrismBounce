@@ -22,8 +22,9 @@ The unified preset enables the following boolean properties. Override a property
 | --- | --- |
 | `extendedGlass` | Single planar reflection and two consecutive glass panes in the light, sky and volume estimators. Four-plane records fit up to 65,535 oriented supports per scene. Larger captures keep reflection and one refractive pair. |
 | `gpuLightTree` | GPU Morton ordering, bottom-up light hierarchy and reverse emitter indices, once per renderer. Set false for CPU median splits. Traversal and density evaluation run on the GPU in both cases. |
-| `hashedAlpha` | Stable per-sprite subtexel thresholds for fractional coverage. Fully opaque and transparent texels stay exact. |
-| `rayCone` | Propagated ray footprint and linear-light MTL1 mipmaps. Color filtering does not change the intersection policy. |
+| `hashedAlpha` | Blend adjacent scales of a stable capture-space hash with uniform threshold correction. Camera, emitter and shadow queries share the same pattern. |
+| `rayCone` | Propagated ray footprint and linear-light MTL1 mipmaps. Opacity uses its own coverage control. |
+| `coverageMips` | Filter cutout coverage by projected size when both hashed alpha and ray cones are active. Requesting static opacity micromaps keeps base-level alpha on both backends. |
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
 | `eon`, `cltc` | Rough diffuse energy compensation and clipped cosine sampling with a uniform defensive lobe. Setting `cltc=false` uses cosine sampling of EON. |
 | `skySampling` | Equal-solid-angle sky CDF, separate solar disk, optional aperture proposals. Direct lighting and BSDF hits use complementary weights. |
@@ -47,9 +48,11 @@ portal.0=4 1 5, 2 0 0, 0 3 0
 
 Spectral transport is opt-in. Supply an sRGB RGB2Spec model as `srgb.coeff` (little-endian
 SPEC format) or let the loader fit a small 12³ table per dominant channel. The observer
-uses analytic CIE fits with a white-balanced daylight approximation. Emission inputs,
-the atmosphere and local direct estimates are RGB. There is no measured spectral material
-library. The shader multiplies sampled reflectance along the path before integration.
+uses analytic CIE fits with a white-balanced daylight approximation. The material reflectance is reconstructed before applying the EON multiple
+scattering term. Direct emitters, sky, solar lighting and the diffuse continuation
+are evaluated with the current wavelength packet. Light sources, atmosphere,
+the SHaRC cache, VCM photon flux and glass filter inputs are RGB models.
+There is no measured spectral material library.
 
 ## Combined lighting
 
@@ -186,6 +189,7 @@ leaves ordinary shader coverage active. Check `PRISM_RT_OPACITY_MICROMAP` and
 ## Implementation references
 
 - [Vulkan acceleration structures](https://docs.vulkan.org/spec/latest/chapters/accelstructures.html) and [four-state opacity micromaps](https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_opacity_micromap.html)
+- [Hashed alpha testing](https://casual-effects.com/research/Wyman2017Hashed/Wyman2017Hashed.pdf)
 - [Triangle solid angle](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) and [product warps](https://doi.org/10.1111/cgf.14060)
 - [EON and CLTC](https://jcgt.org/published/0014/01/06/), including the published fit coefficients
 - [Hillaire atmosphere](https://doi.org/10.1111/cgf.14050), [RGB2Spec](https://github.com/mitsuba-renderer/rgb2spec) and [analytic observer](https://jcgt.org/published/0002/02/01/)

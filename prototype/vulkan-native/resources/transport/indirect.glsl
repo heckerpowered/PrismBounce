@@ -34,7 +34,7 @@ PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
     advanceCone(cone,length(p-ray.origin));
     scatterCone(cone,b.roughness);
     PathWeight weight=initialWeight(seeds.y);
-    attenuate(weight,reflected(b,wi));
+    scatterWeight(weight,b,wi);
     weight.beta/=pdf;
     return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0));
 }
@@ -194,6 +194,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint 
            !reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,false))continue;
         vec3 wi=normalize(point-origin);
         Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);
+        if(!prismAcceptOpaqueOrCutout(hit.id,hit.uv,hit.triangle,bary))continue;
         vec3 incident=vec3(-1);
 #ifndef PRISM_SPECTRAL
         // Lambertian radiance is view independent. For EON, keep only close

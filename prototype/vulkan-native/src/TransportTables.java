@@ -104,6 +104,7 @@ final class TransportTables {
     // Each level has its own dimensions. Downsample in linear light and do not
     // bleed invisible sprite borders into cutouts, even for non-power-of-two sprites.
     private void mipChain(int entry, int w, int h, int[] scene, int pixels, boolean cutout) {
+        int baseWidth = w, baseHeight = h;
         int levels = 32 - Integer.numberOfLeadingZeros(Math.max(w,h)-1);
         if (levels == 0) return;
         int descriptors = reserve(3*levels);
@@ -122,6 +123,9 @@ final class TransportTables {
         for (int level = 0; level < levels; level++) {
             int nextW = (w+1)/2, nextH = (h+1)/2;
             int data = reserve(nextW*nextH);
+            boolean coverage = cutout && TransportSettings.COVERAGE_MIPS;
+            int alpha = coverage ? reserve(Math.ceilDiv(nextW*nextH, 4)) : 0;
+            long step = 1L << (level+1);
             put(descriptors+3*level, data);
             put(descriptors+3*level+1, nextW);
             put(descriptors+3*level+2, nextH);
@@ -137,6 +141,13 @@ final class TransportTables {
                 int rgb = 0;
                 for (int c = 0; c < 3; c++) rgb |= (int)Math.round(texels[4*dst+c]*scale) << (c*10);
                 put(data+dst, rgb);
+                if (coverage) {
+                    // The sums retain original texel counts, including the
+                    // smaller last block of an odd-sized sprite.
+                    long cells = Math.min(step, baseWidth-x*step) * Math.min(step, baseHeight-y*step);
+                    int value = (int)Math.round(255*texels[4*dst+3]/cells);
+                    words[alpha-base+dst/4] |= value << (8*(dst&3));
+                }
             }
             w = nextW;
             h = nextH;

@@ -16,6 +16,9 @@ final class TransportSettings {
     static final boolean ATMOSPHERE = option("atmosphere", UNIFIED);
     static final boolean SPECTRAL = option("spectral", false);
     static final boolean MIPMAPS = option("rayCone", UNIFIED);
+    static final boolean HASH_ALPHA = option("hashedAlpha", UNIFIED);
+    // Static OMM states must agree with the base texel even at a distance.
+    static final boolean COVERAGE_MIPS = HASH_ALPHA && MIPMAPS && !RayVariants.opacity() && option("coverageMips", true);
     static final boolean EON = option("eon", UNIFIED);
     static final boolean SKY = option("skySampling", UNIFIED);
     static final boolean GPU_LIGHT_TREE = option("gpuLightTree", UNIFIED);
@@ -48,7 +51,8 @@ final class TransportSettings {
         var result = new StringBuilder();
         define(result, "PRISM_UNIFIED", UNIFIED);
         define(result, "PRISM_EXTENDED_GLASS", option("extendedGlass", UNIFIED));
-        define(result, "PRISM_HASH_ALPHA", option("hashedAlpha", UNIFIED));
+        define(result, "PRISM_HASH_ALPHA", HASH_ALPHA);
+        define(result, "PRISM_COVERAGE_MIPS", COVERAGE_MIPS);
         define(result, "PRISM_RAY_CONE", MIPMAPS);
         define(result, "PRISM_EON", EON);
         define(result, "PRISM_CLTC", EON && option("cltc", true));

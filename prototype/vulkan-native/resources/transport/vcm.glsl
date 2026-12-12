@@ -69,12 +69,12 @@ vec3 connectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 light,vec3 nl,uint tr
     return vec3(densities.x+densities.y,densities.zw)/dot(densities,vec4(1));
 }
 
-vec3 photoDirect(vec3 p,Diffuse b,CameraLink link,vec3 draws,uint rng){
+vec3 photoDirect(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,vec3 draws,uint rng){
     EmitterPoint l;
     if(!sampleEmitter(p,b.n,draws,l))return vec3(0);
     float cameraShare=connectionWeights(link,p,b.n,l.p,l.normal,l.triangle,l.uv,true).x;
     // A solved glass pair is outside the ordinary diffuse VC/VM partition.
-    return estimateEmitter(p,b,l,hash(rng^0x1fa29b35u),true,cameraShare);
+    return estimateEmitter(throughput,p,b,l,hash(rng^0x1fa29b35u),true,cameraShare);
 }
 
 #ifdef PASS_VCM_LIGHT
