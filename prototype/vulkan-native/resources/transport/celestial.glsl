@@ -12,7 +12,7 @@ const float solarCap=.0000108; // 1 - cos(angular radius)
 const float moonCap=PRISM_MOON_CAP;
 const vec3 fullMoonIrradiance=vec3(.88,1.03,1.30)*PRISM_MOON_STRENGTH;
 uint skyCode(){
-    uint code=camera.samplesAndWitness>>16u;
+    uint code=(camera.samplesAndWitness>>16u)&0x7fffu;
     return code<=8u?code:0u;
 }
 vec3 orbitDirection(uint turn){

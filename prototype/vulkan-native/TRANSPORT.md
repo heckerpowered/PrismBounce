@@ -154,6 +154,27 @@ Refraction in the specular field is a reconstruction heuristic. Guide
 choices never select Fresnel branches in the radiance estimator. The
 standalone client allocates no RR images and skips this work entirely.
 
+### Standalone progressive accumulation
+
+With the standalone JAR, `-Dprism.accumulate=true` retains a running
+linear RGB mean per pixel before clipping and tone mapping. It defaults
+to on for `reference` and off for `realtime`. The full client leaves
+reconstruction to RR. Use the same accumulation setting when comparing
+the two profiles.
+
+Each pixel uses three FP32 values and a frame count. Frames have equal
+sample counts. The weight of each new finite frame is 1/n, with n limited
+to 2²⁴. A change of camera position, orientation, field of view, resolution,
+sample count, cloud altitude or drift, sky intensity, moon phase or packed
+orbit angles starts a new mean. Moving the camera never reprojects color
+from the previous view. World time can change the light even when the
+camera is still. For a fixed sun, set `-Dprism.celestial=false`.
+
+The 16 bytes per pixel share the storage buffer with the proposal banks.
+If the remaining `prism.historyMiB` budget or device range is too small,
+the renderer keeps normal per-frame output. The `PRISM_ACCUMULATION`
+log line reports the effective allocation.
+
 ## Path length and reference mode
 
 The unified and wavefront presets share these defaults.

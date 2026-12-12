@@ -57,6 +57,8 @@
 
 - 实时档与参考档都忽略 `prism.restir`，停用 SHaRC 和 F2 VCM。两者默认用俄罗斯轮盘终止路径，分别从第 2 次和第 3 次延续开始。手动设置 `maxBounces` 或 `maxInterfaces` 会截断路径并可能损失能量。
 - 实时档的 `guiding` 默认开启。每个渲染器最多使用 6 MiB 保存采样统计，受 `historyMiB` 限制。可用 `-Dprism.guiding=false` 关闭。上一轮数据只影响本帧的抽样分布。
+- 独立版可用 `-Dprism.accumulate=true` 在色调映射前逐帧平均线性 HDR。参考档默认开启，实时档默认关闭。每像素需 16 字节，若超出历史预算或设备范围，启动日志 `PRISM_ACCUMULATION` 会说明回退原因。完整版由 RR 负责重建。
+- 画面累积要求相机、分辨率、采样数、云层和日月光照状态保持一致。太阳移动也会重置累积。固定太阳可用 `-Dprism.celestial=false`。比较两个档位时请保持相同的累积设置。
 - 完整版实时档遇到带光学标记的场景时，默认向 RR 提供镜面运动。加 `-Dprism.opticalMotion=false` 可关闭。独立版、无光学标记或手动关闭时，实时档省去这张引导图。无标记场景仍追踪雾和云的多次散射。
 - 封闭介质需要 MTL1 光学标记或与原包匹配的 `fog-optics.bin`。启动日志中的 `PRISM_MEDIA` 给出介质栈容量。密度场、吸收、散射系数与色散设置见 [光学体积](TRANSPORT.md#optical-volumes)。
 - 新档位的实际帧时、噪声与运动稳定性仍待实测。采光次数不能直接换算为总射线数或帧率。

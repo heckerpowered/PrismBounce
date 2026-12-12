@@ -15,6 +15,7 @@ final class TransportSettings {
     static final boolean REFERENCE = PROFILE == Profile.REFERENCE;
     static final boolean REALTIME = PROFILE == Profile.REALTIME;
     static final boolean VOLUME_WALK = REALTIME || REFERENCE;
+    static final boolean ACCUMULATE = VOLUME_WALK && option("accumulate", REFERENCE);
     // Combined GI and its conditional replays start at the first secondary hit.
     static final int MAX_BOUNCES = UNIFIED ? pathLimit("maxBounces", 6, 2) : 2;
     static final int ROULETTE_START = UNIFIED ? depth("rouletteStart", REALTIME ? 2 : 3, 2, 65) : 3;

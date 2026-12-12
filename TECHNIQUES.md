@@ -18,6 +18,7 @@
 | 日月盘、月相与大气 | 从世界读取日月角度和八种月相。按月面亮区等面积采样，两个盘重叠时累加混合概率密度。天空、直射、玻璃后方和体积散射共享方向及可见性模型。行星大气使用查找表和有限线段积分。 | `CelestialLighting.java`、`celestial.glsl`、`atmosphere.glsl`，[Hillaire 大气模型](https://doi.org/10.1111/cgf.14050) |
 | 可选光谱传输与色散 | `-Dprism.spectral=true` 使用四波长包。配置 `medium.N.abbeNumber` 后，以两项 Cauchy 关系近似折射率。第一次色散时保留主波长并补偿一次。着色和可见性连接按相同波长计算折射与吸收。 | `spectral.glsl`、`TransportMedia.java`，[Hero Wavelength](https://doi.org/10.1111/cgf.12419)、[RGB2Spec](https://rgl.epfl.ch/publications/Jakob2019Spectral) |
 | RR 镜面运动引导 | 完整版保留第一表面深度，沿较强的菲涅耳分支追踪最多四个静态平面界面。单镜面用虚像，其余光路从上一帧相机反求方向，失败时回退到第一表面。针孔首样本方向相同时复用前两次命中。向 RR 传递 RG16F 格式的 NDC 位移。实时档没有光学标记或关闭此项时省去引导图的分配和写入，每个渲染像素少 4 字节图像数据。 | `optical-motion.glsl`、`NativeReconstruction.java`。可用 `-Dprism.opticalMotion=false` 关闭。[Streamline RR](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md)、[mc-dlss 引导接口](https://github.com/snowmii/mc-dlss/blob/d2ca18c8f587a451ec4c4c2dbb9f3c5f7b689ed1/src/main/kotlin/me/snowmii/dlss/api/RayReconstruction.kt) |
+| 静止画面渐进累积 | 独立版在限幅和色调映射前逐帧平均线性 RGB，保留光谱转换产生的负分量。每像素三路 FP32 加帧计数，共 16 字节。相机或实际光照输入改变时丢弃旧值。超出历史预算或设备范围时回退到单帧输出。 | `PrimaryCompute.java`、`ReservoirLayout.java`、`prism-primary.comp`。参考档默认开，实时档可加 `-Dprism.accumulate=true`。 |
 
 **适用范围与误差来源**
 

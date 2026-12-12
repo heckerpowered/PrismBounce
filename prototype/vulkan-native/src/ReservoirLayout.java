@@ -16,6 +16,13 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) 
         return Math.min(maxBytes, budgetMiB * 1048576L);
     }
 
+    // Standalone linear accumulation follows the two proposal banks and
+    // precedes the optional camera medium record. Budget the banks first.
+    long accumulationBytes(int width, int height, long availableBytes) {
+        long required = 16L * width * height;
+        return required <= historyBudget(availableBytes) - bytes ? required : 0;
+    }
+
     // Only the surface key is unconditional. Allocate contiguous records
     // and emit their shader offsets from the very same plan used for sizing.
     private static final class TileRecords {

@@ -27,7 +27,18 @@ final class PrimaryCompute implements AutoCloseable {
     // Async RR alternates two renderers. Each bank must compare against
     // its own preceding dispatch, which can precede the last display frame.
     private record HistoryView(float x,float y,float z,float fov,float fx,float fy,float fz,
+                               float rx,float ry,float rz,float ux,float uy,float uz,int samples,
                                float cloud,float drift,float sky,CelestialLighting celestial) {
+        // Compare the actual camera basis and quantized illumination sent to
+        // the shader. Only sample jitter and the random stream may change.
+        boolean canAccumulateWith(HistoryView old){
+            return old!=null && x==old.x && y==old.y && z==old.z && fov==old.fov &&
+                fx==old.fx && fy==old.fy && fz==old.fz &&
+                rx==old.rx && ry==old.ry && rz==old.rz && ux==old.ux && uy==old.uy && uz==old.uz &&
+                samples==old.samples && cloud==old.cloud && drift==old.drift && sky==old.sky &&
+                celestial.phaseCode()==old.celestial.phaseCode() && celestial.packedAngles()==old.celestial.packedAngles();
+        }
+
         String resetReason(HistoryView old){
             if(old==null)return "initial";
             float dx=x-old.x,dy=y-old.y,dz=z-old.z;
@@ -39,7 +50,7 @@ final class PrimaryCompute implements AutoCloseable {
     }
     private final ReservoirLayout reservoirs;
     private final long history;
-    private final boolean pathMedia, densityGrid;
+    private final boolean pathMedia, densityGrid, accumulate;
     private final int layerBits;
     private long cameraMedia;
     private final TransportPasses transport;
@@ -162,7 +173,13 @@ final class PrimaryCompute implements AutoCloseable {
             }
             int bindingCount=cacheIndex+(sdk==null?0:1);
             if(sdk!=null)storageCount++;
-            long historyBytes = reservoirs.bytes()+mediumBytes;
+            boolean wantsAccumulation=!capturing && !writeGuides && TransportSettings.ACCUMULATE;
+            long accumulationBytes=wantsAccumulation?reservoirs.accumulationBytes(width,height,maxRange-mediumBytes):0;
+            accumulate=accumulationBytes>0;
+            if(wantsAccumulation)
+                System.out.printf("PRISM_ACCUMULATION enabled=%b bytes=%d%s%n",accumulate,accumulationBytes,
+                    accumulate?"":" reason=history-budget-or-device-range");
+            long historyBytes=reservoirs.bytes()+accumulationBytes+mediumBytes;
             int historyUsage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
             if(reservoirs.guided())historyUsage|=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
@@ -356,6 +373,8 @@ final class PrimaryCompute implements AutoCloseable {
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1\n#define PRISM_LAYER_BITS "+layerBits);
             if(densityGrid)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_DENSITY_GRID 1");
+            if(accumulate)
+                kernel=kernel.replace("#version 450","#version 450\n#define PRISM_ACCUMULATION_BASE "+(reservoirs.bytes()/16)+"u");
             if(hasOpticalMotion())
                 kernel=kernel.replace("#version 450","#version 450\n#define PRISM_OPTICAL_MOTION 1");
             if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
@@ -448,7 +467,9 @@ final class PrimaryCompute implements AutoCloseable {
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 pipelineStage,0,null,null,start);
             // Banks belong to this dispatch stream, including in alternating async slots.
-            var current=new HistoryView(x,y,z,halfFov,forward.x(),forward.y(),forward.z(),cloudBase,drift,skyScale,celestial);
+            var current=new HistoryView(x,y,z,halfFov,forward.x(),forward.y(),forward.z(),
+                right.x(),right.y(),right.z(),up.x(),up.y(),up.z(),samples,cloudBase,drift,skyScale,celestial);
+            boolean retainRadiance=accumulate && current.canAccumulateWith(historyView);
             String reset=current.resetReason(historyView);
             if(reset!=null && (historyView==null || celestial.phase()!=historyView.celestial.phase()))
                 System.out.printf("PRISM_CELESTIAL mode=%s phase=%s sunRadians=%.4f moonRadians=%.4f%n",
@@ -461,7 +482,7 @@ final class PrimaryCompute implements AutoCloseable {
             historyView=current;
             boolean historyEnabled=reservoirs.tileSize()!=0 || reservoirs.guided();
             int historyState=historyEnabled?writeBank+(reset==null?2:0):-1;
-            if(!first && (historyState>=0 || updateMedia)){
+            if(!first && (historyState>=0 || updateMedia || accumulate)){
                 boolean clearing=reservoirs.guided() || (reset!=null && transport!=null);
                 barrier(cmd,s,pipelineStage,pipelineStage|(clearing?VK_PIPELINE_STAGE_TRANSFER_BIT:0),
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
@@ -478,6 +499,7 @@ final class PrimaryCompute implements AutoCloseable {
             // aspect ratio, leaving one word for the two orbit angles.
             pc.putFloat(prevForward.x()).putFloat(prevForward.y()).putFloat(prevForward.z()).putInt(celestial.packedAngles());
             int sampleWord=samples | ((index & 255) << 8) | (celestial.phaseCode() << 16);
+            if(retainRadiance)sampleWord|=Integer.MIN_VALUE;
             pc.putInt(sampleWord).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             if(TransportSettings.F2_VCM)pc.get(0,cameraSnapshot);
@@ -505,7 +527,7 @@ final class PrimaryCompute implements AutoCloseable {
     }
 
     private void clearGuideBank(VkCommandBuffer cmd,MemoryStack s){
-        // Leave both the preceding proposal and the camera medium tail intact.
+        // Leave the read bank, linear accumulation and camera medium tail intact.
         long bytes=reservoirs.bytes()/2;
         vkCmdFillBuffer(cmd,history,writeBank*bytes,bytes,0);
         barrier(cmd,s,VK_PIPELINE_STAGE_TRANSFER_BIT,pipelineStage,VK_ACCESS_TRANSFER_WRITE_BIT,
