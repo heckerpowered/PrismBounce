@@ -141,8 +141,11 @@ public final class PrimaryWorld implements ClientModInitializer {
             far = output.length;
             output = TerrainField.append(output, fields, seed, options.ox(), options.oy(), options.oz());
         }
-        int end = output.length;
+        int transport = output.length;
+        output = TransportTables.append(output, scene, options.oy());
+        int end = output.length + 1;
         output = java.util.Arrays.copyOf(output, Math.addExact(end, 4));
+        output[end-1] = transport;
         output[end] = glass;
         output[end+1] = lights;
         output[end+2] = ranks;

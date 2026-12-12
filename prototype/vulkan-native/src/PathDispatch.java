@@ -78,16 +78,9 @@ public enum PathDispatch {
         version+=WorkgroupSwizzle.shaderDefine(swizzleWidth(hardware));
         if(isRayGen())version+="\n#extension GL_EXT_ray_tracing : require";
         if(this==Ser)version+="\n#extension GL_EXT_shader_invocation_reorder : require";
-        source=replaceUnique(source,"#version 450",version);
-        if(isRayGen()){
-            source=replaceUnique(source,"layout(local_size_x=8, local_size_y=8) in;","");
-            source=replaceUnique(source,"gl_GlobalInvocationID.xy","gl_LaunchIDEXT.xy");
-        }
-        if(this==Ser){
-            // Hit selection and alpha tests are already complete; do not change candidate order or RNG.
-            String anchor="vec3 albedo=h.surface.albedo*.86;";
-            source=replaceUnique(source,anchor,"reorderThreadEXT(hash(h.id)&31u, 5u);\n        "+anchor);
-        }
+        if(isRayGen())version+="\n#define PRISM_SER 1";
+        source=TransportSettings.expand(source);
+        source=replaceUnique(source,"#version 450",version+"\n"+TransportSettings.definitions());
         return source;
     }
 
