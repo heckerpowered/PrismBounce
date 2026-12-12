@@ -85,6 +85,14 @@ The same probability is used on direct samples and on continued paths that
 hit a light or escape. The per-path Sobol base point is reused across
 depths with independently scrambled coordinates.
 
+The current one-sided diffuse receiver can exclude a whole family before
+drawing it. The realtime shader first checks whether any tagged optical
+support can bend a path into the receiving hemisphere. If none can, it
+tests the light tree bounds, both disk radii and the sky hemisphere.
+An individual back-facing chord can still seed a refracted connection.
+Volume phase functions keep full-sphere support. This culling assumes
+the opaque receiver cannot transmit light through its back face.
+
 ### Directional feedback
 
 With `-Dprism.guiding=true` (the realtime default), the first surface

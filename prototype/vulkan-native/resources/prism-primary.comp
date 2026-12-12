@@ -1367,10 +1367,12 @@ bool connectEmitter(inout PathWeight w,vec3 p,vec3 normal,EmitterPoint light,
     float d=length(offset);
     if(d<=1.e-6 || light.areaPdf<=0.)return false;
     vec3 wi=offset/d;
+    float cosine=-dot(light.normal,wi);
+    bool allowStraight=cosine>0. && (dot(normal,normal)==0. || dot(normal,wi)>0.);
     float pmf=1.;
     uvec2 planes=uvec2(0);
 #ifdef PRISM_CHORD
-    if(!selectConnection(p,light.p,light.normal,false,connectionRng,planes,pmf))return false;
+    if(!selectConnection(p,light.p,light.normal,false,allowStraight,connectionRng,planes,pmf))return false;
 #elif !defined(PRISM_VOLUME_WALK)
     uint count=material[glassTable()];
     if(count>0u)planes=proposeConnection(p,light.p,true,count,connectionRng,pmf);
@@ -1386,8 +1388,7 @@ bool connectEmitter(inout PathWeight w,vec3 p,vec3 normal,EmitterPoint light,
         direct=DirectSample(wi,incident,1./(light.areaPdf*pmf),pdf);
         return true;
     }
-    float cosine=-dot(light.normal,wi);
-    if(cosine<=0. || (dot(normal,normal)>0. && dot(normal,wi)<=0.))return false;
+    if(!allowStraight)return false;
     float pdf=light.areaPdf*d*d/cosine;
     if(pdf<=0.)return false;
 #ifndef PRISM_CHORD
@@ -2045,6 +2046,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 #endif
     if(!hasHit){
 #ifdef PRISM_VOLUME_WALK
+        if(camera.skyScale<=0. || direction.y<=0.)return false;
         vec3 receiver=eye;
         float density=1.;
 #ifdef PRISM_MEDIA
@@ -2052,7 +2054,8 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
             receiver=leg.origin;
             density=0.;
 #ifdef PRISM_REALTIME
-            if(state.layers.x==0u)manifoldDensity(leg,state,h,true,density);
+            if(state.layers.x==0u && any(greaterThan(state.prevLightRates.yz,vec2(0))))
+                manifoldDensity(leg,state,h,true,density);
 #endif
         }
 #ifdef PRISM_REALTIME
@@ -2117,9 +2120,12 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     if (cosLight>0. && h.triangle<PRISM_MESH_WORD(2u)) {
         vec3 le=prismEmittedRadiance(h.id,h.uv);
         float pLight=0.;
+        bool competing=depth>0 && any(greaterThan(le,vec3(0)));
+#ifdef PRISM_VOLUME_WALK
+        competing=competing && state.prevLightRates.x>0.;
+#endif
 #ifdef PRISM_MEDIA
-        if(throughInterface && state.layers.x==0u && any(greaterThan(le,vec3(0))) &&
-           manifoldDensity(leg,state,h,false,pLight)){
+        if(competing && throughInterface && state.layers.x==0u && manifoldDensity(leg,state,h,false,pLight)){
 #ifdef PRISM_REALTIME
             pLight*=state.prevLightRates.x;
 #else
@@ -2128,10 +2134,13 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         }
 #elif !defined(PRISM_VOLUME_WALK)
         // Legacy traversal skips translucent panes.
-        if (depth>0 && any(greaterThan(le,vec3(0))) && crossesGlass(eye,direction,segmentLength)) le=vec3(0);
+        if(competing && crossesGlass(eye,direction,segmentLength)){
+            le=vec3(0);
+            competing=false;
+        }
 #endif
         vec3 segment=h.point-eye;
-        if(depth>0 && !throughInterface && any(greaterThan(le,vec3(0)))){
+        if(competing && !throughInterface){
             pLight=lightAreaPdf(h.triangle,h.uv,h.point,eye,state.prevNormal)*dot(segment,segment)/cosLight;
 #ifdef PRISM_REALTIME
             pLight*=state.prevLightRates.x;

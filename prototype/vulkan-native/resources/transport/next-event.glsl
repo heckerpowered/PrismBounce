@@ -1,3 +1,22 @@
+#ifdef PRISM_REALTIME
+// Maximize the signed projection over a whole bounding box. Pad the plane
+// test so that an uncertain grazing support always keeps its probability.
+bool reachesHemisphere(vec3 p,vec3 n,vec3 lo,vec3 hi){
+    vec3 corner=mix(lo,hi,greaterThanEqual(n,vec3(0)));
+    vec3 error=vec3(connectionEpsilon)+2.e-6*max(abs(p),abs(corner));
+    return dot(n,corner-p)>=-dot(abs(n),error);
+}
+
+bool possibleBend(vec3 p,vec3 n){
+#ifdef PRISM_CHORD
+    uint at=supportBounds(material[glassTable()]);
+    return reachesHemisphere(p,n,scenePoint(at),scenePoint(at+3u));
+#else
+    return false;
+#endif
+}
+#endif
+
 // Components are local emitters, the solar/lunar disks, and sky. The
 // reference samples all available families. The realtime profile reserves
 // a disk sample at the first vertex, then draws one of the remaining
@@ -9,15 +28,29 @@ vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth,uvec4 prior){
     exterior=exterior && layers.x==0u;
 #endif
     uint root=material[lightTable()];
+    if(root==0u && !exterior)return vec3(0);
     vec3 enabled=vec3(0);
     if(root!=0u)enabled.x=1.;
+    vec2 disks=vec2(0);
     if(exterior){
-        if(any(greaterThan(diskProbabilities(),vec2(0))))enabled.y=1.;
+        disks=diskProbabilities();
+        if(any(greaterThan(disks,vec2(0))))enabled.y=1.;
 #ifdef PRISM_SKY
         enabled.z=1.;
 #endif
     }
 #ifdef PRISM_REALTIME
+    // An opaque surface can exclude a whole light family only if the
+    // optical bounds cannot provide a reflection or refraction into view.
+    if(dot(n,n)>0. && !possibleBend(p,n)){
+        if(root!=0u && !reachesHemisphere(p,n,scenePoint(root),scenePoint(root+4u)))enabled.x=0.;
+        if(enabled.y>0.){
+            bool sun=disks.x>0. && dot(n,sunDirection())>=-capRadius(solarCap)-1.e-6;
+            bool moon=disks.y>0. && dot(n,moonDirection())>=-capRadius(moonCap)-1.e-6;
+            if(!sun && !moon)enabled.y=0.;
+        }
+        if(n.y<0. && n.x==0. && n.z==0.)enabled.z=0.;
+    }
     float fixedDisk=depth==0?enabled.y:0.;
     enabled.y-=fixedDisk;
     float count=dot(enabled,vec3(1));
@@ -88,13 +121,14 @@ bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
     if(pdf<=0. || outside.y<=0.)return false;
     float pmf=1.;
     uvec2 planes=uvec2(0);
+    bool allowStraight=dot(normal,normal)==0. || dot(normal,outside)>0.;
 #ifdef PRISM_CHORD
-    if(!selectConnection(p,outside,vec3(0),true,rng,planes,pmf))return false;
+    if(!selectConnection(p,outside,vec3(0),true,allowStraight,rng,planes,pmf))return false;
     const bool straightVisible=true;
 #else
     const bool straightVisible=false;
 #endif
-    if(planes.x==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
+    if(planes.x==0u && !allowStraight)return false;
     vec3 wi;
     OpticalFilter beam=pathFilter(w);
     vec3 incident=distantIncident(p,outside,fromDisk,planes,straightVisible,wi,beam);
@@ -118,6 +152,7 @@ void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,Vol
     // Preserve every family's marginal probability before drawing a subset.
     // The continued ray can hit a source we did not explicitly sample.
     state.prevLightRates=lightRates(p,n,state.layers,depth,prior);
+    if(!any(greaterThan(state.prevLightRates,vec3(0))))return;
     vec3 rates=selectLights(state.prevLightRates,seed);
     vec3 result=vec3(0);
     for(int i=0;i<3;i++){
@@ -168,7 +203,6 @@ void sampleVolumeLighting(inout PathState state,vec3 p,VolumePhase medium,int de
 // or a chain with no light-side strategy has zero competing density.
 vec3 escapedWalk(PathState state,vec3 receiver,float connectionDensity){
     vec3 d=state.direction;
-    if(camera.skyScale<=0. || d.y<=0.)return vec3(0);
     float skyWeight=1.;
 #ifdef PRISM_SKY
     if(connectionDensity>0. && state.prevLightRates.z>0.){
