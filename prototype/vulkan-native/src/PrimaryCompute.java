@@ -348,6 +348,8 @@ final class PrimaryCompute implements AutoCloseable {
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1");
             if(densityGrid)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_DENSITY_GRID 1");
+            if(guide.length!=0 && TransportSettings.OPTICAL_MOTION)
+                kernel=kernel.replace("#version 450","#version 450\n#define PRISM_OPTICAL_MOTION 1");
             if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
             source=hardware!=null && hardware.khrMicromap()
                 ?kernel.replace("#version 450","#version 450\n#define PRISM_KHR_OMM 1"):kernel;
@@ -517,8 +519,16 @@ final class PrimaryCompute implements AutoCloseable {
 
     void copyToMain(VkCommandBuffer cmd,long destination){
         try(var s=MemoryStack.stackPush()){
-            barrier(cmd,s,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT);
+            // RR samples the guide images directly. The display copy only
+            // reads the RGBA8 image and cannot make the other writes visible.
+            int readers=VK_PIPELINE_STAGE_TRANSFER_BIT;
+            int access=VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+            if(guide.length!=0){
+                readers|=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                access|=VK_ACCESS_SHADER_READ_BIT;
+            }
+            barrier(cmd,s,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,readers,
+                VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,access);
 
             var region=VkImageCopy.calloc(1,s);
             region.get(0).srcSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT,0,0,1);

@@ -45,7 +45,7 @@ layout(set=0,binding=4,rgba16f) uniform writeonly image2D diffuse;
 layout(set=0,binding=5,rgba16f) uniform writeonly image2D specular;
 layout(set=0,binding=6,rgba16f) uniform writeonly image2D normalRoughness;
 layout(set=0,binding=7,r32f) uniform writeonly image2D depthReverse;
-layout(set=0,binding=8,rg16f) uniform writeonly image2D motionPixels;
+layout(set=0,binding=8,rg16f) uniform writeonly image2D motionGuide;
 #endif
 layout(std430,set=0,binding=11) buffer ReservoirHistory { uvec4 historyRecords[]; };
 layout(push_constant) uniform CameraData {
@@ -815,6 +815,31 @@ float interfaceTransmission(float n1, float n2, float ci, float ct) {
     return 1.-.5*dot(reflection,reflection);
 }
 
+#ifdef PRISM_MEDIA
+// Both the random radiance path and the deterministic motion guide use
+// these exact Snell directions. Only the former draws a Fresnel event.
+struct BoundaryEvent {
+    vec3 normal,through;
+    float eta,transmission,spreadScale;
+};
+
+BoundaryEvent boundaryEvent(vec3 direction,vec3 normal,uint before,uint after,float hero){
+    vec3 n=dot(direction,normal)<0.?normal:-normal;
+    float n1=mediumIor(before,hero),n2=mediumIor(after,hero);
+    if(n1==n2)return BoundaryEvent(n,direction,1.,1.,1.);
+    float eta=n1/n2;
+    vec3 through=refract(direction,n,eta);
+    float ci=max(0.,-dot(direction,n)),ct=-dot(through,n);
+    if(ct<=0.)return BoundaryEvent(n,vec3(0),eta,0.,1.);
+    float transmission=interfaceTransmission(n1,n2,ci,ct);
+    return BoundaryEvent(n,normalize(through),eta,transmission,eta*max(1.,ci/ct));
+}
+
+vec3 boundaryDirection(BoundaryEvent edge,vec3 incoming,bool transmit){
+    return transmit?edge.through:normalize(reflect(incoming,edge.normal));
+}
+#endif
+
 bool reachesInterface(vec3 p,vec3 d,float distanceToPlane,vec3 outward,uint planeId) {
     float tolerance=connectionEpsilon+distanceToPlane*1.e-6;
     PrismMeshHit h;
@@ -1136,13 +1161,17 @@ uint aliasTable(uint m){return material[lightTable()+2u]+3u*PRISM_EMITTER_WORD(m
 uvec2 emitterSize(uint m){return uvec2(PRISM_EMITTER_WORD(m),PRISM_EMITTER_WORD(m+1u));}
 
 #include "transport/triangle.glsl"
-Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction){
+Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction,vec2 uv){
     uint at=meshTriangle(triangle),id=PRISM_MESH_WORD(at+15u);
     vec3 a=prismReadMeshVec3(at);
     vec3 gn=normalize(cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a));
-    vec2 base=prismReadMeshVec2(at+9u),uv=base+uvEdges(at,base)*bary;
     return Hit(trianglePoint(triangle,bary),dot(gn,direction)>0.?-gn:gn,
         prismSampleNativeMaterial(id,uv),id,triangle,uv,gn,bary);
+}
+Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction){
+    uint at=meshTriangle(triangle);
+    vec2 base=prismReadMeshVec2(at+9u);
+    return decodeTriangle(triangle,bary,direction,base+uvEdges(at,base)*bary);
 }
 #ifdef PRISM_SER
 Hit reorderSurface(uint triangle,vec2 bary,vec3 direction){
@@ -1893,6 +1922,9 @@ void integrateSegment(inout PathState state,CameraRay primary,float segmentLengt
 #ifdef PRISM_VOLUME_WALK
 #include "transport/next-event.glsl"
 #endif
+#ifdef PRISM_OPTICAL_MOTION
+#include "transport/optical-motion.glsl"
+#endif
 #include "transport/optical-leg.glsl"
 #endif
 
@@ -2381,6 +2413,23 @@ void main(){feedbackPass();}
 #elif defined(PASS_TRAIN)
 void main(){trainPass();}
 #else
+#ifndef PRISM_NATIVE_OUTPUT_ONLY
+// Match mc-dlss' current-to-previous transform. Subtract the same film
+// sample used to cast the primary ray so jitter does not appear in motion.
+vec2 previousMotion(vec3 delta,vec2 center,out bool valid){
+    float z=dot(delta,camera.prevForward);
+    valid=z>1.e-7 && camera.prevEyeFov.w>0.;
+    if(!valid)return vec2(0);
+    vec3 side=cross(camera.prevForward,vec3(0,1,0));
+    vec3 right=dot(side,side)>.0000001?normalize(side):camera.right.xyz;
+    vec3 up=cross(right,camera.prevForward);
+    vec2 prev=vec2(dot(delta,right)/camera.forwardAspect.w,dot(delta,up))/(z*camera.prevEyeFov.w);
+    vec2 motion=prev-(2.*center-1.);
+    valid=all(lessThan(abs(motion),vec2(65504.)));
+    return valid?motion:vec2(0);
+}
+#endif
+
 void main(){
 #if defined(PRISM_SWIZZLE_WIDTH) && PRISM_SWIZZLE_WIDTH > 0
     uint stripWidth=uint(PRISM_SWIZZLE_WIDTH);
@@ -2424,49 +2473,58 @@ void main(){
     Hit h;
     vec4 normal=vec4(0,0,0,1);
     vec3 albedo=vec3(0),specularAlbedo=vec3(0);
-    vec2 motion=vec2(0);
+    vec3 prevDelta=d0;
     float viewDepth=0., reversed=0.;
-    bool valid=false;
     uint color=0;
     if(primary.hit) {
         h=primary.surface;
         color=h.id;
-        RayCone cone=cameraCone();
-        advanceCone(cone,distance(h.point,camera.eyeFov.xyz));
-        albedo=surfaceColor(h,d0,cone);
-        normal=vec4(h.normal,1.);
+        prevDelta=h.point-camera.prevEyeFov.xyz;
 #ifdef PRISM_MEDIA
         if(opticalBoundary(h)){
-            albedo=vec3(0);
-            specularAlbedo=vec3(opticalGuide(primary.origin,primary.direction,h));
             normal=vec4(h.normal,0.);
-        }
+#ifdef PRISM_OPTICAL_MOTION
+            float reflectance;
+            prevDelta=opticalMotionDirection(primary,prevDelta,reflectance);
+            specularAlbedo=vec3(reflectance);
+#else
+            specularAlbedo=vec3(opticalGuide(primary.origin,primary.direction,h));
 #endif
+        }else
+#endif
+        {
+            RayCone cone=cameraCone();
+            advanceCone(cone,distance(h.point,camera.eyeFov.xyz));
+            albedo=surfaceColor(h,d0,cone);
+            normal=vec4(h.normal,1.);
+        }
         viewDepth=dot(h.point-camera.eyeFov.xyz,camera.forwardAspect.xyz);
         float nearZ=camera.right.w, farZ=camera.up.w;
         // Keep distant surfaces distinct from sky even beyond the host clip plane.
         reversed=clamp(nearZ*(farZ/viewDepth-1.)/(farZ-nearZ),1.e-8,1.);
-        vec3 prevDelta=h.point-camera.prevEyeFov.xyz;
-        vec3 side=cross(camera.prevForward,vec3(0,1,0));
-        vec3 prevRight=dot(side,side)>.0000001?normalize(side):camera.right.xyz;
-        vec3 prevUp=cross(prevRight,camera.prevForward);
-        float prevZ=dot(prevDelta,camera.prevForward);
-        valid=prevZ>0.;
-        if(valid){
-            vec2 prevUV=.5+.5*vec2(dot(prevDelta,prevRight)/camera.forwardAspect.w,dot(prevDelta,prevUp))/(prevZ*camera.prevEyeFov.w);
-            motion=(prevUV-center)*size;
-        }
     }
+    bool valid;
+    vec2 motion=previousMotion(prevDelta,center,valid);
+#ifdef PRISM_OPTICAL_MOTION
+    // The API's specular field is in NDC, with scale (width/2,height/2).
+    imageStore(motionGuide,p,vec4(motion,0,0));
+#else
+    vec2 pixelMotion=primary.hit?motion*(.5*vec2(size)):vec2(0);
+    imageStore(motionGuide,p,vec4(pixelMotion,0,0));
+#endif
     imageStore(diffuse,p,vec4(albedo,1));
     imageStore(specular,p,vec4(specularAlbedo,1));
     imageStore(normalRoughness,p,normal);
     imageStore(depthReverse,p,vec4(reversed));
-    imageStore(motionPixels,p,vec4(motion,0,0));
     if(witnessIndex>=0 && witnessIndex<3 && all(equal(p%ivec2(60),ivec2(30)))){
         int slot=((witnessIndex*144)+(p.y/60)*16+p.x/60)*2;
         if(slot+1<witness.value.length()){
+            // The witness remains a first-surface diagnostic in pixels.
+            vec2 first=vec2(0);
+            bool visible=false;
+            if(primary.hit)first=previousMotion(h.point-camera.prevEyeFov.xyz,center,visible)*(.5*vec2(size));
             witness.value[slot]=vec4(viewDepth,normal.xyz);
-            witness.value[slot+1]=vec4(motion,valid?1.:0.,float(color));
+            witness.value[slot+1]=vec4(first,visible?1.:0.,float(color));
         }
     }
 #endif
@@ -2494,6 +2552,12 @@ void main(){
         }
 #endif
 #ifdef PRISM_INDEPENDENT
+#if defined(PRISM_OPTICAL_MOTION) && !defined(PRISM_AREA)
+        if(sampleIndex==0u && reusableHits>0){
+            sum+=tracePath(ray,true,stream,index,pixelSeed);
+            continue;
+        }
+#endif
         sum+=independentCameraSample(ray,stream,index,pixelSeed);
 #else
         if((camera.restirMode==1 || camera.restirMode==2) && sampleIndex==0u)

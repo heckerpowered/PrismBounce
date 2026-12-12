@@ -80,30 +80,23 @@ bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,
     uvec4 before=state.layers;
     uvec4 after=crossedLayers(before,state.origin,state.direction,span,h.triangle,h.id,h.geometricNormal);
     if(after.x==mediumOverflow)return false;
-    vec3 n=dot(state.direction,h.geometricNormal)<0.?h.geometricNormal:-h.geometricNormal;
-    float hero=state.throughput.hero;
-    float n1=mediumIor(before.x,hero),n2=mediumIor(after.x,hero);
+    BoundaryEvent edge=boundaryEvent(state.direction,h.geometricNormal,before.x,after.x,state.throughput.hero);
 #ifdef PRISM_SPECTRAL
     if(before.x!=after.x && (mediumDispersion(before.x)>0. || mediumDispersion(after.x)>0.))
         isolateHero(state.throughput);
 #endif
     bool transmit=true;
-    vec3 next=state.direction;
-    if(n1!=n2){
+    if(edge.eta!=1.){
         if(leg.interfaces>=PRISM_MAX_INTERFACES)return false;
         leg.interfaces++;
-        float eta=n1/n2;
-        vec3 through=refract(state.direction,n,eta);
-        float ci=max(0.,-dot(state.direction,n)),ct=-dot(through,n);
-        // Sampling with the exact Fresnel probabilities cancels the
-        // discrete lobe weights. TIR cannot commit the proposed layer change.
-        transmit=ct>0. && sample01(rng)<interfaceTransmission(n1,n2,ci,ct);
+        // Fresnel sampling cancels the discrete lobe weights. Total
+        // internal reflection cannot commit the proposed layer change.
+        transmit=edge.transmission>0. && sample01(rng)<edge.transmission;
         if(transmit){
-            next=normalize(through);
-            state.throughput.beta*=eta*eta;
-            state.etaScale/=eta*eta;
-            state.cone.spread=min(2.,state.cone.spread*eta*max(1.,ci/ct));
-        }else next=normalize(reflect(state.direction,n));
+            state.throughput.beta*=edge.eta*edge.eta;
+            state.etaScale/=edge.eta*edge.eta;
+            state.cone.spread=min(2.,state.cone.spread*edge.spreadScale);
+        }
     }
     if(transmit)state.layers=after;
     if(leg.manifold){
@@ -120,10 +113,10 @@ bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,
     leg.count++;
 #ifdef PRISM_VOLUME_WALK
     // Even a lossless closed TIR orbit must be able to terminate.
-    if(n1!=n2 && !surviveBounce(state.throughput,state.etaScale,leg.interfaces,hash(rng^uint(leg.count))))return false;
+    if(edge.eta!=1. && !surviveBounce(state.throughput,state.etaScale,leg.interfaces,hash(rng^uint(leg.count))))return false;
 #endif
-    state.direction=next;
-    h.normal=transmit?-n:n;
+    state.direction=boundaryDirection(edge,state.direction,transmit);
+    h.normal=transmit?-edge.normal:edge.normal;
     state.origin=surfaceOrigin(h);
     return true;
 }
@@ -276,6 +269,9 @@ int followInterfaces(inout PathState state,inout CameraRay ray,inout OpticalLeg 
         ray.origin=state.origin;
         ray.direction=state.direction;
         ray.frontierTau=0.;
+#if defined(PRISM_OPTICAL_MOTION) && !defined(PRISM_AREA)
+        if(firstSample && depth==0 && reuseGuideHit(i,ray))continue;
+#endif
         ray.hit=trace(ray.origin,ray.direction,sceneRayLimit(ray.origin),ray.surface);
     }
     return endOfPath;

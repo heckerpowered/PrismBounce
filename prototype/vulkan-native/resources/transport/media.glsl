@@ -124,8 +124,8 @@ uvec4 cameraLayers(vec3 origin){
     return layers;
 }
 
-// RR takes the normal-incidence specular albedo. Use the media on the
-// two sides of this boundary, including when the camera is submerged.
+// Existing guide profiles use the normal-incidence reflectance of the
+// media on both sides, including when the camera is submerged.
 float opticalGuide(vec3 origin,vec3 direction,Hit h){
     uvec4 before=cameraLayers(origin);
     if(before.x==mediumOverflow)return 0.;

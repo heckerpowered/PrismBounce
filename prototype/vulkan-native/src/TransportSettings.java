@@ -41,6 +41,7 @@ final class TransportSettings {
     static final boolean NEURAL = option("neural", ADAPTIVE);
     static final boolean TWO_LEVEL = option("twoLevel", false);
     static final boolean AREA = option("area", false);
+    static final boolean OPTICAL_MOTION = REALTIME && option("opticalMotion", true);
     static final boolean SSS = option("sss", true);
     static final boolean DI = option("di", true);
     static final boolean GI = option("gi", true);
