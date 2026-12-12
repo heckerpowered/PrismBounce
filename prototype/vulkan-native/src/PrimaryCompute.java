@@ -51,23 +51,23 @@ final class PrimaryCompute implements AutoCloseable {
     private final byte[] cameraSnapshot=new byte[128];
     private static final int PROBE_BYTES=3*144*8*4;
 
-    PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch) throws Exception {
-        this(device,width,height,map,hardware,contacts,dispatch,new int[0]);
+    PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch,boolean writeGuides) throws Exception {
+        this(device,width,height,map,hardware,contacts,dispatch,new int[0],0,writeGuides);
     }
 
     PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch,int[] imageFamilies) throws Exception {
-        this(device,width,height,map,hardware,contacts,dispatch,imageFamilies,0);
+        this(device,width,height,map,hardware,contacts,dispatch,imageFamilies,0,true);
     }
 
     /** Photo pipelines borrow this immutable scene on its original queue. */
     PrimaryCompute photograph(int width,int height,int[] scene) throws Exception {
-        return new PrimaryCompute(device,width,height,scene,hardware,contacts,PathDispatch.Compute,imageFamilies,voxels);
+        return new PrimaryCompute(device,width,height,scene,hardware,contacts,PathDispatch.Compute,imageFamilies,voxels,false);
     }
 
     private PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,
-                           PathDispatch dispatch,int[] imageFamilies,long borrowedScene) throws Exception {
+                           PathDispatch dispatch,int[] imageFamilies,long borrowedScene,boolean writeGuides) throws Exception {
         boolean capturing=borrowedScene!=0;
-        guide=new Guide[capturing?0:6];
+        guide=new Guide[writeGuides?6:0];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
         this.hardware=hardware;this.contacts=contacts;this.dispatch=dispatch;
@@ -95,7 +95,7 @@ final class PrimaryCompute implements AutoCloseable {
             check(vkCreateImageView(device,iv,null,out),"output image view");
             view=out.get(0);
             handles.add(()->vkDestroyImageView(device,view,null));
-            if(!capturing){
+            if(writeGuides){
                 guide[0]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
                 guide[1]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
                 guide[2]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
@@ -338,6 +338,7 @@ final class PrimaryCompute implements AutoCloseable {
         try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
             source=hardware!=null && hardware.khrMicromap()
                 ?kernel.replace("#version 450","#version 450\n#define PRISM_KHR_OMM 1"):kernel;
         }

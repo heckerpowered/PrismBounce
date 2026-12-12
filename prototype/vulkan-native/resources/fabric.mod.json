@@ -6,12 +6,14 @@
   "entrypoints": {
     "client": [
       "prism.primary.PrimaryWorld",
+      "prism.primary.NativeReconstruction",
       "prism.primary.BloomOptions",
       "prism.primary.AsyncRrOptions"
     ]
   },
   "mixins": [
-    "prism-primary.mixins.json"
+    "prism-primary.mixins.json",
+    "prism-reconstruction.mixins.json"
   ],
   "depends": {
     "fabricloader": "*",

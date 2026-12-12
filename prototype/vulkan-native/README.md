@@ -1,13 +1,18 @@
 # Native textured Vulkan renderer (Fabric 26.3)
 
-Build this alternate mod separately from the voxel prototype, not alongside it. The voxel
-sources and build are not changed. The alternate JAR is inert without the native scene flag
-and stock rendering then continues. Requires a Java 25 toolchain, the named 26.3 Fabric/Vulkan
-runtime classpath and compatible patched mc-dlss/Streamline bindings as in the PrismBounce QA
-fixture. The fork consumes these dependencies; it does not distribute them. To build, set
-PRISM_CLASSPATH to the host classpath, including mc-dlss and its nested Streamline JAR,
-and run `bash build.sh`. On Windows use `.\build.ps1` with a semicolon-separated
-PRISM_CLASSPATH. See [Windows 构建、启动与功能开关](WINDOWS.md).
+Use one native JAR in a Fabric 26.3 instance without the voxel prototype.
+The renderer is inactive until you set the native scene flag. Both profiles
+use Java 25 and the named Minecraft 26.3 runtime classpath including LWJGL,
+JOML, Mixin and Fabric Loader. Set `PRISM_CLASSPATH` before building.
+
+| Profile | Windows | Bash | Additional requirements |
+| --- | --- | --- | --- |
+| Native display | `.\build.ps1 -Standalone` | `bash build.sh --standalone` | No RR bindings. The output goes directly to the Vulkan framebuffer. |
+| Full | `.\build.ps1` | `bash build.sh` | The project's patched mc-dlss, nested Streamline JAR and Fabric Command API v2. |
+
+The standalone JAR omits DLSS, asynchronous RR, its guide buffers and Bloom.
+The native transport, V-buffer, hardware geometry options, SHaRC integration
+and F2 renderer are shared. See [Windows 构建、启动与功能开关](WINDOWS.md).
 
 Place the following files in one scene directory. No sample private world or SDK is bundled:
 - geometry.pbm: native-section PBM1 geometry

@@ -31,19 +31,3 @@ abstract class CloseNativeRenderer {
     @Inject(method="close",at=@At("HEAD"),require=1)
     private void release(CallbackInfo ci){PrimaryWorld.release();}
 }
-
-@Mixin(value=me.snowmii.dlss.render.FrameEvaluation.class,remap=false)
-abstract class StrictInput {
-    @Inject(method="evaluateFrame",at=@At("HEAD"),cancellable=true,require=1)
-    private void gate(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir){
-        if(PrimaryWorld.replaceWorld()&&!PrimaryWorld.hasGuides())cir.setReturnValue(false);
-    }
-    @org.spongepowered.asm.mixin.injection.ModifyVariable(method="evaluateFrame",at=@At("HEAD"),argsOnly=true,ordinal=0,require=1)
-    private me.snowmii.dlss.render.SceneResources strictScene(me.snowmii.dlss.render.SceneResources vanilla){
-        return PrimaryWorld.hasGuides()?PrimaryWorld.strictScene():vanilla;
-    }
-    @org.spongepowered.asm.mixin.injection.ModifyVariable(method="evaluateFrame",at=@At("HEAD"),argsOnly=true,ordinal=0,require=1)
-    private me.snowmii.dlss.render.DlssJitterOffset primaryJitter(me.snowmii.dlss.render.DlssJitterOffset vanilla){
-        return PrimaryWorld.frameJitter(vanilla);
-    }
-}

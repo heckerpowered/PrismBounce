@@ -2,17 +2,26 @@
 
 这套功能接在 Fabric 26.3 的静态场景渲染器里。游戏相机可以移动，场景几何、发光材质和光照参数在加载时读取。修改 JVM 参数后需要重启。主分支的体素版和这个原生版单独使用。
 
-## Windows 构建
+## 选择 JAR
 
-使用 JDK 25 和与项目匹配的命名版客户端依赖。`PRISM_CLASSPATH` 用分号分隔，需包含 Minecraft 26.3、Fabric Loader、Fabric Command API v2、Mixin、LWJGL、JOML 以及项目使用的补丁版 mc-dlss 和嵌套的 Streamline JAR。依赖与私有场景均不随源码包分发。
+同一个游戏实例只放入一个原生渲染 JAR，也不要同时加载体素版。两种构建共用场景、渲染功能和普通 F2 截图入口。
 
-在 `prototype\vulkan-native` 下运行 PowerShell。也可直接把类路径传给 `.\build.ps1 -ClassPath $cp`。
+| 文件 | 使用条件 |
+| --- | --- |
+| `prismbounce-native-standalone.jar` | Minecraft 26.3、Fabric Loader、Java 25、Vulkan。可直接比较采样与调度，不依赖 mc-dlss、Streamline 或 Fabric Command API。直接显示原生画面，省去 6 张 RR 引导图，没有 RR、异步 RR、帧生成和 Bloom。 |
+| `prismbounce-native.jar` | 完整版，额外需要匹配的补丁版 mc-dlss、Streamline 以及 Fabric Command API v2。保留原有 RR 和 Bloom 接口。 |
+
+将所选文件放入 `mods`。两个版本均需外部静态场景。只放 JAR、未设置 `prism.native.scene` 时仍显示原版世界。
+
+## 从源码构建
+
+已有 JAR 可跳过。用 JDK 25 在 `prototype\vulkan-native` 下运行 PowerShell。将 `PRISM_CLASSPATH` 设为命名版 26.3 客户端类路径，用分号分隔，包含 Minecraft 本体与依赖、Fabric Loader、Mixin、LWJGL（含 Vulkan、shaderc）和 JOML。完整版还需要 Fabric Command API v2、补丁版 mc-dlss 和嵌套的 Streamline JAR。可用 `-ClassPath $cp` 直接传入。
 
 ```powershell
-.\build.ps1
+.\build.ps1 -Standalone
 ```
 
-生成的 `build\prismbounce-native.jar` 放到该游戏实例的 `mods` 目录。保留源码包中的 `prototype\native-emission` 与 `prototype\native-section` 同级目录。前者提供构建源码，后者用于生成硬件射线元数据。
+构建完整版时省略 `-Standalone`。生成的 JAR 位于 `build`。保留源码包中的 `prototype\native-emission` 与 `prototype\native-section` 同级目录。前者提供构建源码，后者用于生成硬件射线元数据。依赖与私有场景均不随源码包分发。
 
 ## 启动
 
