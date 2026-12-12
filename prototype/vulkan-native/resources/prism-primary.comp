@@ -604,6 +604,12 @@ vec3 airSky(vec3 dir) {
 float phaseHG(float cosTheta,float g) {
     return (1.-g*g)/(12.5663706*pow(1.+g*g-2.*g*clamp(cosTheta,-1.,1.),1.5));
 }
+struct VolumePhase {float g;bool rayleigh;};
+float phaseDensity(VolumePhase phase,float cosine){
+    float mu=clamp(cosine,-1.,1.);
+    if(phase.rayleigh)return (3./50.26548246)*(1.+mu*mu);
+    return phaseHG(mu,phase.g);
+}
 vec3 cloudBeam(vec3 p,vec3 view,vec3 axis,vec3 irradiance){
     if(axis.y<=0. || irradiance.y<=0.)return vec3(0);
     float phase=.27+1.75*phaseHG(dot(view,axis),.58);
@@ -730,19 +736,56 @@ float expIntegralFactor(float x) {
     // (1 - exp(-x)) / x, for x >= 0, without cancellation at small x.
     return x < .01 ? 1. - x*(.5 - x*(1./6. - x/24.)) : (1. - exp(-x))/x;
 }
-float fogOpticalDepth(vec3 start, vec3 unitRay, float length) {
+// Integrated density in blocks for a unit profile below its base and an
+// exponential falloff above. Shared by fog, Rayleigh and aerosol flights.
+float densityColumn(float h0,float dy,float length,float scaleHeight){
     if (length <= 0.) return 0.;
-    float fogBase = cloudBase() - fogBelowCloud;
-    float h0 = start.y - fogBase;
-    float h1 = h0 + unitRay.y*length;
+    float h1 = h0 + dy*length;
     float lo = min(h0,h1), hi = max(h0,h1);
-    if (hi <= 0.) return length*nearGroundExtinction;
+    if (hi <= 0.) return length;
     float upperLength = lo >= 0. ? length : length*hi/(hi-lo);
-    float upperSpan = (hi-max(lo,0.))/fogScaleHeight;
-    float upperStartDensity = exp(-max(lo,0.)/fogScaleHeight);
-    return nearGroundExtinction*(length-upperLength +
-        upperLength*upperStartDensity*expIntegralFactor(upperSpan));
+    float upperSpan = (hi-max(lo,0.))/scaleHeight;
+    float upperStartDensity = exp(-max(lo,0.)/scaleHeight);
+    return (length-upperLength)+upperLength*upperStartDensity*expIntegralFactor(upperSpan);
 }
+
+// Invert the same piecewise optical depth used for segment attenuation.
+// Consume the constant part first on ascent and last on descent.
+float columnDistance(float h,float dy,float extent,float column,float scaleHeight){
+    if(column<=0.)return 0.;
+    float prefix=0.;
+    if(h<=0.){
+        if(dy<=0. || column*dy<=-h)return min(column,extent);
+        prefix=-h/dy;
+        column-=prefix;
+        h=0.;
+    }
+    float density=exp(-h/scaleHeight);
+    float slope=dy/scaleHeight;
+    if(dy<0. && h+dy*extent<0.){
+        float above=-h/dy;
+        float upperColumn=above*expIntegralFactor(h/scaleHeight);
+        if(column>=upperColumn)return min(extent,above+column-upperColumn);
+    }
+    float change=column*slope;
+    float remaining=max(density-change,1.e-35);
+    float distanceAbove;
+    if(abs(change)<.001*density){
+        float x=change/density;
+        distanceAbove=(column/density)*(1.+x*(.5+x/3.));
+    }else{
+        distanceAbove=(-h/scaleHeight-log(remaining))/slope;
+    }
+    return clamp(prefix+distanceAbove,0.,extent);
+}
+
+float fogOpticalDepth(vec3 start,vec3 unitRay,float length){
+    float h=start.y-(cloudBase()-fogBelowCloud);
+    return nearGroundExtinction*densityColumn(h,unitRay.y,length,fogScaleHeight);
+}
+#ifdef PRISM_VOLUME_WALK
+#include "transport/local-air.glsl"
+#endif
 float airTransmittance(vec3 start, vec3 unitRay, float length) {
     float transmittance=exp(-fogOpticalDepth(start,unitRay,length));
 #ifdef PRISM_VOLUME_WALK
@@ -923,25 +966,10 @@ bool transmitPane(inout RayDifferential ray,GlassPair pane,out GlassPath path) {
     return true;
 }
 
-// A finite edge to a light or an interface needs planetary extinction
-// as well as the scalar optical depth of the two sampled local volumes.
-vec3 finiteAirTransmission(vec3 p,vec3 d,float extent){
-    vec3 planet;
-    aerialPerspective(p,d,extent,planet);
-    return planet;
-}
-
 void filterAir(inout OpticalFilter beam,vec3 p,vec3 wi,float extent){
     beam.gain*=airTransmittance(p,wi,extent);
 #ifdef PRISM_VOLUME_WALK
-    vec3 planet=finiteAirTransmission(p,wi,extent);
-#ifdef PRISM_SPECTRAL
-    if(beam.hero>=0.){
-        beam.gain*=upsample(planet,beam.hero);
-        return;
-    }
-#endif
-    beam.gain.rgb*=planet;
+    beam.gain*=localAirTransmission(p,wi,extent,beam.hero);
 #endif
 }
 
@@ -1013,6 +1041,10 @@ float airToSky(vec3 p,vec3 wi){
     return t;
 }
 float sceneRayLimit(vec3 p) {
+#ifdef PRISM_VOLUME_WALK
+    vec3 lo=scenePoint(transportTable()+10u),hi=scenePoint(transportTable()+13u);
+    return max(fogFar,1.+length(max(abs(lo-p),abs(hi-p))));
+#else
     float limit=fogFar;
     if(PRISM_MESH_WORD(1u)>0u)
         limit=max(limit,1.+length(max(abs(prismReadMeshVec3(4u)-p),abs(prismReadMeshVec3(7u)-p))));
@@ -1024,6 +1056,7 @@ float sceneRayLimit(vec3 p) {
         limit=max(limit,1.+length(max(abs(base+vec3(0,-64,0)),abs(base+vec3(span,320,span)))));
     }
     return limit;
+#endif
 }
 
 #ifdef PRISM_CHORD
@@ -1065,8 +1098,11 @@ vec3 distantIncident(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,bool straigh
         wi=incoming;
     }
     beam.gain*=camera.skyScale*airToSky(exitPoint,outside);
-    vec3 incident=fromDisk?diskLight(exitPoint,outside,false):skyLight(exitPoint,outside,false);
-    return incident;
+    vec3 skyOrigin=exitPoint;
+#ifdef PRISM_VOLUME_WALK
+    beam.gain*=localAirTransmission(exitPoint,outside,1.e30,beam.hero,skyOrigin);
+#endif
+    return fromDisk?diskLight(skyOrigin,outside,false):skyLight(skyOrigin,outside,false);
 }
 vec3 evaluateDistant(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi,inout OpticalFilter beam){
     vec3 incident=distantIncident(p,outside,fromDisk,planes,false,wi,beam);
@@ -1358,7 +1394,7 @@ bool connectEmitter(inout PathWeight w,vec3 p,vec3 normal,EmitterPoint light,
     if(shadowBlocked(p,light.p,light.normal))return false;
 #endif
 #ifdef PRISM_VOLUME_WALK
-    attenuate(w,finiteAirTransmission(p,wi,d));
+    w.beta*=localAirTransmission(p,wi,d,w.hero);
 #endif
     direct=DirectSample(wi,light.radiance,airTransmittance(p,wi,d)/(pdf*pmf),pdf);
 #ifdef PRISM_REALTIME
@@ -1591,37 +1627,10 @@ vec3 localFogLighting(FogViewSegment view,ivec2 pixel,bool reuse,ivec2 sources,i
 #endif
 }
 
-// Invert the same piecewise optical depth used for segment attenuation.
-// Consume the constant part first on ascent and last on descent.
 float interactionDistance(FogViewSegment view,float tau){
-    if(tau<=0. || nearGroundExtinction<=0.)return 0.;
-    float column=tau/nearGroundExtinction;
+    if(nearGroundExtinction<=0.)return 0.;
     float h=view.start.y-(cloudBase()-fogBelowCloud);
-    float dy=view.direction.y;
-    float prefix=0.;
-    if(h<=0.){
-        if(dy<=0. || column*dy<=-h)return min(column,view.extent);
-        prefix=-h/dy;
-        column-=prefix;
-        h=0.;
-    }
-    float density=exp(-h/fogScaleHeight);
-    float slope=dy/fogScaleHeight;
-    if(dy<0. && h+dy*view.extent<0.){
-        float above=-h/dy;
-        float upperColumn=above*expIntegralFactor(h/fogScaleHeight);
-        if(column>=upperColumn)return min(view.extent,above+column-upperColumn);
-    }
-    float change=column*slope;
-    float remaining=max(density-change,1.e-35);
-    float distanceAbove;
-    if(abs(change)<.001*density){
-        float x=change/density;
-        distanceAbove=(column/density)*(1.+x*(.5+x/3.));
-    }else{
-        distanceAbove=(-h/fogScaleHeight-log(remaining))/slope;
-    }
-    return clamp(prefix+distanceAbove,0.,view.extent);
+    return columnDistance(h,view.direction.y,view.extent,tau/nearGroundExtinction,fogScaleHeight);
 }
 
 // Sample the interaction distance conditional on scattering before the end
@@ -2146,7 +2155,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 #endif
     eye=surfaceOrigin(h);
 #ifdef PRISM_VOLUME_WALK
-    sampleDirectLighting(state,eye,bsdf,false,0.,depth,sobol(point,dimension),rng);
+    sampleDirectLighting(state,eye,bsdf,false,VolumePhase(0.,false),depth,sobol(point,dimension),rng);
 #else
     bool reuse=firstSample && depth==0 && !throughInterface && camera.restirMode>2 && camera.restirMode<=4;
     state.radiance+=surfaceLighting(state,primary,eye,bsdf,depth,point,dimension,rng,reuse
@@ -2371,10 +2380,13 @@ vec3 independentCameraSample(CameraRay ray,uint stream,uint index,uint pixelSeed
             // Replay the first leg if the camera scatters before reaching
             // the selected surface. tracePath uses the same optical draw.
             float d=distance(ray.origin,ray.surface.point);
-            if(sampleAirFlight(ray.origin,ray.direction,true,d,hash(stream)).scatter)
-                return tracePath(ray,false,stream,index,pixelSeed);
-#endif
+            AirFlight flight=sampleAirFlight(ray.origin,ray.direction,true,d,hash(stream));
+            if(flight.kind!=noCollision)return tracePath(ray,false,stream,index,pixelSeed);
+            // The diffusion estimator has already returned its RGB estimate.
+            return molecularWeight(flight,-1.).rgb*scatteringPath(ray,radius,stream);
+#else
             return scatteringPath(ray,radius,stream);
+#endif
         }
     }
 #endif

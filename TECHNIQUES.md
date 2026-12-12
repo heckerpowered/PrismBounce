@@ -15,7 +15,8 @@
 | 减少重复求交与采样计算 | 光学几何包围盒外可直接查遮挡。范围内的直线连接复用最近命中作为折射起点。镜面按面积与均匀分布混合抽样。平行平板用带区间保护的牛顿法。同一路径只构造一次 Sobol 基点，各反弹分别扰乱维度。三角形立体角直接采样保留正向密度，纹理提议和延续命中仍反算几何密度。体积顶点省去表面余弦变换。 | `FogGlassPlanes.java`、`chord.glsl`、`triangle.glsl`、`prism-primary.comp` |
 | 嵌套介质、吸收与全内反射 | 读取 MTL1 或匹配的 `fog-optics.bin`。用优先级和相接面处理非栈序退出。吸收随传播距离及网格密度积分变化。16 字节介质栈按场景材质数压缩，实际容量见 `PRISM_MEDIA` 日志。静态捕获中相机只旋转时复用所属介质。 | `TransportMedia.java`、`media.glsl`、`density.glsl`，[介电界面](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)、[透射率](https://pbr-book.org/4ed/Volume_Scattering/Transmittance) |
 | 参与介质、多次散射与体素遍历 | 指数高度雾使用光学厚度反演，云层沿捕获的云图逐格积分，取最早碰撞。带密度场的封闭介质使用三维 DDA。无光学标记的场景省去界面追踪，保留雾和云的多次散射。散射方向按 Henyey–Greenstein 相函数采样。阴影连接显式计算透射率，随机路径通过存活概率计入散射消光。 | `scattering.glsl`、`optical-leg.glsl`、`density.glsl`，[PBRT 体积路径积分](https://pbr-book.org/4ed/Light_Transport_II_Volume_Rendering/Volume_Scattering_Integrators) |
-| 日月盘、月相与大气 | 从世界读取日月角度和八种月相。按月面亮区等面积采样，两个盘重叠时累加混合概率密度。天空、直射、玻璃后方和体积散射共享方向及可见性模型。行星大气使用查找表和有限线段积分。 | `CelestialLighting.java`、`celestial.glsl`、`atmosphere.glsl`，[Hillaire 大气模型](https://doi.org/10.1111/cgf.14050) |
+| 日月盘、月相与大气 | 从世界读取日月角度和八种月相。按月面亮区等面积采样，两个盘重叠时累加混合概率密度。天空、直射、玻璃后方和体积散射共享方向及可见性模型。远场大气查表从局部空气边界开始。 | `CelestialLighting.java`、`celestial.glsl`、`atmosphere.glsl`，[Hillaire 大气模型](https://doi.org/10.1111/cgf.14050) |
+| 近场瑞利散射与气溶胶散射 | 在捕获几何与远地形包围盒内采样空气自由程，和雾、云取最近事件。瑞利相函数按解析逆分布采样，RGB 混合提议按存活或碰撞概率补偿。气溶胶使用 HG 相函数。空气事件参与场景遮挡、直接采光和多次反弹。 | `local-air.glsl`、`scattering.glsl`、`TransportTables.java`。[PBRT 通道混合采样](https://pbr-book.org/3ed-2018/Light_Transport_II_Volume_Rendering/Sampling_Volume_Scattering)、[Bruneton 大气散射模型](https://ebruneton.github.io/precomputed_atmospheric_scattering/atmosphere/functions.glsl.html) |
 | 可选光谱传输与色散 | `-Dprism.spectral=true` 使用四波长包。配置 `medium.N.abbeNumber` 后，以两项 Cauchy 关系近似折射率。第一次色散时保留主波长并补偿一次。着色和可见性连接按相同波长计算折射与吸收。 | `spectral.glsl`、`TransportMedia.java`，[Hero Wavelength](https://doi.org/10.1111/cgf.12419)、[RGB2Spec](https://rgl.epfl.ch/publications/Jakob2019Spectral) |
 | RR 镜面运动引导 | 完整版保留第一表面深度，沿较强的菲涅耳分支追踪最多四个静态平面界面。单镜面用虚像，其余光路从上一帧相机反求方向，失败时回退到第一表面。针孔首样本方向相同时复用前两次命中。向 RR 传递 RG16F 格式的 NDC 位移。实时档没有光学标记或关闭此项时省去引导图的分配和写入，每个渲染像素少 4 字节图像数据。 | `optical-motion.glsl`、`NativeReconstruction.java`。可用 `-Dprism.opticalMotion=false` 关闭。[Streamline RR](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md)、[mc-dlss 引导接口](https://github.com/snowmii/mc-dlss/blob/d2ca18c8f587a451ec4c4c2dbb9f3c5f7b689ed1/src/main/kotlin/me/snowmii/dlss/api/RayReconstruction.kt) |
 | 静止画面渐进累积 | 独立版在限幅和色调映射前逐帧平均线性 RGB，保留光谱转换产生的负分量。每像素三路 FP32 加帧计数，共 16 字节。相机或实际光照输入改变时丢弃旧值。超出历史预算或设备范围时回退到单帧输出。 | `PrimaryCompute.java`、`ReservoirLayout.java`、`prism-primary.comp`。参考档默认开，实时档可加 `-Dprism.accumulate=true`。 |
@@ -25,7 +26,7 @@
 - 原生场景从相机射线开始求交。此分支覆盖已捕获几何和已标注的光学体积。动态实体、粒子及全部游戏绘制环节仍需单独核对。PBR 材质由另一项并行工作负责。
 - `realtime` 和 `reference` 都绕开 ReSTIR 储存样本、SHaRC 辐亮度查询、F2 VCM 和加载边界淡雾。参考档逐类采样可用光源，关闭在线引导和显式镜面连接。两者都使用现有显示路径，RR 和色调映射后的画面不能直接用于判断积分误差。
 - 显式设置 `maxBounces` 或 `maxInterfaces` 会截断路径。超过介质栈容量的路径会终止。几何需要封闭并正确朝外。任意曲面焦散、强色散及低采样数下的细小光源仍可能产生较大方差。
-- 云图为固定的四格高体积，每段最多追踪 1728 格云层。月亮亮度、云层相函数、大气查表及 RGB 光谱重建都含模型假设。镜面运动只描述静态场景中的一条主导光路，折射引导在具体 RR 模型上的效果待实机确认。
+- 云图为固定的四格高体积，每段最多追踪 1728 格云层。近场空气采用平面高度分布，包围盒外延 1 格，上限为海平面以上 10 千米。月亮亮度、云层相函数、大气查表及 RGB 光谱重建都含模型假设。镜面运动只描述静态场景中的一条主导光路，折射引导在具体 RR 模型上的效果待实机确认。
 
 ## 历史记录 · 2026-12-09
 

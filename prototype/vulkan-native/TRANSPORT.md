@@ -32,7 +32,7 @@ The unified preset enables the following boolean properties. Override a property
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
 | `eon`, `cltc` | Rough diffuse energy compensation and clipped cosine sampling with a uniform defensive lobe. Setting `cltc=false` uses cosine sampling of EON. |
 | `skySampling` | Equal-solid-angle sky CDF, separate sun and moon disk sampling, optional portal proposals. Direct lighting and BSDF hits use complementary weights. |
-| `atmosphere` | Spherical transmittance, multiple scattering, sky-view tables indexed by source elevation, and finite-segment aerial perspective. |
+| `atmosphere` | Spherical transmittance, multiple scattering and sky-view tables indexed by source elevation. Realtime and reference sample local air collisions. The other profiles use finite-segment aerial perspective. |
 
 Optional `transport.properties` lives next to `scene.properties`. Portal coordinates are
 capture-relative blocks. Each row contains one corner and two independent edge vectors.
@@ -55,7 +55,7 @@ Spectral transport is opt-in. Supply an sRGB RGB2Spec model as `srgb.coeff` (lit
 SPEC format) or let the loader fit a small 12³ table per dominant channel. The observer
 uses analytic CIE fits with a white-balanced daylight approximation. The material reflectance is reconstructed before applying the EON multiple
 scattering term. Direct emitters, sky, sun, moon and the diffuse continuation
-are evaluated with the current wavelength packet. Light sources, atmosphere,
+are evaluated with the current wavelength packet. Light sources, distant sky,
 the SHaRC cache, VCM photon flux and glass filter inputs are RGB models.
 There is no measured spectral material library.
 
@@ -302,23 +302,48 @@ has no disk samples or moonlit sky, while the night retains a small airglow.
 The defaults are artistic. Cloud density affects transmittance along each
 traced segment. It never changes the phase, source power or disk PDF.
 
-Realtime and reference draw independent free flights in the height fog
-and captured voxel clouds, then scatter at the earlier event. The fog
+Realtime and reference draw competing free flights in the height fog,
+captured voxel clouds and local clear air. The first event wins. The fog
 uses an analytic column integral and its inverse. Cloud traversal visits
 12-block horizontal cells in a four-block-high layer, limited to 1728 blocks
 per segment. The assumed single-scattering albedo and Henyey–Greenstein
 anisotropy are 0.86 and 0.37 for near-ground fog, 1 and 0.82 for clouds.
-Finite connections use the same extinction fields and planetary transmission.
-An escape uses the clear sky after surviving the local media. This avoids
-applying the cloud image as another scattering overlay on the same ray.
+Finite connections use the same extinction fields. An escape uses the
+clear sky after surviving the local media.
+
+### Local air and the distant sky
+
+With `atmosphere=true`, the two walks sample air molecules and aerosols
+inside the bounds of the captured mesh and outermost far terrain tile.
+The box includes a one-block margin for surface offsets and stops at
+10 km above sea level, where the planetary ozone profile starts. Local
+height is planar. Density is constant below sea level and falls exponentially
+above it with scale heights of 8 km and 1.2 km. One block is one meter.
+The two columns use the same analytic integral and inverse as height fog.
+
+Rayleigh scattering uses the normalized phase function 3(1 + cos² θ)/(16π).
+The free flight selects one RGB coefficient with equal probability. Each
+channel divides its survival or collision density by the corresponding
+mixture average. The spectral walk uses the same proposal and evaluates
+the target with a λ⁻⁴ law calibrated at 550 nm. Aerosols have a scalar
+extinction of 0.00444 per km at sea level, single-scattering albedo 0.9
+and a Henyey–Greenstein phase function with g = 0.8.
+
+Air events use the same visibility queries, scene lights and subsequent
+bounces as other volume events. The finite path no longer adds an
+unoccluded clear-sky source. Explicit light connections integrate both
+extinctions. For distant sources the planetary lookup starts at the local
+box exit, or at the receiver when the ray misses the box. The far sky
+still approximates the external atmosphere. Low sample counts can produce
+noise in thin air and around strongly forward-scattering volumes.
 
 The atmosphere stores a clear-sky response to unit irradiance for six
 observer altitudes and 19 source elevations, with denser spacing near the
 horizon. Both sources use the same table in their own azimuth frames.
 The sky proposal interpolates ground-level CDFs and mixes the sources by
 estimated energy. Its uniform component retains support for clouds.
-For short aerial segments the two scattering terms share one extinction
-integral. An abrupt change of more than one degree, a disk center crossing
+In the older profiles the short aerial segments share one extinction
+integral for both sources. An abrupt change of more than one degree, a disk center crossing
 the horizon or a phase change invalidates lighting history in each renderer
 slot. `PRISM_CELESTIAL` reports the selected phase and orbit angles in radians.
 

@@ -27,14 +27,15 @@ final class TransportTables {
     void put(int address, int value) { words[address - base] = value; }
     void putFloat(int address, double value) { put(address, Float.floatToIntBits((float)value)); }
 
-    static int[] append(int[] scene, Path directory, double originY) throws IOException {
+    static int[] append(int[] scene, Path directory, double originY, int farTable) throws IOException {
         var settings = new Properties();
         var file = directory.resolve("transport.properties");
         if (Files.isRegularFile(file)) {
             try (var reader = Files.newBufferedReader(file)) { settings.load(reader); }
         }
         var table = new TransportTables(scene.length, settings);
-        int header = table.reserve(10);
+        int header = table.reserve(TransportSettings.VOLUME_WALK ? 16 : 10);
+        if (TransportSettings.VOLUME_WALK) table.captureBounds(header+10, scene, farTable);
         table.put(header, table.materials(scene,header));
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
         table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
@@ -52,6 +53,30 @@ final class TransportTables {
             TransportSettings.PROFILE,table.length/262144.,result[header+3],
             TransportSettings.definitions().replace("#define PRISM_", "").replace("\n", " ").trim());
         return result;
+    }
+
+    // The outermost PFT1 tile encloses all finer levels. Its Y base is
+    // world zero, with 384 layers from -64 through 319. Keep the PBM1
+    // bounds too, since a single far tile need not enclose the native mesh.
+    private void captureBounds(int address, int[] scene, int farTable) {
+        int tile = farTable == 0 ? 0 : scene[farTable + scene[farTable]];
+        float span = tile == 0 ? 0 : (float)scene[tile+3] * scene[tile+4];
+        for (int axis = 0; axis < 3; axis++) {
+            float low = 0, high = 0;
+            if (scene[3] > 0) {
+                low = Float.intBitsToFloat(scene[6+axis]);
+                high = Float.intBitsToFloat(scene[9+axis]);
+            }
+            if (tile != 0) {
+                float base = Float.intBitsToFloat(scene[tile+axis]);
+                float start = axis == 1 ? base-64 : base;
+                float end = base + (axis == 1 ? 320 : span);
+                low = scene[3] > 0 ? Math.min(low, start) : start;
+                high = scene[3] > 0 ? Math.max(high, end) : end;
+            }
+            putFloat(address+axis, low);
+            putFloat(address+3+axis, high);
+        }
     }
 
     static boolean hasSubsurface(int[] captured) {

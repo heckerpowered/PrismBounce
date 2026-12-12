@@ -95,7 +95,7 @@ struct InteriorSample {
     vec3 wi,radiance;
     float span,scale,lightPdf;
     bool exited;
-    vec3 planet;
+    vec4 airFilter;
 };
 
 bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,vec3 draws,
@@ -109,7 +109,7 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     float cosine=-dot(light.normal,direction);
     if(cosine>0. && !shadowBlocked(p,light.p,light.normal)){
         float pdf=light.areaPdf*span*span/cosine;
-        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf,false,vec3(1));
+        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf,false,vec4(1));
         return true;
     }
     if(!singleLayer)return false;
@@ -120,13 +120,13 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     ExitConnection edge;
     if(!exitDirection(p,light.p,plane,outside) ||
        !connectExit(p,plane,outside,light.p,light.normal,false,edge))return false;
-    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.,true,vec3(1));
+    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.,true,vec4(1));
 #ifdef PRISM_REALTIME
     direct.lightPdf=pmf*light.areaPdf*edge.pdfScale;
 #endif
 #ifdef PRISM_VOLUME_WALK
     vec3 q=p+edge.span*edge.wi;
-    direct.planet=finiteAirTransmission(q,outside,distance(q,light.p));
+    direct.airFilter=localAirTransmission(q,outside,distance(q,light.p),hero);
 #endif
     return true;
 }
@@ -166,8 +166,13 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
     ExitConnection edge;
     if(!connectExit(p,plane,outside,vec3(0),vec3(0),true,edge))return false;
     vec3 q=p+edge.span*edge.wi;
-    vec3 incident=fromDisk?diskLight(q,outside,false):skyLight(q,outside,false);
-    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.,true,vec3(1));
+    vec3 skyOrigin=q;
+    vec4 airFilter=vec4(1);
+#ifdef PRISM_VOLUME_WALK
+    airFilter=localAirTransmission(q,outside,1.e30,hero,skyOrigin);
+#endif
+    vec3 incident=fromDisk?diskLight(skyOrigin,outside,false):skyLight(skyOrigin,outside,false);
+    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.,true,airFilter);
 #ifdef PRISM_REALTIME
     direct.lightPdf=pmf*pdf*edge.pdfScale;
 #endif
@@ -176,7 +181,7 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
 
 void filterInterior(inout PathWeight w,vec3 p,uint region,InteriorSample direct){
 #ifdef PRISM_VOLUME_WALK
-    attenuate(w,direct.planet);
+    w.beta*=direct.airFilter;
 #endif
 #ifdef PRISM_SPECTRAL
     if(direct.exited && mediumDispersion(region)>0.)isolateHero(w);

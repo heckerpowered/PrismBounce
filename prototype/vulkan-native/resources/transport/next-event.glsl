@@ -108,7 +108,7 @@ bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
 // straight path, compare rate * conditional PDF with the continuation
 // density. A delta chain also accounts for the optical Jacobian and
 // the probability of continuing through its exact Fresnel events.
-void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,float g,int depth,
+void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,VolumePhase medium,int depth,
                           vec3 draws,uint seed){
     vec3 n=volume?vec3(0):b.n;
     uvec4 prior=uvec4(0);
@@ -135,7 +135,7 @@ void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,flo
         }else
 #endif
         if(!sampleAirLight(w,p,n,i,draws,rng,direct))continue;
-        float phase=volume?phaseHG(dot(state.direction,direct.wi),g):1.;
+        float phase=volume?phaseDensity(medium,dot(state.direction,direct.wi)):1.;
         float weight=direct.scale/rate;
         if(depth<PRISM_MAX_BOUNCES && direct.lightPdf>0.){
             float competitor=volume?phase:continuationPdf(p,b,direct.wi);
@@ -151,7 +151,7 @@ void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,flo
     state.radiance+=result;
 }
 
-void sampleVolumeLighting(inout PathState state,vec3 p,float g,int depth,uint seed){
+void sampleVolumeLighting(inout PathState state,vec3 p,VolumePhase medium,int depth,uint seed){
     Diffuse unused=Diffuse(vec3(0),vec3(0),vec3(0),0.);
     // Volume events already have a path-specific random seed. They have
     // no shared progressive Sobol index across pixels.
@@ -160,7 +160,7 @@ void sampleVolumeLighting(inout PathState state,vec3 p,float g,int depth,uint se
     draws.x=sample01(rng);
     draws.y=sample01(rng);
     draws.z=sample01(rng);
-    sampleDirectLighting(state,p,unused,true,g,depth,draws,seed);
+    sampleDirectLighting(state,p,unused,true,medium,depth,draws,seed);
 }
 
 // The two distant components have different conditional densities. Keep
@@ -176,7 +176,8 @@ vec3 escapedWalk(PathState state,vec3 receiver,float connectionDensity){
         if(pdf>0.)skyWeight=prismEmitterPowerWeight(state.prevBsdf,connectionDensity*pdf);
     }
 #endif
-    vec3 result=skyWeight*contribution(state.throughput,skyLight(state.origin,d,false));
+    vec3 skyOrigin=externalSkyOrigin(state.origin,d);
+    vec3 result=skyWeight*contribution(state.throughput,skyLight(skyOrigin,d,false));
     bool solar=insideDisk(d,sunDirection(),solarCap),lunar=litMoon(d);
     if(solar || lunar){
         float diskWeight=1.;
@@ -184,7 +185,7 @@ vec3 escapedWalk(PathState state,vec3 receiver,float connectionDensity){
             float pdf=state.prevLightRates.y*diskPdf(solar,lunar);
             if(pdf>0.)diskWeight=prismEmitterPowerWeight(state.prevBsdf,connectionDensity*pdf);
         }
-        vec3 disk=diskEmission(solar,lunar)*clearBeam(state.origin,d);
+        vec3 disk=diskEmission(solar,lunar)*clearBeam(skyOrigin,d);
         result+=diskWeight*contribution(state.throughput,disk);
     }
     return camera.skyScale*result;
