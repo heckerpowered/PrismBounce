@@ -25,7 +25,7 @@
 
 ## 启动
 
-将以下内容作为 JVM 参数传给启动器，替换场景路径。`scene.properties` 的目录需要有 `geometry.pbm`、`materials.mtl`、`emission.pbe`。文件示例见 [README](README.md)。首个样本使用复用管线，`samples=1` 时每个像素最多分配一个主要着色样本，辅助候选仍会发射射线。
+将以下内容作为 JVM 参数传给启动器，替换场景路径。`scene.properties` 的目录需要有 `geometry.pbm`、`materials.mtl`、`emission.pbe`。文件示例见 [README](README.md)。下方的波前预设会对首个样本使用复用管线。`samples=1` 表示每个像素一条主要相机路径，辅助候选仍会发射射线。
 
 ```text
 -Dprism.native.scene=D:\Prism\scene\scene.properties
@@ -39,10 +39,27 @@
 | 选择 | 生效方式 |
 | --- | --- |
 | 原有渲染模式 | 只给场景路径，默认 `legacy`。无需移除新 JAR。 |
+| 实时光传输 | `-Dprism.transport=realtime`。首个散射点最多采两类光源，后续每次最多一类。支持体积多次散射、镜面路径 MIS 和世界空间方向引导。 |
+| 独立参考 | `-Dprism.transport=reference`。逐类采光，关闭引导和显式镜面连接，保留相同的场景、镜头与介质模型。 |
 | 合并采样 | `-Dprism.transport=unified`，默认 `combined`。用 `-Dprism.restir=independent` 单独运行材质、光源和大气采样。独立模式保留相同的次表面散射比例，也可开启 `area=true` 使用同一光圈。 |
 | 波前调度 | `wavefront` 需要 `combined`。初始间接路径按反弹分阶段处理，复用和额外样本留在最终着色器。 |
 | 严格硬件 | `-Dprism.native.rays=hardware` 要求匹配的场景元数据和设备。默认 `auto` 在不可用时允许软件 BVH。 |
 | SER | 关闭 CLAS、PTLAS 后选择 `ser`。不支持时改走 compute。直接指定 `-Dprism.rt.dispatch=compute` 可固定计算路径。 |
+
+## 实时光传输
+
+沿用场景路径，选择下列启动参数。在场景文件中从 `samples=1` 起步。默认硬件自动选择仍然生效。
+
+```text
+-Dprism.native.scene=D:\Prism\scene\scene.properties
+-Dprism.transport=realtime
+```
+
+- 实时档与参考档都忽略 `prism.restir`，停用 SHaRC 和 F2 VCM。两者默认用俄罗斯轮盘终止路径，分别从第 2 次和第 3 次延续开始。手动设置 `maxBounces` 或 `maxInterfaces` 会截断路径并可能损失能量。
+- 实时档的 `guiding` 默认开启。每个渲染器最多使用 6 MiB 保存采样统计，受 `historyMiB` 限制。可用 `-Dprism.guiding=false` 关闭。上一轮数据只影响本帧的抽样分布。
+- 完整版实时档默认向 RR 提供镜面运动。若要隔离重建影响，可加 `-Dprism.opticalMotion=false`。独立版没有这项开销。
+- 封闭介质需要 MTL1 光学标记或与原包匹配的 `fog-optics.bin`。启动日志中的 `PRISM_MEDIA` 给出介质栈容量。密度场、吸收、散射系数与色散设置见 [光学体积](TRANSPORT.md#optical-volumes)。
+- 新档位的实际帧时、噪声与运动稳定性仍待实测。采光次数不能直接换算为总射线数或帧率。
 
 ## 日月与云层
 

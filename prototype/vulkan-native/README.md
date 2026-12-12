@@ -41,9 +41,13 @@ The portable renderer keeps the Vulkan software BVH as a fallback.
 
 ## Windows transport profiles
 
-Start with the [transport options and scene settings](TRANSPORT.md) for combined
-lighting, spectral rendering, BLAS compaction, opacity micromaps and SHaRC.
-The original launch defaults are preserved.
+For [realtime light transport](TRANSPORT.md#realtime-light-transport) use
+`-Dprism.transport=realtime` with the existing scene switch. The independent
+comparison profile is `-Dprism.transport=reference`. Both trace scattering in
+height fog, voxel clouds and tagged closed media. Realtime adds a per-vertex
+light sampling budget, directional feedback and specular path MIS. The
+default remains `legacy`. See the [technique catalog](../../TECHNIQUES.md)
+for scope and evidence.
 
 ## Hardware-first native traversal
 The default `-Dprism.native.rays=auto` first tries Vulkan KHR ray query when the
@@ -84,8 +88,9 @@ Halton (2, 3) offset is quantized to 16 bits per axis and sent to RR in pixel
 units. Motion excludes jitter. Extra camera samples use separate rays. Light and
 bounce draws use independently scrambled Sobol dimensions per depth. The solar
 disk has an angular radius of about 0.27 degrees. Surface and medium lighting
-share cloud and geometry visibility. The ground fog sampler inverts the integrated
-height profile and samples local lights with an equiangular distance proposal.
+share cloud and geometry visibility. The single-scatter fog estimator uses
+an equiangular proposal for local lights. Realtime and reference instead
+sample free flights from the integrated height profile and cloud field.
 
 Existing PBM1, MTL1 and PBE1 captures work without repacking. The loader builds a
 binary light tree and per-texture alias tables. Branch probabilities depend on
@@ -96,6 +101,9 @@ Coplanar light samples must own the emitting texel under the camera contact rule
 Without contact metadata the legacy software traversal resolves the endpoint.
 
 ### Direct light and path resampling
+
+Realtime and reference select their own estimators. The following reservoir
+switches apply to the other transport profiles.
 
 Choose a JVM option before launching the native renderer.
 
@@ -205,12 +213,13 @@ New MTL1 packs carry these optics in descriptor word 7. For an existing scene,
 run the material packer with its original material JSON and sprite captures, adding
 `--fog-optics-for /path/to/scene/materials.mtl --output /path/to/scene/fog-optics.bin`.
 This makes a small sidecar bound to the original MTL1 digest and preserves existing
-ray-layout fingerprints. A legacy MTL1 alone carries no glass identity. Untagged
-translucent faces block the fog-light connection, and cutouts use captured alpha.
+ray-layout fingerprints. A legacy MTL1 alone carries no glass identity. In legacy fog queries,
+untagged translucent faces block the connection. Media-aware paths follow
+the camera's surface and cutout rules.
 
 The legacy estimator covers single scattering with a direct path or one
 air/glass/air transmission pair. The unified and wavefront profiles add a
 single planar reflection and two non-overlapping panes. Both pane faces
-require outward winding. Nested volumes, rough interfaces and chains of
-internal reflections need additional path families.
-Camera surface shading uses its existing material policy.
+require outward winding. The [optical path walk](TRANSPORT.md#optical-volumes)
+in profiles with `pathMedia` also tracks nested volumes and internal
+reflections by continuation. Rough dielectric interfaces require separate surface shading.
