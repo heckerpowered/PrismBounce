@@ -79,6 +79,12 @@ public final class PrimaryWorld implements ClientModInitializer {
         RayReconstruction.guides=()->guides;
     }
 
+    public static me.snowmii.dlss.render.DlssJitterOffset frameJitter(me.snowmii.dlss.render.DlssJitterOffset vanilla){
+        if(!hasGuides())return vanilla;
+        int jitter=SamplePattern.jitter(frame);
+        return new me.snowmii.dlss.render.DlssJitterOffset(vanilla.getIndex(),
+            SamplePattern.offset(jitter),SamplePattern.offset(jitter>>>16),vanilla.getRenderDimensions());
+    }
     public static boolean hasGuides(){return guides!=null;}
     public static SceneResources strictScene(){return new SceneResources(guides.getNoisyColor(),guides.getDepth());}
     public static boolean replaceWorld(){
@@ -119,7 +125,29 @@ public final class PrimaryWorld implements ClientModInitializer {
             Files.readAllBytes(scene.resolve("emission.pbe")),cloudWords).words();
         var output=new int[packed.remaining()];
         packed.get(output);
-        return new CapturedScene(FogGlassPlanes.append(output),rays);
+        int glass = output.length;
+        output = FogGlassPlanes.append(output);
+        int lights = output.length;
+        output = LightTree.append(output);
+        int ranks = output.length;
+        output = SamplePattern.appendRanks(output);
+        int far = 0;
+        String fields = System.getProperty("prism.native.farField");
+        if (fields != null) {
+            if (!mc.level.dimension().equals(net.minecraft.world.level.Level.OVERWORLD))
+                throw new IllegalArgumentException("Far terrain requires the Overworld");
+            var server = mc.getSingleplayerServer();
+            Long seed = server == null ? Long.getLong("prism.far.serverSeed") : Long.valueOf(server.overworld().getSeed());
+            far = output.length;
+            output = TerrainField.append(output, fields, seed, options.ox(), options.oy(), options.oz());
+        }
+        int end = output.length;
+        output = java.util.Arrays.copyOf(output, Math.addExact(end, 4));
+        output[end] = glass;
+        output[end+1] = lights;
+        output[end+2] = ranks;
+        output[end+3] = far;
+        return new CapturedScene(output,rays);
     }
 
     private static PrimaryCompute createRenderer(int w,int h)throws Exception{

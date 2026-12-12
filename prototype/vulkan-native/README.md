@@ -49,41 +49,70 @@ fingerprints, lengths and indices before hardware can use these tables.
 With or without hardware, a valid metadata pack supplies the same stable
 coplanar rule: use a visible cutout over solid when geometrically coincident,
 else choose by captured order. No geometry is biased in depth. Hardware
-candidates still apply the identical sampled alpha test; primary, secondary
+cutout candidates still apply the identical sampled alpha test, and primary, secondary
 and shadow/occlusion rays share traversal. The software path for older scenes
 does not require supplemental data.
 
-One BLAS is built per actual owner section and one TLAS for the static scene.
+Each owner section has up to two BLAS instances, separating opaque solids
+from cutouts and optical materials. Both share a TLAS. Glass-only queries skip
+the opaque group. Boolean shadow queries stop at the first accepted blocker.
 Camera motion and target-size changes keep these acceleration structures;
 scene or Vulkan-device replacement retires them. Upload, initialization and
 AS build are not part of the shader traversal speed. This adapter is
-static; streaming/PTLAS, CLAS and opacity micromaps remain separate
-experimental branches. It does not contain Minecraft captures, proprietary
+static. See [acceleration options](ACCELERATION.md) for CLAS, PTLAS and SER. It does not contain Minecraft captures, proprietary
 SDK files or driver binaries.
 
-## Scene path resampling
+## Native light transport
+
+The first camera hit supplies both path shading and the RR guides. A frame-wide
+Halton (2, 3) offset is quantized to 16 bits per axis and sent to RR in pixel
+units. Motion excludes jitter. Extra camera samples use separate rays. Light and
+bounce draws use independently scrambled Sobol dimensions per depth. The solar
+disk has an angular radius of about 0.27 degrees. Surface and medium lighting
+share cloud and geometry visibility. The ground fog sampler inverts the integrated
+height profile and samples local lights with an equiangular distance proposal.
+
+Existing PBM1, MTL1 and PBE1 captures work without repacking. The loader builds a
+binary light tree and per-texture alias tables. Branch probabilities depend on
+power, distance, receiver orientation and leaf orientation. A mixture with uniform
+triangle sampling keeps support for degenerate UV charts. Samples outside the UV
+triangle count as zero. BSDF hits evaluate the same density by walking up the tree.
+Coplanar light samples must own the emitting texel under the camera contact rule.
+Without contact metadata the legacy software traversal resolves the endpoint.
+
+### Direct light and path resampling
 
 Choose a JVM option before launching the native renderer.
 
 | Option | First camera sample per pixel |
 | --- | --- |
-| `-Dprism.restir=scene` (default) | Two fresh paths and up to two replays from the previous dispatch of this renderer |
+| `-Dprism.restir=di` (default) | Two fresh area-light proposals at the first surface and up to two reprojected proposals |
+| `-Dprism.restir=scene` | Two fresh paths and up to two replays from the previous dispatch of this renderer |
 | `-Dprism.restir=independent` | One independent path with the same lighting model as `scene` |
-| `-Dprism.restir=fog` | Earlier lighting model with local fog resampling only |
+| `-Dprism.restir=fog` | Local fog resampling with approximate overhead sky visibility |
 
 Setting only the old `prism.fog.resampling` property selects `fog` for compatibility.
 An explicit `prism.restir` takes precedence. Check the `PRISM_RESTIR` line for
 the effective mode, history tile width and bytes per renderer.
 
-Scene and independent sampling include diffuse direct sunlight, PBE1 area lights,
+DI stores a weighted selection from the fresh pair, its inverse source density,
+normal and depth. One temporal and one adjacent tile from the previous bank can
+contribute after reprojection. The current receiver reevaluates visibility, glass
+connections and the complementary MIS density. Null proposals contribute zero.
+History lasts one dispatch per renderer. Two banks use 64 bytes per tile plus
+128 bytes per renderer. DI uses a 16×16×16 periodic rank pattern for selection.
+Select `independent` to disable reuse while keeping the same light proposals.
+Scenes with no PBE1 emitters automatically use independent sampling in DI mode.
+
+All modes include diffuse direct sunlight, PBE1 area lights,
 diffuse bounces, sky and clouds on escape, and single scattering along each of up
-to three segments. Fog samples the upper sky hemisphere. Direct sunlight and
+to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Direct sunlight and
 local lighting can connect to a surface or fog point through one smooth glass
 pair. A diffuse hit on an emitter through such glass is excluded from the straight
 path estimate. Camera and ordinary diffuse continuation rays still use the
 capture's opaque/cutout policy. The sky model and static scene limits above apply.
 
-The experiment uses random replay. All candidates share the current camera jitter
+The optional `scene` mode uses random replay. All candidates share the current camera jitter
 and first intersection. A stored seed regenerates the lighting and bounce choices
 at the receiving pixel, including fresh visibility and refraction solves. A surface
 must reproject to the same captured triangle at compatible depth. Misses reuse
@@ -97,10 +126,31 @@ can contribute at another pixel. Each replay carries the inverse selection
 correction `1 / (2 * p)`. The receiver normalizes across the fresh pair and
 accepted history groups, including valid groups with zero contribution.
 
-Each async renderer keeps its own camera and two history banks. Together they
+Each async renderer keeps its own history banks. In `scene` mode they
 need 32 bytes per tile plus 128 bytes for camera data. Tiles are 1×1 by default.
 If the buffer would exceed `maxStorageBufferRange`, the renderer tries 2×2
 tiles and then independent sampling.
+
+## Geometry range and optional far fields
+
+Camera, continuation and shadow rays cover the captured geometry without a
+190-block cutoff. For additional static Overworld coverage set
+`-Dprism.native.farField=/path/medium.pft,/path/far.pft`. A single PFT1 file
+is also accepted. Multiplayer needs `-Dprism.far.serverSeed=<seed>`. The renderer
+checks the seed and dimension. With multiple fields, supply nested square tiles
+in increasing pitch order. The first must cover the native mesh's XZ bounds.
+The native rectangle takes precedence, then each finer tile owns its footprint.
+Use matching captures without holes inside that rectangle.
+
+PFT1 stores a four-byte ASCII magic, little-endian int64 world seed, six int32
+values (world X, world Z, pitch, cells per side, -64, 384), then twelve uint32
+vertical occupancy words for each column in X-fast order. Pitch and cells are
+powers of two. A height-range quadtree skips empty regions. These proxies use
+height-based diffuse colors and fixed tile boundaries. Their resolution is set
+by the supplied fields. They do not stream or synthesize missing chunks.
+All geometry, lighting tables and fields together must fit the device's
+`maxStorageBufferRange`. Depth beyond the host far plane saturates at the
+minimum positive guide depth, so distant RR depth discrimination is limited.
 
 ## Fog lighting through windows
 

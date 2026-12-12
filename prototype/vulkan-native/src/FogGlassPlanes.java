@@ -69,12 +69,11 @@ final class FogGlassPlanes {
             planeIds[i] = id;
         }
         int words = Math.addExact(1 + representatives.size(), planeIds == null ? 0 : triangles);
-        int[] out = Arrays.copyOf(scene, Math.addExact(scene.length, Math.addExact(words, 1)));
+        int[] out = Arrays.copyOf(scene, Math.addExact(scene.length, words));
         int at = scene.length;
         out[at++] = representatives.size();
         for (int triangle : representatives) out[at++] = triangle;
         if (planeIds != null) System.arraycopy(planeIds, 0, out, at, triangles);
-        out[out.length - 1] = words;
         return out;
     }
 

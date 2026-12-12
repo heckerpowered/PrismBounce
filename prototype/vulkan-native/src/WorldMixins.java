@@ -43,8 +43,7 @@ abstract class StrictInput {
         return PrimaryWorld.hasGuides()?PrimaryWorld.strictScene():vanilla;
     }
     @org.spongepowered.asm.mixin.injection.ModifyVariable(method="evaluateFrame",at=@At("HEAD"),argsOnly=true,ordinal=0,require=1)
-    private me.snowmii.dlss.render.DlssJitterOffset centeredRays(me.snowmii.dlss.render.DlssJitterOffset vanilla){
-        if(!PrimaryWorld.hasGuides())return vanilla;
-        return new me.snowmii.dlss.render.DlssJitterOffset(vanilla.getIndex(),0,0,vanilla.getRenderDimensions());
+    private me.snowmii.dlss.render.DlssJitterOffset primaryJitter(me.snowmii.dlss.render.DlssJitterOffset vanilla){
+        return PrimaryWorld.frameJitter(vanilla);
     }
 }

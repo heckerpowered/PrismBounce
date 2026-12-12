@@ -68,7 +68,11 @@ final class PrimaryCompute implements AutoCloseable {
             guide[3]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
             guide[4]=newGuide(s,VK_FORMAT_R32_SFLOAT,4);
             guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
+            var deviceProps = VkPhysicalDeviceProperties.calloc(s);
+            vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
             long bytes=map.length*4L;
+            if(bytes>Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()))
+                throw new IllegalArgumentException("Scene including lighting and far terrain exceeds maxStorageBufferRange");
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(bytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"terrain buffer");
             voxels=out.get(0);
@@ -88,9 +92,9 @@ final class PrimaryCompute implements AutoCloseable {
             vkGetBufferMemoryRequirements(device,probe,req);
             probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
-            var deviceProps = VkPhysicalDeviceProperties.calloc(s);
-            vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
-            reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()));
+            int emission = 2 + map[0] + map[1];
+            reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()),
+                map[emission + 3] > 0);
             long historyBytes = reservoirs.bytes();
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
@@ -292,7 +296,8 @@ final class PrimaryCompute implements AutoCloseable {
             vector(pc,forward,(float)width/height); vector(pc,right,near); vector(pc,up,far);
             pc.putFloat(px).putFloat(py).putFloat(pz).putFloat(prevFov);
             vector(pc,prevForward,(float)width/height);
-            pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
+            // The sample count occupies eight bits, leaving a signed witness index above it.
+            pc.putInt(samples | (index << 8)).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             vkCmdBindPipeline(cmd,bindPoint,pipeline);
             vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);

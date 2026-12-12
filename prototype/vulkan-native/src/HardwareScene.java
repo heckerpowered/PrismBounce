@@ -11,11 +11,14 @@ import static org.lwjgl.vulkan.NVClusterAccelerationStructure.*;
 import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static prism.primary.PrimaryCompute.check;
 
-/** Builds one triangle BLAS per spatial section and an instance TLAS on the render queue. */
+/** Builds opaque and alpha-aware BLAS per spatial section and an instance TLAS on the render queue. */
 final class HardwareScene implements AutoCloseable {
     private record Buffer(long handle,long memory,long size,long address,long allocated) {}
     private record Acceleration(long handle,long address,Buffer storage,long scratchBytes) {}
-    private record Section(int x,int y,int z) {}
+    private record Section(int x,int y,int z,boolean opaque) {
+        // A glass-only query can skip every opaque instance.
+        int mask(){return opaque ? 1 : 2;}
+    }
     private record Batch(int first,int vertices,Acceleration acceleration,Section section) {}
     private record Partition(int x,int z) {}
     private record Span(int first,int count) {}
@@ -56,7 +59,10 @@ final class HardwareScene implements AutoCloseable {
             if(owners.remaining()!=3*triangleCount)throw new IllegalArgumentException("Section ownership does not match PBM1");
             var table=owners.duplicate();
             for(int i=0;i<triangleCount;i++){
-                var key=new Section(table.get(),table.get(),table.get());
+                int material=map[triangleOffset+16*i+15];
+                int descriptor=2+map[0]+4+8*material;
+                boolean opaque=map[descriptor+3]==0 && map[descriptor+7]==0;
+                var key=new Section(table.get(),table.get(),table.get(),opaque);
                 groups.computeIfAbsent(key,ignored->new ArrayList<>()).add(i);
             }
             var props=VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(s).sType$Default();
@@ -99,8 +105,9 @@ final class HardwareScene implements AutoCloseable {
                                     for(int i=0;i<12;i++)tr.matrix(i,0f);
                                     tr.matrix(0,1f).matrix(5,1f).matrix(10,1f);
                                     tr.matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
-                                    instance.instanceCustomIndex(first).mask(255).instanceShaderBindingTableRecordOffset(0)
-                                        .flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
+                                    instance.instanceCustomIndex(first).mask(section.mask()).instanceShaderBindingTableRecordOffset(0)
+                                        .flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
+                                            | (section.opaque ? VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR : 0))
                                         .accelerationStructureReference(child==null?0:child.address);
                                     data.position(data.position()+VkAccelerationStructureInstanceKHR.SIZEOF);
                                     if(data.hasRemaining())instance=VkAccelerationStructureInstanceKHR.create(MemoryUtil.memAddress(data));
@@ -278,8 +285,9 @@ final class HardwareScene implements AutoCloseable {
                 matrix.matrix(0,1f).matrix(5,1f).matrix(10,1f)
                     .matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
                 var key=new Partition(Math.floorDiv(section.x,4),Math.floorDiv(section.z,4));
-                dst.instanceID(batch.first).instanceMask(255).instanceContributionToHitGroupIndex(0)
-                    .instanceFlags(VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE_BIT_NV)
+                dst.instanceID(batch.first).instanceMask(section.mask()).instanceContributionToHitGroupIndex(0)
+                    .instanceFlags(VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE_BIT_NV
+                        | (section.opaque ? VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_FORCE_OPAQUE_BIT_NV : 0))
                     .instanceIndex(i).partitionIndex(partitions.get(key)).accelerationStructure(batch.acceleration==null?0:batch.acceleration.address);
             }
         }finally{vkUnmapMemory(device,partitionedInstances.memory);}
