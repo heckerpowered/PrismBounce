@@ -39,7 +39,18 @@ vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth){
         if(enabled.z>0.)score.z=camera.skyScale*ambientTint().y*(.5+.5*n.y);
         float total=dot(score,vec3(1));
         vec3 uniformRates=enabled/count;
-        enabled=total>0.?mix(score/total,uniformRates,.25):uniformRates;
+        vec3 prediction=total>0.?score/total:uniformRates;
+#ifdef PRISM_GUIDE_CELLS
+        // At the primary vertex disk sampling has a separate stratum.
+        // Learn the relative payoff of local lights versus the sky only.
+        if(depth==0 && enabled.x>0. && enabled.z>0. && dot(n,n)>0.){
+            uvec4 prior=previousGuide(directionKey(p,n,layers.x));
+            vec3 learned=vec3(float(prior.z),0.,float(prior.w));
+            float mass=learned.x+learned.z;
+            if(mass>0.)prediction=mix(prediction,learned/mass,guideConfidence(prior.y));
+        }
+#endif
+        enabled=mix(prediction,uniformRates,.25);
     }
     enabled.y+=fixedDisk;
 #endif
@@ -127,12 +138,23 @@ vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth
             weight*=prismEmitterPowerWeight(rate*direct.lightPdf,competitor);
         }
         if(!volume)scatterWeight(w,b,direct.wi);
-        result+=contribution(w,direct.radiance)*(phase*weight);
+        vec3 estimate=contribution(w,direct.radiance)*(phase*weight);
+#ifdef PRISM_GUIDE_CELLS
+        if(!volume && depth==0 && i!=1)directMass[i/2]=trainingMass(estimate);
+#endif
+        result+=estimate;
     }
     return result;
 }
 
 vec3 volumeLighting(PathState state,vec3 p,float g,int depth,uint seed){
     Diffuse unused=Diffuse(vec3(0),vec3(0),vec3(0),0.);
-    return walkLighting(state,p,unused,true,g,depth,sobol(seed,0x4ed134b5u),seed);
+    // Volume events already have a path-specific random seed. They have
+    // no shared progressive Sobol index across pixels.
+    uint rng=hash(seed^0x4ed134b5u);
+    vec3 draws;
+    draws.x=sample01(rng);
+    draws.y=sample01(rng);
+    draws.z=sample01(rng);
+    return walkLighting(state,p,unused,true,g,depth,draws,seed);
 }

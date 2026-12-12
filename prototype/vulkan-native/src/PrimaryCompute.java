@@ -38,6 +38,7 @@ final class PrimaryCompute implements AutoCloseable {
         }
     }
     private final ReservoirLayout reservoirs;
+    private final long history;
     private final boolean pathMedia, densityGrid;
     private long cameraMedia;
     private final TransportPasses transport;
@@ -159,9 +160,11 @@ final class PrimaryCompute implements AutoCloseable {
             int bindingCount=cacheIndex+(sdk==null?0:1);
             if(sdk!=null)storageCount++;
             long historyBytes = reservoirs.bytes()+mediumBytes;
+            int historyUsage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+            if(reservoirs.guided())historyUsage|=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
-                .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
-            long history=out.get(0);
+                .usage(historyUsage).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
+            history=out.get(0);
             handles.add(()->vkDestroyBuffer(device,history,null));
             vkGetBufferMemoryRequirements(device,history,req);
             long historyMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -447,13 +450,15 @@ final class PrimaryCompute implements AutoCloseable {
                     celestial.phase()==null?"fixed":"world",celestial.phase()==null?"none":celestial.phase().getSerializedName(),
                     celestial.sunRadians(),celestial.moonRadians());
             historyView=current;
-            int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (reset==null ? 2 : 0);
+            boolean historyEnabled=reservoirs.tileSize()!=0 || reservoirs.guided();
+            int historyState=historyEnabled?writeBank+(reset==null?2:0):-1;
             if(!first && (historyState>=0 || pathMedia)){
-                boolean clearing=reset!=null && transport!=null;
+                boolean clearing=reservoirs.guided() || (reset!=null && transport!=null);
                 barrier(cmd,s,pipelineStage,pipelineStage|(clearing?VK_PIPELINE_STAGE_TRANSFER_BIT:0),
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|(clearing?VK_ACCESS_TRANSFER_WRITE_BIT:0));
             }
+            if(reservoirs.guided())clearGuideBank(cmd,s);
             writeBank ^= 1;
             first=false;
             var pc=s.malloc(128);
@@ -488,6 +493,14 @@ final class PrimaryCompute implements AutoCloseable {
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
             return reset!=null;
         }
+    }
+
+    private void clearGuideBank(VkCommandBuffer cmd,MemoryStack s){
+        // Leave both the preceding proposal and the camera medium tail intact.
+        long bytes=reservoirs.bytes()/2;
+        vkCmdFillBuffer(cmd,history,writeBank*bytes,bytes,0);
+        barrier(cmd,s,VK_PIPELINE_STAGE_TRANSFER_BIT,pipelineStage,VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
     }
 
     private void recordCameraMedia(VkCommandBuffer cmd){

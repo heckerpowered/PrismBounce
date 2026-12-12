@@ -513,7 +513,7 @@ uint scramble(uint value,uint seed){
     value^=value*0x53a22864u;
     return bitfieldReverse(value);
 }
-vec3 sobol(uint index,uint seed){
+uvec3 sobolPoint(uint index){
     // Dimensions 1..3, primitive polynomials x+1 and x²+x+1.
     uint y=0u,z=0u,v=0x80000000u,a=v,b=0xc0000000u;
     for(uint bits=index;bits!=0u;bits>>=1u){
@@ -523,10 +523,14 @@ vec3 sobol(uint index,uint seed){
         a=b;
         b=next;
     }
-    uvec3 sampleBits=uvec3(scramble(bitfieldReverse(index),hash(seed)),
-        scramble(y,hash(seed+1u)),scramble(z,hash(seed+2u)));
+    return uvec3(bitfieldReverse(index),y,z);
+}
+vec3 sobol(uvec3 point,uint seed){
+    uvec3 sampleBits=uvec3(scramble(point.x,hash(seed)),
+        scramble(point.y,hash(seed+1u)),scramble(point.z,hash(seed+2u)));
     return vec3(sampleBits>>8u)*5.960464477539063e-8;
 }
+vec3 sobol(uint index,uint seed){return sobol(sobolPoint(index),seed);}
 float blueRank(ivec2 pixel){
     uint slot=(camera.seed&15u)*256u+(uint(pixel.y)&15u)*16u+(uint(pixel.x)&15u);
     uint tile=hash(uint(pixel.x/16)+65537u*uint(pixel.y/16))^hash(camera.seed/16u);
@@ -874,6 +878,8 @@ mat2x3 tangentFrame(vec3 n) {
 #include "transport/diffuse.glsl"
 #ifdef PRISM_COMBINED
 #include "transport/history.glsl"
+#elif defined(PRISM_GUIDE_CELLS)
+#include "transport/directional-guide.glsl"
 #else
 float continuationPdf(vec3 p,Diffuse b,vec3 wi){return diffusePdf(b,wi);}
 vec3 continuationSample(vec3 p,Diffuse b,vec2 u){return sampleDiffuse(b,u);}
@@ -1928,22 +1934,21 @@ void integrateSegment(inout PathState state,CameraRay primary,float segmentLengt
 #include "transport/optical-leg.glsl"
 #endif
 
-vec3 surfaceLighting(PathState state,CameraRay ray,Diffuse bsdf,int depth,uint index,
+vec3 surfaceLighting(PathState state,CameraRay ray,vec3 p,Diffuse bsdf,int depth,uvec3 point,
                      uint dimension,uint rng,bool reuse
 #ifdef PRISM_PHOTO
                      ,CameraLink link
 #endif
                      ){
-    vec3 p=surfaceOrigin(ray.surface);
 #ifdef PRISM_VOLUME_WALK
-    return walkLighting(state,p,bsdf,false,0.,depth,sobol(index,dimension),rng);
+    return walkLighting(state,p,bsdf,false,0.,depth,sobol(point,dimension),rng);
 #else
     bool continuation=depth<PRISM_MAX_BOUNCES;
     vec3 result=vec3(0);
 #ifdef PRISM_MEDIA
     if(state.layers.x!=0u){
         uint lighting=hash(rng^0xb73e4825u);
-        vec3 draws=sobol(index,dimension);
+        vec3 draws=sobol(point,dimension);
         for(int i=0;i<interiorProposals(state.layers);i++){
             InteriorSample direct;
             if(!sampleInterior(p,bsdf.n,state.layers,state.throughput.hero,i,draws,lighting,direct))continue;
@@ -1971,7 +1976,7 @@ vec3 surfaceLighting(PathState state,CameraRay ray,Diffuse bsdf,int depth,uint i
 #endif
     // At the last vertex, direct lighting has no competing BSDF hit.
     if(PRISM_EMITTER_WORD(3u)==0u)return result;
-    vec3 draws=sobol(index,dimension);
+    vec3 draws=sobol(point,dimension);
 #ifdef PRISM_PHOTO
     if(link.areaPdf>0.)return result+photoDirect(state.throughput,p,bsdf,link,draws,rng,continuation);
 #endif
@@ -1982,7 +1987,7 @@ vec3 surfaceLighting(PathState state,CameraRay ray,Diffuse bsdf,int depth,uint i
 // Both scheduling modes advance the same estimator by one leg. The hit
 // and its material are consumed here and are never part of the next ray.
 bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
-                  uint stream,uint index,uint scrambleSeed,int depth
+                  uint stream,uvec3 point,uint scrambleSeed,int depth
 #ifdef PRISM_PHOTO
                   ,inout CameraLink link
 #endif
@@ -2120,16 +2125,30 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         link=eyeLink(direction,state.prevBsdf,segmentLength*segmentLength,state.prevNormal,h.normal,bsdf.roughness);
     else link=CameraLink(vec3(0),0.,0.,0.);
 #endif
+    eye=surfaceOrigin(h);
+#ifdef PRISM_GUIDE_CELLS
+    selectGuide(eye,bsdf.n,state.layers.x,depth);
+#endif
     bool reuse=firstSample && depth==0 && !throughInterface && camera.restirMode>2 && camera.restirMode<=4;
-    state.radiance+=surfaceLighting(state,primary,bsdf,depth,index,dimension,rng,reuse
+    state.radiance+=surfaceLighting(state,primary,eye,bsdf,depth,point,dimension,rng,reuse
 #ifdef PRISM_PHOTO
                                     ,link
 #endif
                                     );
     if(depth==PRISM_MAX_BOUNCES)return false;
     state.prevNormal=h.normal;
-    eye=surfaceOrigin(h);
-    direction=continuationSample(eye,bsdf,sobol(index,dimension+4u).xy);
+    vec2 bounceDraw;
+#ifdef PRISM_GUIDE_CELLS
+    if(directionGuide.share>0.){
+        // Fresh variates are independent of the samples used to construct
+        // the previous frame's adaptive distribution.
+        uint guideRng=hash(rng^0xefa9687du);
+        bounceDraw.x=sample01(guideRng);
+        bounceDraw.y=sample01(guideRng);
+    }else
+#endif
+    bounceDraw=sobol(point,dimension+4u).xy;
+    direction=continuationSample(eye,bsdf,bounceDraw);
     state.prevBsdf=continuationPdf(eye,bsdf,direction);
     if(state.prevBsdf<=0. || dot(h.normal,direction)<=0.)return false;
     scatterWeight(state.throughput,bsdf,direction);
@@ -2153,18 +2172,36 @@ PathState traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,ui
 #ifdef PRISM_PHOTO
     CameraLink link=CameraLink(vec3(0),0.,0.,0.);
 #endif
+#ifdef PRISM_GUIDE_CELLS
+    uint trainingKey=0u;
+    int trainingBin=0;
+    vec3 prefix=vec3(0);
+#endif
+    // The base point is constant along the path. Scramble each dimension
+    // separately without rebuilding the direction numbers at every bounce.
+    uvec3 point=sobolPoint(index);
     for(int depth=firstDepth;depth<=PRISM_MAX_BOUNCES;depth++){
         if(depth>firstDepth){
             primary.hit=trace(state.origin,state.direction,sceneRayLimit(state.origin),primary.surface);
             primary.direction=state.direction;
             primary.origin=state.origin;
         }
-        if(!shadeSegment(state,primary,firstSample,stream,index,scrambleSeed,depth
+        if(!shadeSegment(state,primary,firstSample,stream,point,scrambleSeed,depth
 #ifdef PRISM_PHOTO
                          ,link
 #endif
                          ))break;
+#ifdef PRISM_GUIDE_CELLS
+        if(depth==0 && dot(state.prevNormal,state.prevNormal)>0. && trainingPixel(primary.pixel,index)){
+            trainingKey=directionKey(state.origin,state.prevNormal,state.layers.x);
+            trainingBin=directionBin(state.prevNormal,state.direction);
+            prefix=state.radiance;
+        }
+#endif
     }
+#ifdef PRISM_GUIDE_CELLS
+    if(trainingKey!=0u)learnDirection(trainingKey,trainingBin,state.radiance-prefix);
+#endif
     return state;
 }
 

@@ -363,7 +363,7 @@ bool shadeJob(uint job,int depth,out uint nextBin){
         return false;
     }
 #endif
-    bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
+    bool again=shadeSegment(state,ray,false,seed,sobolPoint(seed),0x86fa14b3u,depth);
     writeVector(at+RESULT,state.radiance);
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
     if(depth==1 && found){

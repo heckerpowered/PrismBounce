@@ -4,10 +4,17 @@ package prism.primary;
 record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) {
     ReservoirLayout(Mode mode, int tileSize, long bytes) { this(mode, tileSize, bytes, ""); }
 
-    enum Mode { DI, SCENE, INDEPENDENT, FOG, COMBINED }
+    enum Mode { DI, SCENE, INDEPENDENT, GUIDED, FOG, COMBINED }
 
     static final int SPATIAL_RECORDS = 6;
     boolean combined() { return mode == Mode.COMBINED; }
+    boolean guided() { return mode == Mode.GUIDED; }
+
+    private static long historyBudget(long maxBytes) {
+        int budgetMiB = Integer.getInteger("prism.historyMiB", 272);
+        if (budgetMiB <= 0) throw new IllegalArgumentException("historyMiB must be positive");
+        return Math.min(maxBytes, budgetMiB * 1048576L);
+    }
 
     // Only the surface key is unconditional. Allocate contiguous records
     // and emit their shader offsets from the very same plan used for sizing.
@@ -55,9 +62,7 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) 
         if (mode == Mode.COMBINED) {
             int glass = scene[scene.length - 4];
             var records = new TileRecords(hasEmitters, scene[glass] > 0, TransportTables.hasSubsurface(scene));
-            int budgetMiB = Integer.getInteger("prism.historyMiB", 272);
-            if (budgetMiB <= 0) throw new IllegalArgumentException("historyMiB must be positive");
-            long budget = Math.min(maxBytes, budgetMiB * 1048576L);
+            long budget = historyBudget(maxBytes);
             for (int tile = TransportSettings.ADAPTIVE ? 2 : 1; tile <= 16; tile *= 2) {
                 long tiles = Math.ceilDiv(width, tile) * (long)Math.ceilDiv(height, tile);
                 long bytes = 32L * (4 + tiles * records.count);
@@ -72,6 +77,16 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) 
                 TransportSettings.define(defines, "PRISM_INDEPENDENT", true);
                 TransportSettings.define(defines, "PRISM_AREA", TransportSettings.AREA);
                 TransportSettings.define(defines, "PRISM_SSS", TransportTables.hasSubsurface(scene));
+            }
+            if (TransportSettings.REALTIME && TransportSettings.option("guiding", true)) {
+                // Two banks. Each cell has a key, a count, two direct light
+                // scores and eight directional masses. No stored radiance.
+                long bytesPerCell = 2L * 3 * 16;
+                int cells = Integer.highestOneBit((int)Math.min(65536, historyBudget(maxBytes) / bytesPerCell));
+                if (cells > 0) {
+                    defines.append("#define PRISM_GUIDE_CELLS ").append(cells).append("u\n");
+                    return new ReservoirLayout(Mode.GUIDED, 0, cells * bytesPerCell, defines.toString());
+                }
             }
             return new ReservoirLayout(Mode.INDEPENDENT, 0, 16, defines.toString());
         }
