@@ -1124,7 +1124,7 @@ bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
         : lightAreaPdf(triangle,light.uv,light.p,p,normal);
     return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
 }
-vec3 estimateEmitter(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,bool continuation) {
+vec3 estimateEmitter(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,bool continuation,float straightScale) {
     vec3 normal=bsdf.n;
     vec3 offset=light.p-p;
     float d=length(offset);
@@ -1147,11 +1147,11 @@ vec3 estimateEmitter(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,b
     float pLight=light.areaPdf*d*d/cosLight, pBsdf=continuation?continuationPdf(p,bsdf,wi):0.;
     if(pLight<=0. || shadowBlocked(p,light.p,light.normal))return vec3(0);
     // Keep the complementary MIS weights on the ordinary straight connection.
-    return light.radiance*reflected(bsdf,wi)/(pLight*pmf)*prismEmitterPowerWeight(pLight,pBsdf)*airTransmittance(p,wi,d);
+    return straightScale*light.radiance*reflected(bsdf,wi)/(pLight*pmf)*prismEmitterPowerWeight(pLight,pBsdf)*airTransmittance(p,wi,d);
 }
 
 vec3 estimateDirect(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng){
-    return estimateEmitter(p,bsdf,light,connectionRng,true);
+    return estimateEmitter(p,bsdf,light,connectionRng,true,1.);
 }
 
 struct FogViewSegment { vec3 start,direction; float extent; };
@@ -1531,6 +1531,10 @@ vec3 escapedLight(vec3 eye,vec3 direction,float bsdfPdf,bool primary){
 
 // PRISM_CACHE_DECLARATIONS
 
+#ifdef PRISM_PHOTO
+#include "transport/vcm.glsl"
+#endif
+
 struct PathState {
     vec3 origin,direction,prevNormal;
     float prevBsdf;
@@ -1542,7 +1546,11 @@ struct PathState {
 // Both scheduling modes advance the same estimator by one segment. The hit
 // and its material are consumed here and are never part of the next ray.
 bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
-                  uint stream,uint index,uint scrambleSeed,int depth){
+                  uint stream,uint index,uint scrambleSeed,int depth
+#ifdef PRISM_PHOTO
+                  ,inout CameraLink link
+#endif
+                  ){
     vec3 eye=state.origin,direction=state.direction;
     Hit h=primary.surface;
     bool hasHit=primary.hit;
@@ -1593,6 +1601,11 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         float pLight=0.;
         if(depth>0 && any(greaterThan(le,vec3(0))))
             pLight=lightAreaPdf(h.triangle,h.uv,h.point,eye,state.prevNormal)*dot(segment,segment)/cosLight;
+#ifdef PRISM_PHOTO
+        if(depth==2 && any(greaterThan(le,vec3(0)))){
+            le*=connectionWeights(link,eye,state.prevNormal,h.point,h.geometricNormal,h.triangle,h.uv,true).x;
+        }
+#endif
         state.radiance+=contribution(state.throughput,le)*(depth==0 ? 1. : prismEmitterPowerWeight(state.prevBsdf,pLight));
     }
 #endif
@@ -1609,10 +1622,20 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
             state.radiance+=contribution(solarWeight,sun);
         }
     }
+#ifdef PRISM_PHOTO
+    if(depth==1)link=eyeLink(direction,state.prevBsdf,segmentLength*segmentLength,
+                             state.prevNormal,h.normal,bsdf.roughness);
+    state.radiance+=contribution(state.throughput,connectAndMerge(h,bsdf,depth==0,rng));
+#endif
     if (depth<2 && PRISM_EMITTER_WORD(3u)>0u) {
         vec3 draws=sobol(index,dimension);
         bool reuse=firstSample && depth==0 && camera.restirMode>2 && camera.restirMode<=4;
-        state.radiance+=contribution(state.throughput,directLighting(primary,h,bsdf,draws,rng,reuse));
+#ifdef PRISM_PHOTO
+        if(depth==1)
+            state.radiance+=contribution(state.throughput,photoDirect(surfaceOrigin(h),bsdf,link,draws,rng));
+        else
+#endif
+            state.radiance+=contribution(state.throughput,directLighting(primary,h,bsdf,draws,rng,reuse));
     }
     if(depth==2)return false;
     state.prevNormal=h.normal;
@@ -1633,13 +1656,20 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 vec3 traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
                int firstDepth,vec3 prevNormal,float prevBsdf,RayCone cone,PathWeight throughput) {
     PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,vec3(0));
+#ifdef PRISM_PHOTO
+    CameraLink link;
+#endif
     for(int depth=firstDepth;depth<3;depth++){
         if(depth>firstDepth){
             primary.hit=trace(state.origin,state.direction,sceneRayLimit(state.origin),primary.surface);
             primary.direction=state.direction;
             primary.origin=state.origin;
         }
-        if(!shadeSegment(state,primary,firstSample,stream,index,scrambleSeed,depth))break;
+        if(!shadeSegment(state,primary,firstSample,stream,index,scrambleSeed,depth
+#ifdef PRISM_PHOTO
+                         ,link
+#endif
+                         ))break;
     }
     return state.radiance;
 }
@@ -1769,6 +1799,10 @@ vec3 resampleScene(CameraRay ray,uint stream) {
     return reservoir.radiance*(reservoir.weightSum/(groups*reservoir.target));
 }
 
+#if defined(PRISM_COMBINED) || defined(PRISM_PHOTO)
+#include "transport/lens.glsl"
+#endif
+
 #ifdef PRISM_COMBINED
 #include "transport/visibility.glsl"
 #include "transport/regir.glsl"
@@ -1782,7 +1816,31 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #include "transport/combined.glsl"
 #endif
 
-#if defined(PASS_WAVE_INITIAL)
+void storeDisplay(ivec2 p,vec3 linear){
+    vec3 mapped=linear/(1.+linear);
+    vec3 srgb=mix(mapped*12.92,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308)));
+    imageStore(outputImage,p,vec4(srgb,1.0));
+}
+
+#if defined(PASS_VCM_LIGHT)
+void main(){traceLightPath();}
+#elif defined(PASS_VCM_CAMERA)
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
+    if(any(greaterThanEqual(p,size)))return;
+    uint address=uint(p.y*size.x+p.x);
+    uint pixelSeed=hash(address+1u),index=camera.seed-1u;
+    vec2 film=sobol(index,pixelSeed^0x31bc729du).xy;
+    vec2 lens=sobol(index,pixelSeed^0xd34579aau).xy;
+    CameraRay ray=lensRay(p,film,lens);
+    vec3 value=tracePath(ray,false,hash(pixelSeed^hash(index)),index,pixelSeed);
+    if(any(isnan(value)) || any(isinf(value)))value=vec3(0);
+    vec3 sum=index==0u?vec3(0):photoSamples[address].rgb;
+    sum+=value;
+    photoSamples[address]=vec4(sum,0);
+    if(camera.seed==camera.samplesAndWitness)storeDisplay(p,clamp(sum/float(camera.seed),vec3(0),vec3(65504)));
+}
+#elif defined(PASS_WAVE_INITIAL)
 void main(){startWave();}
 #elif defined(PASS_WAVE_RAY_OFFSETS) || defined(PASS_WAVE_MATERIAL_OFFSETS)
 void main(){if(gl_LocalInvocationIndex==0u)waveOffsets();}
@@ -1903,8 +1961,6 @@ void main(){
 #endif
     linear=clamp(linear,vec3(0),vec3(65504));
     imageStore(hdr,p,vec4(linear,1));
-    vec3 mapped=linear/(1.+linear);
-    vec3 srgb=mix(mapped*12.92,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308)));
-    imageStore(outputImage,p,vec4(srgb,1.0));
+    storeDisplay(p,linear);
 }
 #endif

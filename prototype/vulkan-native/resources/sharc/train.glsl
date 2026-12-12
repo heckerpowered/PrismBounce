@@ -35,7 +35,7 @@ void main(){
         vec3 light=reflected(bsdf,wi)*sun+skyEstimate(p,bsdf,continuation,rng);
         EmitterPoint emitter;
         if(sampleEmitter(p,h.normal,sobol(rng,0x1bd5fc9au),emitter))
-            light+=estimateEmitter(p,bsdf,emitter,hash(rng^0x466ffb9u),continuation);
+            light+=estimateEmitter(p,bsdf,emitter,hash(rng^0x466ffb9u),continuation,1.);
         if(!cacheable){
             SharcUpdateMiss(params,state,light);
             return;

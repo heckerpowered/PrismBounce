@@ -125,6 +125,39 @@ queries the cache on sufficiently long, non-emitting opaque secondary hits.
 The cache resets at camera cuts and large lighting changes and uses synchronous RR.
 Look for `PRISM_SHARC_INIT`, `PRISM_SHARC_RESET` or `PRISM_SHARC_DISABLED`.
 
+## F2 screenshots
+
+The normal Minecraft screenshot key (F2 by default) uses [vertex connection and
+merging](https://www.iliyan.com/publications/VertexMerging/) in the unified and
+wavefront profiles. Set `-Dprism.f2Vcm=false` for an ordinary framebuffer capture.
+Legacy launches can opt in with `-Dprism.f2Vcm=true`. The panorama command and
+screenshots requested directly by other callers keep their original behavior.
+
+The camera pose is frozen at the last native frame when the key was pressed.
+One light pass and one camera pass run per subsequent frame. The result goes
+to a dedicated texture, then through Minecraft's normal screenshot filename,
+PNG encoder and chat notification. This captures the native scene, without
+HUD, post-processing, DLSS, debug overlays or temporal history. It uses the
+native tone curve and the configured film and lens even when Area ReSTIR is off.
+Keep the world and render target active until saving finishes. Leaving the
+scene, changing renderer or resizing cancels pending captures with a message.
+
+| JVM property after `-Dprism.` | Default | Meaning |
+| --- | --- | --- |
+| `f2Samples` | 16 | Camera iterations, from 1 through 4096. |
+| `f2LightLog2` | 17 | Base-2 exponent for the number of emitted light paths per iteration, from 10 through 20. |
+| `f2Radius` | 0.125 | Initial merging radius in blocks, from 0.001 through 4. The radius shrinks with the iteration number. |
+
+Each PBE1 light path stores a diffuse vertex for connection and a second hit
+for merging. Camera vertices can use both. The power heuristic also accounts
+for ordinary direct lighting and emitter hits where the strategies overlap.
+The photon index has four randomly populated strata per cell and verifies
+positions after hashing. Merging uses a finite disk and rejects mismatched
+normals and layers. The approximation can blur thin edges. Sky, sun, fog and
+smooth refractive connections stay on the eye paths. The screenshot renderer
+borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
+map, and releases them after the graphics fence for the final readback.
+
 ## Static geometry
 
 Both `prism.rt.compact` and `prism.rt.opacity` select conventional KHR triangle BLAS/TLAS

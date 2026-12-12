@@ -1,10 +1,5 @@
 // Plane 0 holds primitive and barycentrics, plane 1 carries the filtered
 // material value and frontier attenuation. Planes 2 and 3 are color history.
-vec3 cameraDirection(ivec2 pixel,vec2 sampleOffset){
-    vec2 uv=2.*(vec2(pixel)+sampleOffset)/vec2(imageSize(outputImage))-1.;
-    return normalize(camera.forwardAspect.xyz+camera.eyeFov.w*
-        (uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
-}
 vec2 jitter(){
     return (vec2(camera.jitter&65535u,camera.jitter>>16u)+.5)/65536.;
 }

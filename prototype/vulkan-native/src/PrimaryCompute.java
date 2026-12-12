@@ -19,7 +19,7 @@ final class PrimaryCompute implements AutoCloseable {
     private final java.util.ArrayList<Runnable> handles=new java.util.ArrayList<>();
     private final java.util.ArrayList<Long> memoryHandles=new java.util.ArrayList<>();
     private final int width,height;
-    private final long image,imageMemory,view,voxels,voxelMemory,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
+    private final long image,imageMemory,view,voxels,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
     private boolean first=true;
     private int writeBank;
     private final ReservoirLayout reservoirs;
@@ -30,7 +30,9 @@ final class PrimaryCompute implements AutoCloseable {
     private final int shaderStage,pipelineStage,bindPoint;
     private RayGenDispatch rayGen;
     private record Guide(long image,long memory,long view,int format,int bytesPerPixel){}
-    private final Guide[] guide=new Guide[6];
+    private final Guide[] guide;
+    private final VcmPass photo;
+    private final byte[] cameraSnapshot=new byte[128];
     private static final int PROBE_BYTES=3*144*8*4;
 
     PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch) throws Exception {
@@ -38,6 +40,18 @@ final class PrimaryCompute implements AutoCloseable {
     }
 
     PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,PathDispatch dispatch,int[] imageFamilies) throws Exception {
+        this(device,width,height,map,hardware,contacts,dispatch,imageFamilies,0);
+    }
+
+    /** Photo pipelines borrow this immutable scene on its original queue. */
+    PrimaryCompute photograph(int width,int height,int[] scene) throws Exception {
+        return new PrimaryCompute(device,width,height,scene,hardware,contacts,PathDispatch.Compute,imageFamilies,voxels);
+    }
+
+    private PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,
+                           PathDispatch dispatch,int[] imageFamilies,long borrowedScene) throws Exception {
+        boolean capturing=borrowedScene!=0;
+        guide=new Guide[capturing?0:6];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
         this.hardware=hardware;this.contacts=contacts;this.dispatch=dispatch;
@@ -45,7 +59,8 @@ final class PrimaryCompute implements AutoCloseable {
         this.pipelineStage=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|(dispatch.isRayGen()?VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR:0);
         this.bindPoint=dispatch.isRayGen()?VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR:VK_PIPELINE_BIND_POINT_COMPUTE;
         try(var s=MemoryStack.stackPush()) {
-            int historyIndex=hardware==null?9:11;
+            int asIndex=3+guide.length;
+            int historyIndex=asIndex+(hardware==null?0:2);
             LongBuffer out=s.mallocLong(1);
             var img=VkImageCreateInfo.calloc(s).sType$Default().imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                 .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
@@ -64,29 +79,34 @@ final class PrimaryCompute implements AutoCloseable {
             check(vkCreateImageView(device,iv,null,out),"output image view");
             view=out.get(0);
             handles.add(()->vkDestroyImageView(device,view,null));
-            guide[0]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
-            guide[1]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
-            guide[2]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
-            guide[3]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
-            guide[4]=newGuide(s,VK_FORMAT_R32_SFLOAT,4);
-            guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
+            if(!capturing){
+                guide[0]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
+                guide[1]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
+                guide[2]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
+                guide[3]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
+                guide[4]=newGuide(s,VK_FORMAT_R32_SFLOAT,4);
+                guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
+            }
             var deviceProps = VkPhysicalDeviceProperties.calloc(s);
             vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
             long bytes=map.length*4L;
             if(bytes>Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()))
                 throw new IllegalArgumentException("Scene including lighting and far terrain exceeds maxStorageBufferRange");
-            check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(bytes)
-                .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"terrain buffer");
-            voxels=out.get(0);
-            handles.add(()->vkDestroyBuffer(device,voxels,null));
-            vkGetBufferMemoryRequirements(device,voxels,req);
-            voxelMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            check(vkBindBufferMemory(device,voxels,voxelMemory,0),"terrain bind");
-            PointerBuffer address=s.mallocPointer(1);
-            check(vkMapMemory(device,voxelMemory,0,bytes,0,address),"terrain map");
-            MemoryUtil.memIntBuffer(address.get(0),map.length).put(map);
-            vkUnmapMemory(device,voxelMemory);
-
+            if(capturing){
+                voxels=borrowedScene;
+            }else{
+                check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(bytes)
+                    .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"terrain buffer");
+                voxels=out.get(0);
+                handles.add(()->vkDestroyBuffer(device,voxels,null));
+                vkGetBufferMemoryRequirements(device,voxels,req);
+                long voxelMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                check(vkBindBufferMemory(device,voxels,voxelMemory,0),"terrain bind");
+                PointerBuffer address=s.mallocPointer(1);
+                check(vkMapMemory(device,voxelMemory,0,bytes,0,address),"terrain map");
+                MemoryUtil.memIntBuffer(address.get(0),map.length).put(map);
+                vkUnmapMemory(device,voxelMemory);
+            }
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(PROBE_BYTES)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"probe buffer");
             probe=out.get(0);
@@ -95,15 +115,16 @@ final class PrimaryCompute implements AutoCloseable {
             probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
             int emission = 2 + map[0] + map[1];
-            reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()),
-                map[emission + 3] > 0);
-            String sdk = SharcSources.load(device);
-            transport = reservoirs.combined() ? new TransportPasses(device,width,height,
-                Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()),this::storageBuffer) : null;
-            var extra=transport==null?java.util.List.<TransportPasses.Storage>of():transport.storage();
+            long maxRange=Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange());
+            reservoirs = capturing ? new ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT,0,16)
+                : ReservoirLayout.choose(width,height,maxRange,map[emission + 3] > 0);
+            String sdk = capturing ? null : SharcSources.load(device);
+            photo=capturing ? new VcmPass(width,height,maxRange,this::storageBuffer) : null;
+            transport = reservoirs.combined() ? new TransportPasses(device,width,height,maxRange,this::storageBuffer) : null;
+            var extra=photo!=null?photo.storage():transport!=null?transport.storage():java.util.List.<TransportPasses.Storage>of();
             int cacheIndex=historyIndex+1+extra.size();
             int bindingCount=cacheIndex+(sdk==null?0:2);
-            int storageCount=bindingCount-7-(hardware==null?0:1);
+            int storageCount=bindingCount-(1+guide.length)-(hardware==null?0:1);
             if(storageCount>deviceProps.limits().maxPerStageDescriptorStorageBuffers() ||
                 storageCount>deviceProps.limits().maxDescriptorSetStorageBuffers())
                 throw new IllegalArgumentException("Too many storage buffers for the selected transport profile");
@@ -123,8 +144,8 @@ final class PrimaryCompute implements AutoCloseable {
             bindings.get(2).binding(2).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             for(int i=0;i<guide.length;i++)bindings.get(i+3).binding(i+3).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).stageFlags(shaderStage);
             if(hardware!=null){
-                bindings.get(9).binding(9).descriptorType(asDescriptorType).descriptorCount(1).stageFlags(shaderStage);
-                bindings.get(10).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
+                bindings.get(asIndex).binding(9).descriptorType(asDescriptorType).descriptorCount(1).stageFlags(shaderStage);
+                bindings.get(asIndex+1).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             }
             bindings.get(historyIndex).binding(11).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                 .descriptorCount(1).stageFlags(shaderStage);
@@ -145,7 +166,7 @@ final class PrimaryCompute implements AutoCloseable {
             if(rayGen!=null)handles.add(rayGen::close);
             else handles.add(()->vkDestroyPipeline(device,pipeline,null));
             var sizes=VkDescriptorPoolSize.calloc(hardware==null?2:3,s);
-            sizes.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(7);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1+guide.length);
             sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(storageCount);
             if(hardware!=null)sizes.get(2).type(asDescriptorType).descriptorCount(1);
             check(vkCreateDescriptorPool(device,VkDescriptorPoolCreateInfo.calloc(s).sType$Default()
@@ -175,11 +196,11 @@ final class PrimaryCompute implements AutoCloseable {
                         .pAccelerationStructures(s.longs(hardware.descriptor())).address()
                     :VkWriteDescriptorSetAccelerationStructureKHR.calloc(s).sType$Default()
                         .pAccelerationStructures(s.longs(hardware.descriptor())).address();
-                writes.get(9).sType$Default().dstSet(set).dstBinding(9).descriptorType(asDescriptorType)
+                writes.get(asIndex).sType$Default().dstSet(set).dstBinding(9).descriptorType(asDescriptorType)
                     .descriptorCount(1).pNext(acceleration);
                 var primitiveMap=VkDescriptorBufferInfo.calloc(1,s);
                 primitiveMap.get(0).buffer(hardware.primitiveMap()).offset(0).range(hardware.primitiveMapBytes());
-                writes.get(10).sType$Default().dstSet(set).dstBinding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                writes.get(asIndex+1).sType$Default().dstSet(set).dstBinding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                     .descriptorCount(1).pBufferInfo(primitiveMap);
             }
             var historyInfo=VkDescriptorBufferInfo.calloc(1,s);
@@ -195,7 +216,7 @@ final class PrimaryCompute implements AutoCloseable {
             }
             if(sharc!=null)sharc.descriptors(s,writes,set,cacheIndex);
             vkUpdateDescriptorSets(device,writes,null);
-            System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
+            if(!capturing)System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
         }catch(Exception | Error failure){
             close();
             throw failure;
@@ -274,6 +295,10 @@ final class PrimaryCompute implements AutoCloseable {
         }
         String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
         String compute=dispatch.isRayGen()?PathDispatch.Compute.shaderSource(source,true,contacts,hardware.clustered()):active;
+        if(photo!=null){
+            String camera=photo.compile(compute,this::computePass);
+            return compileModule(s,camera,"f2-camera.comp",true,false);
+        }
         if(sdk!=null){
             var programs=SharcSources.assemble(compute,sdk);
             sharc=new SharcCache(device,programs,this::computePass);
@@ -357,6 +382,7 @@ final class PrimaryCompute implements AutoCloseable {
             // The sample count occupies eight bits, leaving a signed witness index above it.
             pc.putInt(samples | (index << 8)).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
+            if(TransportSettings.F2_VCM)pc.get(0,cameraSnapshot);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
             if(transport!=null||sharc!=null){
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
@@ -379,6 +405,23 @@ final class PrimaryCompute implements AutoCloseable {
             if(transport!=null)transport.afterTrace(cmd,pipelineStage);
             if(index>=0 && index<3)barrier(cmd,s,pipelineStage,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+        }
+    }
+
+    byte[] snapshotCamera(){return cameraSnapshot.clone();}
+
+    boolean recordPhoto(VkCommandBuffer cmd,byte[] camera,int iteration){
+        try(var s=MemoryStack.stackPush()){
+            if(iteration==1){
+                var start=VkImageMemoryBarrier.calloc(1,s);
+                start.get(0).sType$Default().srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image).oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .dstAccessMask(VK_ACCESS_SHADER_WRITE_BIT).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1);
+                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,pipelineStage,0,null,null,start);
+            }
+            vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
+            photo.record(cmd,pipelineLayout,pipeline,s.malloc(128).put(camera).flip(),iteration);
+            return iteration==photo.samples();
         }
     }
 

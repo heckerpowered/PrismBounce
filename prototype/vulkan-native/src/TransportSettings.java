@@ -26,6 +26,7 @@ final class TransportSettings {
     static final boolean TWO_LEVEL = option("twoLevel", false);
     static final boolean AREA = option("area", false);
     static final boolean SSS = option("sss", true);
+    static final boolean F2_VCM = option("f2Vcm", UNIFIED);
     static final boolean MCMC = option("mcmc", false);
 
     private static final Pattern INCLUDE = Pattern.compile("(?m)^\\h*#include\\h+\"(transport/[a-z0-9_-]+\\.glsl)\"\\h*$");

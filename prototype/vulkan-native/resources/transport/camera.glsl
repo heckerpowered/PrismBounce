@@ -1,15 +1,5 @@
 // Film and lens samples live in [0,1)^4. Translation modulo one keeps the
 // receiver's film density unchanged when moving between neighboring pixels.
-CameraRay lensRay(ivec2 pixel,vec2 film,vec2 lens){
-    vec3 direction=cameraDirection(pixel,film);
-    float radius=uintBitsToFloat(material[transportTable()+6u]);
-    float focus=uintBitsToFloat(material[transportTable()+7u]);
-    float phi=twoPi*lens.x;
-    vec3 offset=radius*sqrt(lens.y)*(cos(phi)*camera.right.xyz+sin(phi)*camera.up.xyz);
-    vec3 target=direction*(focus/max(.0001,dot(direction,camera.forwardAspect.xyz)));
-    return cameraSegment(pixel,camera.eyeFov.xyz+offset,normalize(target-offset));
-}
-
 CameraRay resampleCamera(CameraRay pinhole,uint stream,out float correction,out uvec2 coordinates){
     coordinates=uvec2(0);
     correction=1.;

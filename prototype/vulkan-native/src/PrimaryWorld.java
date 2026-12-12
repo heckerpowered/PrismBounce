@@ -45,7 +45,8 @@ public final class PrimaryWorld implements ClientModInitializer {
         void close(){fence.close();disposers.forEach(Runnable::run);}
     }
     private static Options options;
-    private static PrimaryCompute program,alternate;
+    private static PrimaryCompute program,alternate,lastView;
+    private static final VcmScreenshots photos=new VcmScreenshots();
     private static AsyncRrTimeline async;
     private static boolean lastRequested,displayedThisFrame,observedNativeRr;
     private static String asyncBlocked;
@@ -292,6 +293,14 @@ public final class PrimaryWorld implements ClientModInitializer {
         return new ImageBinding(attachment.view(),attachment.image(),attachment.format());
     }
 
+    public static boolean requestPhoto(java.io.File directory,com.mojang.blaze3d.pipeline.RenderTarget target,
+                                       java.util.function.Consumer<net.minecraft.network.chat.Component> message){
+        if(!TransportSettings.F2_VCM || lastView==null || !replaceWorld() || world!=Minecraft.getInstance().level)
+            return false;
+        photos.request(lastView,directory,target,message);
+        return true;
+    }
+
     public static void render(GameRenderer renderer){
         guides=null;
         var mc=Minecraft.getInstance();
@@ -331,7 +340,7 @@ public final class PrimaryWorld implements ClientModInitializer {
                 String conflict=asyncAccelerationConflict();
                 if(conflict!=null)blockAsync(conflict);
             }
-            boolean changeToAsync=async==null && requested && observedNativeRr && asyncBlocked==null;
+            boolean changeToAsync=async==null && requested && observedNativeRr && asyncBlocked==null && !photos.pending();
             if(changeToAsync)activateAsync(vkDevice,target.width,target.height);
             if(program==null){
                 program=createRenderer(target.width,target.height);
@@ -355,24 +364,30 @@ public final class PrimaryWorld implements ClientModInitializer {
             boolean reset=prevForward==null;
             if(reset){prevForward=forward;prevX=x;prevY=y;prevZ=z;prevFov=fov;}
             float cloudBase=cam.attributeProbe().getValue(net.minecraft.world.attribute.EnvironmentAttributes.CLOUD_HEIGHT,0f)-(float)options.oy();
+            photos.prepare(program,captured.words());
             var cmd=vk.allocateAndBeginTransientCommandBuffer();
             ++frame;
             var trace=program;
             if(async==null){
                 trace.record(cmd,texture.vkImage(),x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
                     prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+                photos.trace(cmd);
             }else{
                 long sequence=async.nextFrame();
                 if(AsyncRrPlan.slot(sequence)==1)trace=alternate;
                 var prefix=async.begin();
                 trace.recordTrace(prefix,x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
                     prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+                photos.trace(prefix);
                 async.enqueue(vk,prefix,sequence);
                 trace.copyToMain(cmd,texture.vkImage());
             }
+            photos.copy(cmd);
             prevForward=forward;prevX=x;prevY=y;prevZ=z;prevFov=fov;
             PrimaryCompute.check(vkEndCommandBuffer(cmd),"end native path trace command buffer");
             vk.execute(cmd);
+            lastView=trace;
+            photos.publish(disposers);
             if(acceleration!=null)acceleration.afterSubmission(disposers);
             guides=new RayReconstructionGuides(rrGuide(trace,0),rrGuide(trace,1),rrGuide(trace,2),rrGuide(trace,3),
                 (buffer,src,dst,w,h)->{
@@ -406,6 +421,8 @@ public final class PrimaryWorld implements ClientModInitializer {
         PrimaryCompute.check(org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(device),"wait for native renderer");
         while(!pending.isEmpty())pending.removeFirst().close();
         disposers.forEach(Runnable::run);disposers.clear();
+        photos.cancel();
+        lastView=null;
         RrDisplay.close();
         if(alternate!=null){alternate.close();alternate=null;}
         if(program!=null){program.close();program=null;}
