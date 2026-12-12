@@ -69,30 +69,48 @@ abstract class RayQueryFeatures {
                         "clusterAccelerationStructure"));
                 }else System.out.println("PRISM_CLAS_UNAVAILABLE reason=extension or physical feature absent");
             }
-            if(RayVariants.opacity()){
-                // RenderPearl requests Vulkan 1.2 at instance creation. Include the Vulkan 1.2
-                // path dependencies for KHR_device_address_commands, not just the promoted 1.3 API.
-                Set<String> needed=Set.of("VK_KHR_opacity_micromap","VK_KHR_device_address_commands",
-                    "VK_KHR_synchronization2","VK_EXT_extended_dynamic_state");
-                Set<String> opacityMissing=physical.getMissingExtensions(needed);
-                var opacity=VkPhysicalDeviceOpacityMicromapFeaturesKHR.calloc(s).sType$Default();
-                var addressCommands=VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.calloc(s).sType$Default().pNext(opacity.address());
-                if(opacityMissing.isEmpty())VK11.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(),
-                    VkPhysicalDeviceFeatures2.calloc(s).sType$Default().pNext(addressCommands.address()));
-                if(!opacityMissing.isEmpty() || !opacity.micromap() || !addressCommands.deviceAddressCommands()){
-                    System.out.printf("PRISM_RT_OPACITY_UNAVAILABLE extensions=%s feature=%b deviceAddressCommands=%b%n",
-                         opacityMissing,opacity.micromap(),addressCommands.deviceAddressCommands());
-                }else{
-                    extensions.addAll(needed);
-                    features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesKHR.class),"micromap"));
-                    features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.class),"deviceAddressCommands"));
-                    System.out.println("PRISM_RT_OPACITY_REQUEST");
-                }
-            }
+            if(RayVariants.opacity())prism$enableOpacity(physical,s,extensions,features);
             var physicalVariants=requested.supportedBy(
                 extensions.contains(NVClusterAccelerationStructure.VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME),
                 extensions.contains(NVPartitionedAccelerationStructure.VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME));
             return PathDispatch.selected().enable(current.composite(new FeatureSet("PrismBounce KHR ray query",extensions,features)),physical,physicalVariants);
         }
+    }
+
+    // EXT already enables micromaps for all ray queries. KHR-only devices
+    // also need an OpacityMicromapIdKHR declaration in each querying shader.
+    @org.spongepowered.asm.mixin.Unique
+    private static void prism$enableOpacity(VulkanPhysicalDevice physical,MemoryStack s,
+                                             Set<String> extensions,Set<VulkanFeature> features){
+        var ext=Set.of("VK_EXT_opacity_micromap","VK_KHR_synchronization2");
+        if(physical.getMissingExtensions(ext).isEmpty()){
+            var feature=VkPhysicalDeviceOpacityMicromapFeaturesEXT.calloc(s).sType$Default();
+            VK11.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(),
+                VkPhysicalDeviceFeatures2.calloc(s).sType$Default().pNext(feature.address()));
+            if(feature.micromap()){
+                extensions.addAll(ext);
+                features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesEXT.class),"micromap"));
+                System.out.println("PRISM_RT_OPACITY_REQUEST api=EXT");
+                return;
+            }
+        }
+        // RenderPearl requests Vulkan 1.2. Include the dependencies that
+        // were subsequently promoted into Vulkan 1.3.
+        var khr=Set.of("VK_KHR_opacity_micromap","VK_KHR_device_address_commands",
+            "VK_KHR_synchronization2","VK_EXT_extended_dynamic_state");
+        Set<String> missing=physical.getMissingExtensions(khr);
+        var opacity=VkPhysicalDeviceOpacityMicromapFeaturesKHR.calloc(s).sType$Default();
+        var commands=VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.calloc(s).sType$Default().pNext(opacity.address());
+        if(missing.isEmpty())VK11.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(),
+            VkPhysicalDeviceFeatures2.calloc(s).sType$Default().pNext(commands.address()));
+        if(!missing.isEmpty()||!opacity.micromap()||!commands.deviceAddressCommands()){
+            System.out.printf("PRISM_RT_OPACITY_UNAVAILABLE extensions=%s feature=%b deviceAddressCommands=%b%n",
+                missing,opacity.micromap(),commands.deviceAddressCommands());
+            return;
+        }
+        extensions.addAll(khr);
+        features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesKHR.class),"micromap"));
+        features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.class),"deviceAddressCommands"));
+        System.out.println("PRISM_RT_OPACITY_REQUEST api=KHR");
     }
 }

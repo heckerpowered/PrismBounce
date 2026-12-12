@@ -294,7 +294,9 @@ final class PrimaryCompute implements AutoCloseable {
         final String source;
         try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
-            source=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            source=hardware!=null && hardware.khrMicromap()
+                ?kernel.replace("#version 450","#version 450\n#define PRISM_KHR_OMM 1"):kernel;
         }
         String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
         String compute=dispatch.isRayGen()?PathDispatch.Compute.shaderSource(source,true,contacts,hardware.clustered()):active;

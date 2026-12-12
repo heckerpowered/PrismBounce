@@ -8,6 +8,7 @@ import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK12.*;
 import static org.lwjgl.vulkan.KHRAccelerationStructure.*;
 import static org.lwjgl.vulkan.KHROpacityMicromap.*;
+import static org.lwjgl.vulkan.EXTOpacityMicromap.*;
 import static org.lwjgl.vulkan.NVClusterAccelerationStructure.*;
 import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static prism.primary.PrimaryCompute.check;
@@ -20,7 +21,7 @@ final class HardwareScene implements AutoCloseable {
         // A glass-only query can skip every opaque instance.
         int mask(){return glass ? 4 : opaque ? 1 : 2;}
     }
-    private record Batch(int first,int vertices,Acceleration acceleration,Section section) {}
+    private record Batch(int first,int vertices,int mapped,Acceleration acceleration,Section section) {}
     private record Partition(int x,int z) {}
     private record Span(int first,int count) {}
     private final VkDevice device;
@@ -46,6 +47,7 @@ final class HardwareScene implements AutoCloseable {
     private final Set<Acceleration> retired=new HashSet<>();
     private Buffer opacityIndices,microData,microLayout;
     private Acceleration opacityMicromap;
+    private long extMicromap;
     private int microCount,microLevel,microBlockBytes;
     private long microDataAddress;
 
@@ -93,20 +95,11 @@ final class HardwareScene implements AutoCloseable {
             instances=buffer(s,(long)VkAccelerationStructureInstanceKHR.SIZEOF*groups.size(),
                 input|(clustered||sizeQueries!=0?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
             long biggest=0;
-            if(rays.opacity()!=null && !clustered){
-                var caps=device.getCapabilities();
-                if(caps.VK_KHR_opacity_micromap && caps.VK_KHR_device_address_commands){
-                    var baked=prepareMicromap(s,triangleCount,input,rays.opacity());
-                    biggest=opacityMicromap.scratchBytes;
-                    opacityIndices=buffer(s,4L*triangleCount,input,true);
-                    var indices=map(s,opacityIndices);
-                    try{
-                        // Optical sidecars may give a solid or cutout a different shadow policy.
-                        for(var entry:groups.entrySet())for(int id:entry.getValue())
-                            indices.putInt(entry.getKey().glass ? -4 : baked.get(id));
-                    }finally{vkUnmapMemory(device,opacityIndices.memory);}
-                }else System.out.println("PRISM_OMM_DISABLED reason=missing device features");
-            }
+            // An EXT BLAS needs the count of non-special indices, including
+            // repeated references, rather than the number of distinct maps.
+            var mappedCounts=new HashMap<Section,Integer>();
+            if(rays.opacity()!=null && !clustered)
+                biggest=prepareMicromap(s,triangleCount,input,rays.opacity(),groups,mappedCounts);
             int first=0;
             try(var maps=MemoryStack.stackPush()){
                 var xyz=map(maps,vertices);
@@ -130,9 +123,10 @@ final class HardwareScene implements AutoCloseable {
                                     }
                                 }
                                 try(var t=MemoryStack.stackPush()){
-                                    var child=clustered?null:create(t,triangles(t,first,indices.size()),indices.size(),false);
+                                    int mapped=mappedCounts.getOrDefault(section,0);
+                                    var child=clustered?null:create(t,triangles(t,first,indices.size(),mapped),indices.size(),false);
                                     if(child!=null)biggest=Math.max(biggest,child.scratchBytes);
-                                    batches.add(new Batch(first,indices.size(),child,section));
+                                    batches.add(new Batch(first,indices.size(),mapped,child,section));
                                     var tr=instance.transform();
                                     for(int i=0;i<12;i++)tr.matrix(i,0f);
                                     tr.matrix(0,1f).matrix(5,1f).matrix(10,1f);
@@ -381,40 +375,111 @@ final class HardwareScene implements AutoCloseable {
             return buffer;
         }catch(RuntimeException | Error e){vkDestroyBuffer(device,handle,null);if(memory!=0)vkFreeMemory(device,memory,null);throw e;}
     }
-    private java.nio.IntBuffer prepareMicromap(MemoryStack s,int triangleCount,int input,byte[] opacity) {
+
+    boolean khrMicromap(){return opacityMicromap!=null;}
+    boolean hasMicromap(){return khrMicromap() || extMicromap!=0;}
+
+    private long prepareMicromap(MemoryStack s,int triangleCount,int input,byte[] opacity,
+                                 Map<Section,List<Integer>> groups,Map<Section,Integer> mappedCounts){
+        var caps=device.getCapabilities();
+        boolean ext=caps.VK_EXT_opacity_micromap && caps.vkCmdBuildMicromapsEXT!=0;
+        int maxLevel;
+        long maxMaps;
+        if(ext){
+            var props=VkPhysicalDeviceOpacityMicromapPropertiesEXT.calloc(s).sType$Default();
+            VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
+                VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
+            maxLevel=props.maxOpacity4StateSubdivisionLevel();
+            maxMaps=Integer.MAX_VALUE;
+        }else if(caps.VK_KHR_opacity_micromap && caps.VK_KHR_device_address_commands){
+            var props=VkPhysicalDeviceOpacityMicromapPropertiesKHR.calloc(s).sType$Default();
+            VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
+                VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
+            maxLevel=props.maxOpacity4StateSubdivisionLevel();
+            maxMaps=props.maxMicromapTriangles();
+        }else{
+            System.out.println("PRISM_OMM_DISABLED reason=missing device features");
+            return 0;
+        }
+
+        // NativeRayData has checked the header, digest, dimensions and indices.
         var blob=ByteBuffer.wrap(opacity).order(ByteOrder.LITTLE_ENDIAN);
-        if(blob.remaining()<16)throw new IllegalArgumentException("Truncated opacity data");
-        if(blob.getInt()!=0x324f4250 || blob.getInt()!=triangleCount)
-            throw new IllegalStateException("Micromap-to-native mesh count mismatch");
-        microLevel=blob.getInt();microCount=blob.getInt();
-        var props=VkPhysicalDeviceOpacityMicromapPropertiesKHR.calloc(s).sType$Default();
-        VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
-            VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
-        if(microCount<=0 || microLevel<1 || microLevel>Math.min(8,props.maxOpacity4StateSubdivisionLevel()))
-            throw new IllegalStateException("Micromap bake level/count unsupported");
+        microLevel=blob.getInt(8);
+        microCount=blob.getInt(12);
+        long layoutBytes=(long)microCount*VkMicromapTriangleKHR.SIZEOF;
+        if(microLevel>maxLevel || microCount>maxMaps || layoutBytes>Integer.MAX_VALUE){
+            System.out.printf("PRISM_OMM_DISABLED level=%d maxLevel=%d maps=%d maxMaps=%d%n",
+                microLevel,maxLevel,microCount,maxMaps);
+            return 0;
+        }
+        var baked=blob.slice(16,4*triangleCount).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        blob.position(16+4*triangleCount);
         microBlockBytes=(1<<(2*microLevel))/4;
-        long payloadBytes=(long)microBlockBytes*microCount;
-        int indexBytes=4*triangleCount;
-        if(blob.remaining()!=indexBytes+payloadBytes)throw new IllegalStateException("Micromap bake size invalid");
-        var baked=blob.slice(blob.position(),indexBytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
-        for(int i=0;i<triangleCount;i++)
-            if(baked.get(i)<-4||baked.get(i)>=microCount)throw new IllegalStateException("Invalid micromap index");
-        blob.position(blob.position()+indexBytes);
-        microData=buffer(s,payloadBytes+255,input,true);
-        microDataAddress=(microData.address+255)&-256L;
-        microLayout=buffer(s,(long)microCount*VkMicromapTriangleKHR.SIZEOF,input,true);
+        opacityIndices=buffer(s,4L*triangleCount,input,true);
+        var indices=map(s,opacityIndices);
+        try{
+            for(var entry:groups.entrySet()){
+                int mapped=0;
+                for(int id:entry.getValue()){
+                    // Optical sidecars can change a solid or cutout's shadow policy.
+                    int index=entry.getKey().glass ? VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT : baked.get(id);
+                    indices.putInt(index);
+                    if(index>=0)mapped++;
+                }
+                mappedCounts.put(entry.getKey(),mapped);
+            }
+        }finally{vkUnmapMemory(device,opacityIndices.memory);}
+
+        int microInput=ext ? VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : input;
+        int payloadBytes=blob.remaining();
+        microData=buffer(s,Math.addExact(payloadBytes,255),microInput,true);
+        microDataAddress=align(microData.address,256);
+        microLayout=buffer(s,layoutBytes,microInput,true);
         var payload=map(s,microData);
         try{payload.position((int)(microDataAddress-microData.address));payload.put(blob);}
         finally{vkUnmapMemory(device,microData.memory);}
         var descriptorBytes=map(s,microLayout);
         try{
+            // Both APIs use a uint32 byte offset and two uint16 fields.
             var desc=VkMicromapTriangleKHR.create(MemoryUtil.memAddress(descriptorBytes),microCount);
             for(int i=0;i<microCount;i++)desc.get(i).dataOffset(i*microBlockBytes)
                 .subdivisionLevel((short)microLevel).format((short)VK_OPACITY_MICROMAP_FORMAT_4_STATE_KHR);
         }finally{vkUnmapMemory(device,microLayout.memory);}
-        opacityMicromap=create(s,microGeometry(s),microCount,false);
-        System.out.printf("PRISM_RT_OPACITY_MICROMAP level=%d maps=%d payload=%d%n",microLevel,microCount,payloadBytes);
-        return baked;
+        long bytes;
+        if(ext){
+            var sizes=VkMicromapBuildSizesInfoEXT.calloc(s).sType$Default();
+            vkGetMicromapBuildSizesEXT(device,VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,extBuild(s).get(0),sizes);
+            var storage=buffer(s,sizes.micromapSize(),VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT,false);
+            var out=s.mallocLong(1);
+            check(vkCreateMicromapEXT(device,VkMicromapCreateInfoEXT.calloc(s).sType$Default()
+                .type(VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT).buffer(storage.handle).size(storage.size),null,out),"create EXT micromap");
+            extMicromap=out.get(0);
+            bytes=sizes.buildScratchSize();
+        }else{
+            opacityMicromap=create(s,microGeometry(s),microCount,false);
+            bytes=opacityMicromap.scratchBytes;
+        }
+        System.out.printf("PRISM_RT_OPACITY_MICROMAP api=%s level=%d maps=%d payload=%d%n",
+            ext?"EXT":"KHR",microLevel,microCount,payloadBytes);
+        return bytes;
+    }
+
+    private VkMicromapUsageEXT.Buffer extUsage(MemoryStack s,int count){
+        var usage=VkMicromapUsageEXT.calloc(1,s);
+        usage.get(0).count(count).subdivisionLevel(microLevel).format(VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT);
+        return usage;
+    }
+
+    private VkMicromapBuildInfoEXT.Buffer extBuild(MemoryStack s){
+        var build=VkMicromapBuildInfoEXT.calloc(1,s);
+        var info=build.get(0).sType$Default().type(VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT)
+            .mode(VK_BUILD_MICROMAP_MODE_BUILD_EXT).flags(VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT)
+            .usageCountsCount(1).pUsageCounts(extUsage(s,microCount)).dstMicromap(extMicromap)
+            .triangleArrayStride(VkMicromapTriangleEXT.SIZEOF);
+        info.data().deviceAddress(microDataAddress);
+        info.triangleArray().deviceAddress(microLayout.address);
+        info.scratchData().deviceAddress(scratchAddress);
+        return build;
     }
 
     private VkAccelerationStructureGeometryKHR.Buffer microGeometry(MemoryStack s){
@@ -428,13 +493,19 @@ final class HardwareScene implements AutoCloseable {
         return g;
     }
 
-    private VkAccelerationStructureGeometryKHR.Buffer triangles(MemoryStack s,int first,int count){
+    private VkAccelerationStructureGeometryKHR.Buffer triangles(MemoryStack s,int first,int count,int mapped){
         var g=VkAccelerationStructureGeometryKHR.calloc(1,s);
         g.get(0).sType$Default().geometryType(VK_GEOMETRY_TYPE_TRIANGLES_KHR).geometry().triangles()
             .sType$Default().vertexFormat(VK_FORMAT_R32G32B32_SFLOAT).vertexStride(12)
             .maxVertex(3*count-1).indexType(KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR)
             .vertexData().deviceAddress(vertices.address+36L*first);
-        if(opacityIndices!=null){
+        if(extMicromap!=0 && mapped>0){
+            var chain=VkAccelerationStructureTrianglesOpacityMicromapEXT.calloc(s).sType$Default()
+                .indexType(VK_INDEX_TYPE_UINT32).indexStride(4).baseTriangle(0).micromap(extMicromap)
+                .usageCountsCount(1).pUsageCounts(extUsage(s,mapped));
+            chain.indexBuffer().deviceAddress(opacityIndices.address+4L*first);
+            g.get(0).geometry().triangles().pNext(chain.address());
+        }else if(opacityMicromap!=null && mapped>0){
             var triangles=g.get(0).geometry().triangles();
             triangles.pNext(VkAccelerationStructureTrianglesOpacityMicromapKHR.calloc(s).sType$Default()
                 .indexType(VK_INDEX_TYPE_UINT32).indexBuffer(opacityIndices.address+4L*first).indexStride(4)
@@ -548,7 +619,7 @@ final class HardwareScene implements AutoCloseable {
                     long offset=(long)i*VkAccelerationStructureInstanceKHR.SIZEOF+
                         VkAccelerationStructureInstanceKHR.ACCELERATIONSTRUCTUREREFERENCE;
                     vkCmdUpdateBuffer(cmd,instances.handle,offset,t.longs(compact.address));
-                    batches.set(i,new Batch(batch.first,batch.vertices,compact,batch.section));
+                    batches.set(i,new Batch(batch.first,batch.vertices,batch.mapped,compact,batch.section));
                     retired.add(old);
                     saved+=old.storage.size-bytes;
                 }catch(PrimaryCompute.VulkanFailure e){
@@ -573,7 +644,18 @@ final class HardwareScene implements AutoCloseable {
     void recordScene(VkCommandBuffer cmd){
         if(compaction==Compaction.COPY)recordCompaction(cmd);
         if(recorded)return;
-        if(opacityMicromap!=null){
+        if(extMicromap!=0){
+            try(var s=MemoryStack.stackPush()){
+                vkCmdBuildMicromapsEXT(cmd,extBuild(s));
+                // The EXT micromap stage has a 64-bit mask. A global dependency
+                // covers its writes and scratch reuse on Vulkan 1.2 queues.
+                var dependency=VkMemoryBarrier.calloc(1,s);
+                dependency.get(0).sType$Default().srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,dependency,null,null);
+            }
+        }else if(opacityMicromap!=null){
             try(var s=MemoryStack.stackPush()){
                 recordBuild(cmd,s,microGeometry(s),microCount,false,opacityMicromap);
                 barrier(cmd,s,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
@@ -605,7 +687,7 @@ final class HardwareScene implements AutoCloseable {
             }
         }else for(var batch:batches){
             try(var s=MemoryStack.stackPush()){
-                recordBuild(cmd,s,triangles(s,batch.first,batch.vertices),batch.vertices,false,batch.acceleration);
+                recordBuild(cmd,s,triangles(s,batch.first,batch.vertices,batch.mapped),batch.vertices,false,batch.acceleration);
                 barrier(cmd,s,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                     VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
             }
@@ -643,6 +725,8 @@ final class HardwareScene implements AutoCloseable {
         sizeQueries=0;
         for(int i=structures.size()-1;i>=0;i--)vkDestroyAccelerationStructureKHR(device,structures.get(i).handle,null);
         structures.clear();
+        if(extMicromap!=0)vkDestroyMicromapEXT(device,extMicromap,null);
+        extMicromap=0;
         for(var b:buffers){vkDestroyBuffer(device,b.handle,null);vkFreeMemory(device,b.memory,null);}
         buffers.clear();
     }

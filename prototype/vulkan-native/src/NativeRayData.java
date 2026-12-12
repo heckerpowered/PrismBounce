@@ -54,10 +54,20 @@ public final class NativeRayData {
         if(RayVariants.opacity()){
             try{
                 byte[] candidate=read(dir,manifest,"native-opacity.bin");
-                var header=words(candidate);
-                if(header.remaining()<4 || header.get(1)!=count || header.get(0)!=0x324f4250)
+                // A level-one map is a single byte. Only the header and index
+                // array are word-aligned, the payload need not end on a word.
+                var header=ByteBuffer.wrap(candidate).order(ByteOrder.LITTLE_ENDIAN);
+                if(header.remaining()<16 || header.getInt(4)!=count || header.getInt(0)!=0x324f4250)
                     throw new IllegalArgumentException("Need PBO2 baked for fractional coverage");
-                if(header.get(3)>0)opacity=candidate;
+                int level=header.getInt(8),maps=header.getInt(12);
+                if(level<1||level>8||maps<0||maps>count ||
+                        16L+4L*count+((1L<<(2*level))/4L)*maps!=candidate.length)
+                    throw new IllegalArgumentException("Bad PBO2 level, count or length");
+                for(int i=0;i<count;i++){
+                    int index=header.getInt(16+i*4);
+                    if(index < -4 || index>=maps)throw new IllegalArgumentException("Invalid micromap index");
+                }
+                if(maps>0)opacity=candidate;
                 else System.out.println("PRISM_OMM_DISABLED reason=no mixed microtriangles");
             }catch(IOException | IllegalArgumentException e){
                 System.out.printf("PRISM_OMM_DISABLED reason=%s%n",e.getMessage());
@@ -85,6 +95,7 @@ public final class NativeRayData {
         }
     }
     byte[] opacity(){return opacity;}
+    NativeRayData withoutOpacity(){return new NativeRayData(owners,contacts,ranks,null);}
     IntBuffer owners(){return owners.asReadOnlyBuffer();}
     int[] addContacts(int[] base){
         var a=java.util.Arrays.copyOf(base,Math.addExact(base.length,Math.addExact(contacts.remaining(),ranks.remaining())));

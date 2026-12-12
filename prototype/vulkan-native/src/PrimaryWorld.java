@@ -169,10 +169,14 @@ public final class PrimaryWorld implements ClientModInitializer {
                     try{
                         return createHardwareProgram(w,h);
                     }catch(Exception e){
-                        if(deviceLost(e)||!(acceleration.clustered()||acceleration.partitioned()))throw e;
-                        System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=accelerated pipeline validation failed: %s%n",e.getMessage());
+                        if(deviceLost(e))throw e;
+                        if(acceleration.hasMicromap()){
+                            System.out.printf("PRISM_OMM_DISABLED reason=pipeline: %s%n",e.getMessage());
+                        }else if(acceleration.clustered()||acceleration.partitioned()){
+                            System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=accelerated pipeline validation failed: %s%n",e.getMessage());
+                        }else throw e;
                         closeAcceleration();
-                        acceleration=new HardwareScene(device,captured.words(),captured.rays(),RayVariants.STANDARD);
+                        acceleration=new HardwareScene(device,captured.words(),captured.rays().withoutOpacity(),RayVariants.STANDARD);
                         return createHardwareProgram(w,h);
                     }
                 }catch(Exception failure){
@@ -231,9 +235,13 @@ public final class PrimaryWorld implements ClientModInitializer {
         try{
             return new HardwareScene(device,captured.words(),captured.rays(),active);
         }catch(RuntimeException e){
-            if(!active.usesAlternateAcceleration()||deviceLost(e))throw e;
-            System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=%s%n",e.getMessage());
-            return new HardwareScene(device,captured.words(),captured.rays(),RayVariants.STANDARD);
+            if(deviceLost(e))throw e;
+            if(captured.rays().opacity()!=null){
+                System.out.printf("PRISM_OMM_DISABLED reason=build: %s%n",e.getMessage());
+            }else if(active.usesAlternateAcceleration()){
+                System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=%s%n",e.getMessage());
+            }else throw e;
+            return new HardwareScene(device,captured.words(),captured.rays().withoutOpacity(),RayVariants.STANDARD);
         }
     }
 

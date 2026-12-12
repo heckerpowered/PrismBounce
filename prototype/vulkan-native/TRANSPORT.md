@@ -182,8 +182,12 @@ For OMM run `python prepare_ray_layout.py CAPTURE_DIR CLEAN_SCENE_DIR --opacity-
 using the original section packets and a scene copy without ray metadata. This generates
 `native-opacity.bin` together with its hash in `ray-layout.properties`. PBO2 keeps
 fractional texels unknown. Optics sidecars can override an opaque material, so all
-glass indices are forced to unknown during upload. Missing OMM data or device support
-leaves ordinary shader coverage active. Check `PRISM_RT_OPACITY_MICROMAP` and
+glass indices are forced to unknown during upload. The renderer uses
+[EXT](https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_opacity_micromap.html)
+when available. KHR-only devices use the
+[ray query execution mode](https://docs.vulkan.org/spec/latest/chapters/raytraversal.html)
+in all traversal shaders. Missing or unsuitable OMM data, unsupported shader
+compilers and unavailable device features leave ordinary shader coverage active. Check `PRISM_RT_OPACITY_MICROMAP` and
 `PRISM_OMM_DISABLED`.
 
 ## Implementation references

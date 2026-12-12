@@ -2,6 +2,10 @@
 #extension GL_GOOGLE_include_directive : enable
 #ifdef PRISM_HARDWARE_RAYS
 #extension GL_EXT_ray_query : require
+#ifdef PRISM_KHR_OMM
+#extension GL_EXT_opacity_micromap_ray_query_mode : require
+const bool gl_EnableOpacityMicromapEXT=true;
+#endif
 #endif
 #ifdef PRISM_CLUSTERS
 #extension GL_NV_cluster_acceleration_structure : require
