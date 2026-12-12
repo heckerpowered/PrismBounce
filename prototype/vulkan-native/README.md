@@ -32,8 +32,11 @@ Launch with -Dprism.native.scene=/path/to/scene.properties. Origins state which 
 coordinate corresponds to (0,0,0) in the capture. The active game camera drives view and
 projection; the scene is static and only enabled in the configured dimension. Replacing
 whole world rendering and the hand means entities and held items are not expected in the
-capture. This QA-era sky uses fixed light orientation and cloud pattern with a configurable
-sky gain; this does not hook dynamic sun, weather or a changing live world. The portable renderer keeps the separately tested Vulkan software BVH as a fallback.
+capture. Overworld skies follow the game’s sun, moon and eight lunar phases.
+The cloud pattern stays fixed and filters each ray separately. Live weather
+and geometry changes are outside this capture. Use `-Dprism.celestial=false`
+for the fixed sun or see [sky settings](TRANSPORT.md#sun-moon-and-cloud-visibility).
+The portable renderer keeps the Vulkan software BVH as a fallback.
 
 
 ## Windows transport profiles
@@ -117,9 +120,9 @@ History lasts one dispatch per renderer. Two banks use 64 bytes per tile plus
 Select `independent` to disable reuse while keeping the same light proposals.
 Scenes with no PBE1 emitters automatically use independent sampling in DI mode.
 
-All modes include diffuse direct sunlight, PBE1 area lights,
+All modes include diffuse sunlight and moonlight, PBE1 area lights,
 diffuse bounces, sky and clouds on escape, and single scattering along each of up
-to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Direct sunlight and
+to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Sunlight, moonlight and
 local lighting can connect to a surface or fog point through smooth glass. A diffuse hit on an emitter through such glass is excluded from the straight
 path estimate. Camera and ordinary diffuse continuation rays still use the
 capture's opaque/cutout policy. The sky model and static scene limits above apply.
@@ -166,8 +169,8 @@ minimum positive guide depth, so distant RR depth discrimination is limited.
 
 ## Fog lighting through windows
 
-The native path samples direct sunlight and PBE1 emitting texels along camera and
-bounce segments. Sun and sky strength follow the scene's `skyScale`. Local lights
+The native path samples sunlight, moonlight and PBE1 emitting texels along camera and
+bounce segments. Sun, moon and sky strength follow the scene's `skyScale`. Local lights
 use the captured emission map, including when `skyScale=0`. The loaded-terrain
 fade acts behind the physical fog. Its density does not illuminate the fog.
 

@@ -134,9 +134,9 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
 #endif
         return interiorLocal(p,normal,layers.x,hero,singleLayer,draws,rng,direct);
     }
-    bool solar=proposal==1;
+    bool fromDisk=proposal==1;
     float pdf=1.;
-    vec3 outside=solar?sampleSun(rng):sampleEnvironment(p,rng,pdf);
+    vec3 outside=fromDisk?sampleCelestialDisk(rng):sampleEnvironment(p,rng,pdf);
     if(pdf<=0. || outside.y<=0.)return false;
     ExitPlane plane;
     float pmf;
@@ -144,7 +144,7 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
     ExitConnection edge;
     if(!connectExit(p,plane,outside,vec3(0),vec3(0),true,edge))return false;
     vec3 q=p+edge.span*edge.wi;
-    vec3 incident=solar?sunlightAt(q,outside)*cloudTransmittance(q,outside,1728.):skyLight(q,outside,false);
+    vec3 incident=fromDisk?diskLight(q,outside,true):skyLight(q,outside,false);
     direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.);
     return true;
 }

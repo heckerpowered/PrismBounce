@@ -35,7 +35,7 @@ void main(){
         Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,cone),materialRoughness(h.id));
         p=surfaceOrigin(h);
         PathWeight unit=initialWeight(rng);
-        vec3 light=solarEstimate(unit,p,bsdf,continuation,rng);
+        vec3 light=diskEstimate(unit,p,bsdf,continuation,rng);
         light+=skyEstimate(unit,p,bsdf,continuation,rng);
         EmitterPoint emitter;
         if(sampleEmitter(p,h.normal,sobol(rng,0x1bd5fc9au),emitter))
@@ -74,7 +74,7 @@ void main(){
                 beta*=air.transmittance;
                 if(!found){
                     light+=beta*escapedLight(initialWeight(rng),p,direction,pdf,false);
-                    light+=beta*escapedSun(initialWeight(rng),p,direction,pdf);
+                    light+=beta*escapedDisk(initialWeight(rng),p,direction,pdf);
                 }else{
                     vec3 planet;
                     light+=beta*aerialPerspective(p,direction,extent,planet);

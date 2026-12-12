@@ -21,7 +21,7 @@ ivec2 volumeSources(FogViewSegment view,ivec2 pixel,float interaction){
     return ivec2(visibleVolumeTile(tile,depth),visibleVolumeTile(pairedTile(tile),depth));
 }
 
-// One fresh solar draw and one sky draw form a complete stratified estimate.
+// One fresh disk draw and one sky draw form a complete stratified estimate.
 // A replay keeps the random variables, including the medium distance, portal
 // choice and specular seed, but evaluates their mapping at the new receiver.
 vec3 resampleDistantFog(FogViewSegment view,ivec2 pixel,float interaction,ivec2 sources,inout uint rng){
@@ -30,7 +30,7 @@ vec3 resampleDistantFog(FogViewSegment view,ivec2 pixel,float interaction,ivec2 
     uvec4 record=uvec4(0);
     uint stream=hash(rng^0x61becc23u);
     for(int i=0;i<4;i++){
-        bool solar=i==0;
+        bool fromDisk=i==0;
         uint seed=hash(stream^uint(i)),age=0u;
         float inverse=1.;
         if(i>=2){
@@ -39,14 +39,14 @@ vec3 resampleDistantFog(FogViewSegment view,ivec2 pixel,float interaction,ivec2 
             uvec4 prior=historyRecords[source+FOG_ENV_SLOT];
             if(prior.z==0u || prior.w>=6u)continue;
             seed=prior.x;
-            solar=prior.y!=0u;
+            fromDisk=prior.y!=0u;
             inverse=uintBitsToFloat(prior.z);
             age=prior.w+1u;
             groups+=1.;
         }
         uint state=seed;
         vec3 probe=interactionPoint(view,interaction,sample01(state));
-        vec3 estimate=solar?fogSunlight(probe,view.direction,state):fogSkylight(probe,view.direction,state);
+        vec3 estimate=fromDisk?fogDiskLighting(probe,view.direction,state):fogSkylight(probe,view.direction,state);
         float target=max(1.e-6,dot(estimate,vec3(.2126,.7152,.0722)));
         float weight=inverse*target;
         if(isnan(weight) || isinf(weight))continue;
@@ -54,7 +54,7 @@ vec3 resampleDistantFog(FogViewSegment view,ivec2 pixel,float interaction,ivec2 
         if(sample01(rng)*total<weight){
             selected=estimate;
             selectedTarget=target;
-            record=uvec4(seed,uint(solar),0u,age);
+            record=uvec4(seed,uint(fromDisk),0u,age);
         }
     }
     float correction=total/(groups*selectedTarget);

@@ -46,18 +46,22 @@ CameraLink eyeLink(vec3 wi,float pdf,float d2,vec3 nx,vec3 ny,float roughness){
 // Each draw from the sky uses the dome CDF without receiver-specific portals.
 float localLightProbability(){
     if(PRISM_EMITTER_WORD(3u)==0u)return 0.;
-    return camera.skyScale>0. ? .5 : 1.;
-}
-float sunlightProbability(){
-#ifdef PRISM_SKY
+    if(camera.skyScale<=0.)return 1.;
+#ifndef PRISM_SKY
+    if(!any(greaterThan(diskProbabilities(),vec2(0))))return 1.;
+#endif
     return .5;
+}
+float diskLaunchProbability(){
+#ifdef PRISM_SKY
+    return any(greaterThan(diskProbabilities(),vec2(0)))?.5:0.;
 #else
     return 1.;
 #endif
 }
 const float LAUNCH_RADIUS=64.;
 const float LAUNCH_AREA_PDF=invPi/(LAUNCH_RADIUS*LAUNCH_RADIUS);
-const uint DISTANT_VERTEX=0x80000000u,SOLAR_VERTEX=0x40000000u;
+const uint DISTANT_VERTEX=0x80000000u,DISK_VERTEX=0x40000000u;
 
 // Camera NEE and BSDF samples already share a power heuristic. Return
 // their combined share and the individual VC and VM shares of the path.
@@ -88,26 +92,27 @@ vec3 connectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 light,vec3 nl,uint tr
     return splitWeights(cameraDensities,connections,scatter);
 }
 
-// Directional paths use area at Y and solid angle at infinity. For the sun
-// both sides use unit disk probability, since sunlightAt integrates the disk.
+// Directional paths use area at Y and solid angle at infinity. The two
+// estimators use the same normalized mixture over the sun and lit moon.
+// Its density cancels from the ratio of the camera and light strategies.
 // Outside the launch sphere only camera strategies have support.
-vec3 skyConnectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 wi,bool solar,int eyeDepth){
+vec3 skyConnectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 wi,bool fromDisk,int eyeDepth){
     vec3 offset=y-camera.eyeFov.xyz;
     if(dot(offset,offset)>LAUNCH_RADIUS*LAUNCH_RADIUS || wi.y<=0.)return vec3(1,0,0);
-    float direct=solar?1.:environmentPdf(y,wi);
-    float emitted=solar?sunlightProbability():(1.-sunlightProbability())*skyDomePdf(wi);
+    float direct=fromDisk?1.:environmentPdf(y,wi);
+    float emitted=fromDisk?diskLaunchProbability():(1.-diskLaunchProbability())*skyDomePdf(wi);
     float connections=(1.-localLightProbability())*emitted*LAUNCH_AREA_PDF*max(0.,dot(ny,wi));
     Diffuse fromEye=Diffuse(ny,link.toEyeVertex,vec3(1),link.roughness);
     float bsdf=eyeDepth==PRISM_MAX_BOUNCES?0.:diffusePdf(fromEye,wi);
-    if(solar)bsdf=solarDensity(bsdf);
+    if(fromDisk)bsdf=diskRelativePdf(wi,bsdf);
     Diffuse fromLight=Diffuse(ny,wi,vec3(1),link.roughness);
     float scatter=diffusePdf(fromLight,link.toEyeVertex)*link.projection;
     return splitWeights(link.areaPdf*vec2(direct,bsdf),connections,scatter);
 }
 
-vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int depth,bool solar,uint rng){
+vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int depth,bool fromDisk,uint rng){
     float pdf=1.;
-    vec3 outside=solar?sampleSun(rng):sampleEnvironment(p,rng,pdf);
+    vec3 outside=fromDisk?sampleCelestialDisk(rng):sampleEnvironment(p,rng,pdf);
     if(pdf<=0. || outside.y<=0.)return vec3(0);
     if(dot(outside,b.n)<=0. && material[glassTable()]==0u)return vec3(0);
     bool refracted;
@@ -115,12 +120,12 @@ vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int dep
     float pmf;
     uvec2 planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,material[glassTable()],rng,pmf);
     refracted=planes.x!=0u;
-    vec3 incident=evaluateDistant(throughput,p,outside,solar,planes,wi);
+    vec3 incident=evaluateDistant(throughput,p,outside,fromDisk,planes,wi);
     float weight=1./pmf;
     if(!refracted){
-        if(link.areaPdf>0.)weight*=skyConnectionWeights(link,p,b.n,wi,solar,depth).x;
+        if(link.areaPdf>0.)weight*=skyConnectionWeights(link,p,b.n,wi,fromDisk,depth).x;
         float density=diffusePdf(b,wi);
-        if(depth<PRISM_MAX_BOUNCES)weight*=prismEmitterPowerWeight(pdf,solar?solarDensity(density):density);
+        if(depth<PRISM_MAX_BOUNCES)weight*=prismEmitterPowerWeight(pdf,fromDisk?diskRelativePdf(outside,density):density);
     }
     return illuminate(throughput,b,wi,incident)*(weight/pdf);
 }
@@ -136,14 +141,15 @@ vec3 photoDirect(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,vec3 dra
 #ifdef PASS_VCM_LIGHT
 bool launchDistant(inout uint rng,uint at,float pmf,out Hit y,out vec3 toLight,out vec3 flux){
     if(camera.skyScale<=0.)return false;
-    bool solar=sample01(rng)<sunlightProbability();
-    if(solar){
-        toLight=sampleSun(rng);
-        pmf*=sunlightProbability();
+    float diskPmf=diskLaunchProbability();
+    bool fromDisk=sample01(rng)<diskPmf;
+    if(fromDisk){
+        toLight=sampleCelestialDisk(rng);
+        pmf*=diskPmf;
     }else{
         float u=sample01(rng),v=sample01(rng);
         toLight=sampleSkyDome(u,v,rng);
-        pmf*=(1.-sunlightProbability())*skyDomePdf(toLight);
+        pmf*=(1.-diskPmf)*skyDomePdf(toLight);
     }
     if(pmf<=0. || toLight.y<=0.)return false;
     // Parallel rays start on a disk perpendicular to the sampled direction.
@@ -154,13 +160,13 @@ bool launchDistant(inout uint rng,uint at,float pmf,out Hit y,out vec3 toLight,o
     vec3 p=surfaceOrigin(y);
     if(distance(p,camera.eyeFov.xyz)>LAUNCH_RADIUS || dot(y.normal,toLight)<=0.)return false;
     vec3 wi;
-    flux=evaluateDistant(p,toLight,solar,uvec2(0),wi);
+    flux=evaluateDistant(p,toLight,fromDisk,uvec2(0),wi);
     if(!any(greaterThan(flux,vec3(0))))return false;
     // Keep the inverse density separate from the RGB spectrum.
     lightPaths[at+27u]=floatBitsToUint(1./(pmf*LAUNCH_AREA_PDF));
     // Reuse the triangle ID and barycentric words. Positive unit Y fits in
     // the low 30 bits, and a PBM1 triangle ID cannot reach bit 31.
-    lightPaths[at]=DISTANT_VERTEX|(solar?SOLAR_VERTEX:0u)|floatBitsToUint(toLight.y);
+    lightPaths[at]=DISTANT_VERTEX|(fromDisk?DISK_VERTEX:0u)|floatBitsToUint(toLight.y);
     lightPaths[at+14u]=floatBitsToUint(toLight.x);
     lightPaths[at+15u]=floatBitsToUint(toLight.z);
     return true;
@@ -306,7 +312,7 @@ vec3 vertexEstimate(PathWeight w,RayCone cone,uint at,vec3 x,Diffuse bx,int dept
     vec3 toLight,shares;
     if(distant){
         toLight=vec3(parameters.x,uintBitsToFloat(source&0x3fffffffu),parameters.y);
-        shares=skyConnectionWeights(link,y,ny,toLight,(source&SOLAR_VERTEX)!=0u,depth+1);
+        shares=skyConnectionWeights(link,y,ny,toLight,(source&DISK_VERTEX)!=0u,depth+1);
     }else{
         uint triangle=source-1u,record=meshTriangle(triangle);
         vec3 light=trianglePoint(triangle,parameters),a=prismReadMeshVec3(record);

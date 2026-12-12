@@ -177,11 +177,11 @@ vec3 fogDirect(PathWeight w,vec3 p,vec3 forward,bool continuation,uint seed){
     vec3 light=vec3(0);
     if(camera.skyScale>0.){
         vec3 wi;
-        vec3 sun=sampleSun(rng);
-        vec3 solar=evaluateDistant(p,sun,true,uvec2(0),wi);
-        float solarPhase=phaseHG(dot(forward,sun),fogAnisotropy);
-        float solarMis=continuation?prismEmitterPowerWeight(1.,solarDensity(solarPhase)):1.;
-        light+=contribution(w,solar)*(solarPhase*solarMis);
+        vec3 disk=sampleCelestialDisk(rng);
+        vec3 diskValue=evaluateDistant(p,disk,true,uvec2(0),wi);
+        float diskPhase=phaseHG(dot(forward,disk),fogAnisotropy);
+        float diskMis=continuation?prismEmitterPowerWeight(1.,diskRelativePdf(disk,diskPhase)):1.;
+        light+=contribution(w,diskValue)*(diskPhase*diskMis);
 #ifdef PRISM_SKY
         float pdf;
         vec3 sky=sampleEnvironment(p,rng,pdf);

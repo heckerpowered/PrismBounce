@@ -76,7 +76,8 @@ final class VcmPass {
         // Keep the keypress pose and use the jitter word for the strip offset.
         // Film and lens draws are indexed by the full pixel address and iteration.
         camera.putFloat(28, (float)width / height);
-        camera.putInt(96, samples).putInt(100, firstRow);
+        // Preserve the sky code. A photo uses the full low half for its count.
+        camera.putInt(96, (camera.getInt(96) & 0xffff0000) | samples).putInt(100, firstRow);
         camera.putInt(112, iteration).putInt(120, -1).putInt(124, 0);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, camera);
         if (firstRow == 0) buildPhotonMap(cmd);

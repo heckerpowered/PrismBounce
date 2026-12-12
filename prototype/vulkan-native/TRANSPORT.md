@@ -30,8 +30,8 @@ The unified preset enables the following boolean properties. Override a property
 | `coverageMips` | Filter cutout coverage by projected size when both hashed alpha and ray cones are active. Requesting static opacity micromaps keeps base-level alpha on both backends. |
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
 | `eon`, `cltc` | Rough diffuse energy compensation and clipped cosine sampling with a uniform defensive lobe. Setting `cltc=false` uses cosine sampling of EON. |
-| `skySampling` | Equal-solid-angle sky CDF, separate solar disk, optional aperture proposals. Direct lighting and BSDF hits use complementary weights. |
-| `atmosphere` | Static spherical transmittance, multiple scattering and sky-view tables, plus finite-segment aerial perspective. The solar direction is the captured renderer's fixed direction. |
+| `skySampling` | Equal-solid-angle sky CDF, separate sun and moon disk sampling, optional portal proposals. Direct lighting and BSDF hits use complementary weights. |
+| `atmosphere` | Spherical transmittance, multiple scattering, sky-view tables indexed by source elevation, and finite-segment aerial perspective. |
 
 Optional `transport.properties` lives next to `scene.properties`. Portal coordinates are
 capture-relative blocks. Each row contains one corner and two independent edge vectors.
@@ -53,7 +53,7 @@ portal.0=4 1 5, 2 0 0, 0 3 0
 Spectral transport is opt-in. Supply an sRGB RGB2Spec model as `srgb.coeff` (little-endian
 SPEC format) or let the loader fit a small 12³ table per dominant channel. The observer
 uses analytic CIE fits with a white-balanced daylight approximation. The material reflectance is reconstructed before applying the EON multiple
-scattering term. Direct emitters, sky, solar lighting and the diffuse continuation
+scattering term. Direct emitters, sky, sun, moon and the diffuse continuation
 are evaluated with the current wavelength packet. Light sources, atmosphere,
 the SHaRC cache, VCM photon flux and glass filter inputs are RGB models.
 There is no measured spectral material library.
@@ -71,7 +71,7 @@ launch profile remains `legacy`. Unified and wavefront share these settings.
 
 Russian roulette uses the largest active throughput channel and removes the
 reversible radiance scaling from refraction. Survivors divide by their
-survival probability. Straight emitter, sky and solar disk samples share
+survival probability. Straight emitter, sky and celestial disk samples share
 complementary MIS weights with direction sampling. Discrete Fresnel choices
 are separate from the continuous direction PDF.
 
@@ -156,6 +156,35 @@ direction and visibility. Nested, internally reflected and unsolved chains
 stay on the traced path. These can be noisy, especially for small lights.
 Reference mode reaches all such chains by continuation.
 
+## Sun, moon and cloud visibility
+
+The renderer reads the current frame's sun angle, moon angle and Minecraft
+moon phase for Overworld skies. `-Dprism.moonPhase=auto` follows the world.
+An explicit [phase name](WINDOWS.md#日月与云层) overrides only the phase.
+`-Dprism.celestial=false` restores the fixed capture sun. Non-Overworld
+skyboxes keep the fixed source. The scene's `skyScale` multiplies all sky
+and celestial contributions, independently of the local emitters.
+
+The illuminated fraction is `(1 + cos(phase angle)) / 2`. Compressing each
+chord of a uniform equal-area disk toward the waxing or waning limb gives
+uniform samples on that region. Camera rays see the same shape. The direct
+estimator divides by the mixture density of the two disks. A new moon
+has no disk samples or moonlit sky, while the night retains a small airglow.
+`moonStrength` (default 0.015) scales the full moon's integrated irradiance.
+`moonRadiusDegrees` (default 1.25) controls angular radius independently.
+The defaults are artistic. Cloud density affects transmittance along each
+traced segment. It never changes the phase, source power or disk PDF.
+
+The atmosphere stores a clear-sky response to unit irradiance for six
+observer altitudes and 19 source elevations, with denser spacing near the
+horizon. Both sources use the same table in their own azimuth frames.
+The sky proposal interpolates ground-level CDFs and mixes the sources by
+estimated energy. Its uniform component retains support for clouds.
+For short aerial segments the two scattering terms share one extinction
+integral. An abrupt change of more than one degree, a disk center crossing
+the horizon or a phase change invalidates lighting history in each renderer
+slot. `PRISM_CELESTIAL` reports the selected phase and orbit angles in radians.
+
 ## Combined lighting
 
 `-Dprism.transport=unified -Dprism.restir=combined` is the main integration path.
@@ -190,7 +219,7 @@ the requested byte count. Async RR uses two renderers.
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
-| `volumeReuse`, `sms` | true | Reuse local, solar and sky fog samples. On optical scenes, SMS stores ordered interface IDs for both local and distant surface connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
+| `volumeReuse`, `sms` | true | Reuse local, sun or moon disk and sky fog samples. On optical scenes, SMS stores ordered interface IDs for both local and distant surface connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Up to 16 lanes share the decoded texels for a 4×4, 8×2 or 2×8 footprint during primary visibility. A smaller group can share a 2×2 footprint. Partial groups and incompatible materials use the same bilinear filter independently. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
@@ -224,15 +253,15 @@ its history. Sparse pixels reject changes of triangle side and store the
 number of skipped dispatches with the color, without another image plane.
 
 Fog uses two independent reservoirs. One stores a local light and its ordered
-interface tuple. The other selects between stratified sun and sky scattering,
+interface tuple. The other selects between stratified disk and sky scattering,
 including the sampled distance along the view ray. For both, the optical
 median of the current ray projects into the previous camera. Surfaces
 occluding that position reject the corresponding history tile. The physical
 medium stays separate from the fade at the boundary of loaded terrain.
 
-In scenes with optical supports, the surface SMS pass resamples a solar
+In scenes with optical supports, the surface SMS pass resamples a sun or moon
 disk direction and a sky proposal jointly, even when PBE1 has no emitters.
-A 16-byte sample holds a seed, its solar or sky tag, age, up to four ordered
+A 16-byte sample holds a seed, its disk or sky tag, age, up to four ordered
 plane IDs and a weight. At the receiving pixel the shader remaps the
 sky and portal sample and solves the reflection or refraction again. Straight
 sky connections still share MIS with BSDF continuations. With `sms=false`
@@ -337,7 +366,8 @@ Legacy launches can opt in with `-Dprism.f2Vcm=true`. The hook runs only after
 Minecraft matches the screenshot key, including a remapped key. The panorama
 command and all direct calls to `Screenshot.grab` keep their original behavior.
 
-The camera pose is frozen at the last native frame when the key was pressed.
+The last native frame supplies the frozen camera pose, sun and moon angles,
+lunar phase and cloud parameters for every iteration of the capture.
 By default each following frame builds a photon map and advances the entire
 image by one sample. For expensive captures, split the camera work across
 frames with `-Dprism.f2Rows=256`. All strips in a sample share one photon
@@ -357,9 +387,9 @@ scene, changing renderer or resizing cancels pending captures with a message.
 | `f2Radius` | 0.125 | Initial merging radius in blocks, from 0.001 through 4. The radius shrinks with the iteration number. |
 | `f2MergeLimit` | 32 | Maximum photon draws per neighboring hash bucket, from 1 through 1024. |
 
-Light paths start at PBE1 emitters, the solar disk or the sky. With both
+Light paths start at PBE1 emitters, the sun, the lit moon or the sky. With both
 local and distant lights, each group receives half the paths in expectation.
-The distant group uses the sun alone when sky sampling is disabled. A uniform
+With sky sampling disabled, only active disks supply distant paths. A uniform
 disk perpendicular to the sampled direction launches parallel rays toward
 a sphere of radius 64 blocks centered at the frozen camera. Visibility at
 the first vertex includes occluders beyond the launch disk. Distant vertices
