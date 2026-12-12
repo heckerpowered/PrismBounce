@@ -124,7 +124,10 @@ so the direct term is counted once. A light draw never trains the BSDF guide.
 
 GI stores the secondary triangle, barycentrics and outgoing RGB radiance separately
 from the first segment. Reconnection validates the new edge and re-evaluates fog
-and atmosphere. Rough surfaces reuse radiance for at most two shifts and only
+and atmosphere. Under hashed alpha the reverse check uses the previous eye
+and field of view for both the endpoint and intervening cutouts. Direct
+reservoirs retain valid area samples even when the current footprint
+rejects the emitter. Rough surfaces reuse radiance for at most two shifts and only
 within about 5.7 degrees. Emissive hits and wavelength packets require replay.
 Conditional candidates regenerate the suffix from the same first intersection.
 

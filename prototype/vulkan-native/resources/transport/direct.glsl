@@ -12,6 +12,7 @@ DirectReservoir emptyDirect(){
 }
 
 vec3 evaluateConnection(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint light,uvec2 planes){
+    if(!any(greaterThan(light.radiance,vec3(0))))return vec3(0);
     vec3 wi=light.p-p;
     float d=length(wi);
     if(d<1.e-5)return vec3(0);
@@ -40,7 +41,7 @@ void offerDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,
     }
     vec3 estimate=evaluateConnection(throughput,p,b,light,planes);
     // A formerly occluded path must retain support at its new receiver.
-    float target=max(1.e-6*basePathPmf(planes,planeCount)*pathTarget(light.radiance),pathTarget(abs(estimate)));
+    float target=max(1.e-6*basePathPmf(planes,planeCount)*max(.001,pathTarget(light.radiance)),pathTarget(abs(estimate)));
     float weight=count*target*inverseDensity;
     if(weight<=0. || isnan(weight) || isinf(weight))return;
     r.sum+=weight;
@@ -80,7 +81,7 @@ vec3 finishDirect(DirectReservoir r){
 }
 void insertEmitter(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uint seed,inout uint rng){
     EmitterPoint light;
-    if(!sampleEmitter(p,b.n,sobol(seed,0xdc35be3du),light)){
+    if(!sampleEmitterPoint(p,b.n,sobol(seed,0xdc35be3du),light)){
         r.count+=1.;
         return;
     }

@@ -32,10 +32,10 @@ void buildGridSlot(uint slot){
     float sum=0.,target=1.;
     for(uint i=0u;i<8u;i++){
         EmitterPoint light;
-        if(!sampleEmitter(center,vec3(0),sobol(camera.seed*8u+i,slot),light))continue;
+        if(!sampleEmitterPoint(center,vec3(0),sobol(camera.seed*8u+i,slot),light))continue;
         vec3 delta=center-light.p;
         float d2=max(.01,dot(delta,delta));
-        float importance=max(.01,dot(light.normal,delta)*inversesqrt(d2))*pathTarget(light.radiance)/d2;
+        float importance=max(.01,dot(light.normal,delta)*inversesqrt(d2))*max(.001,pathTarget(light.radiance))/d2;
         float w=importance/light.areaPdf;
         sum+=w;
         if(sample01(rng)*sum<w){

@@ -15,6 +15,9 @@ int historyBase(int bank){
     ivec2 size=tileCount();
     return bank*(4+HISTORY_STRIDE*size.x*size.y);
 }
+vec4 previousCoverageEye(){
+    return uintBitsToFloat(historyRecords[historyBase(1-writeBank())]);
+}
 int tileRecord(ivec2 tile,int bank){
     return historyBase(bank)+4+HISTORY_STRIDE*(tile.y*tileCount().x+tile.x);
 }

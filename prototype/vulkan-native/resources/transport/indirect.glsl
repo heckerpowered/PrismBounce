@@ -162,16 +162,16 @@ PathCandidate replayTransport(CameraRay ray,Diffuse b,uvec2 seeds,bool direct){
 }
 
 void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 record,
-                    bool suffixOnly,PathCandidate prefix,bool dormant,inout uint rng){
+                    bool suffixOnly,PathCandidate prefix,bool newLineage,inout uint rng){
     uint age=(record.w>>28u)&7u,ancestor=record.w&TILE_MASK;
     if(record.z==0u || age>=7u || ancestor>=DUPLICATION_SLOTS)return;
-    // A dormant world cell no longer belongs to the source screen bank.
-    // Start a new on-screen lineage if it wins.
-    uint copies=suffixOnly || dormant ? 1u : copiesOfPath(ancestor,age);
+    // Current-frame samples and dormant world cells have no lineage
+    // in the preceding duplication bank.
+    uint copies=suffixOnly || newLineage ? 1u : copiesOfPath(ancestor,age);
     float mass=min(4.,.5*float((record.w>>24u)&15u))/float(copies);
     PathCandidate candidate=suffixOnly?replaySuffix(ray,b,prefix,record.y)
         :replayTransport(ray,b,record.xy,(record.w&DIRECT_PATH)!=0u);
-    if(mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,dormant?0u:age+1u,rng))
+    if(mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,newLineage?0u:age+1u,rng))
         r.ancestor=ancestor;
 }
 
@@ -203,21 +203,40 @@ void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,in
 
 // Project one solid-angle sample onto the other receiver. Reject grazing,
 // overly concentrated or subpixel footprints symmetrically in both directions.
-bool reconnectible(vec3 origin,vec3 n,vec3 endpoint,vec3 endpointNormal,float footprint,bool checkVisibility){
+const int knownVisible=-1;
+bool reconnectible(vec3 origin,vec3 n,vec3 endpoint,vec3 endpointNormal,float footprint,int query){
     vec3 d=endpoint-origin;
     float d2=dot(d,d);
     if(d2<1.e-8)return false;
     vec3 wi=d*inversesqrt(d2);
     if(dot(wi,n)<.02 || -dot(wi,endpointNormal)<.02)return false;
     if(d2<footprint*footprint)return false;
-    if(!checkVisibility)return true;
+    if(query==knownVisible)return true;
     vec3 delta=offsetPlane(endpoint,endpointNormal,1.)-origin;
-    return !traceOccluded(origin,normalize(delta),0.,length(delta),cameraRay);
+    float d1=length(delta);
+    return d1>1.e-6 && !traceOccluded(origin,delta/d1,0.,d1,query);
 }
 float areaJacobian(vec3 start,vec3 endpoint,vec3 n){
     vec3 d=endpoint-start;
     float d2=max(1.e-12,dot(d,d));
     return abs(dot(n,d))/(d2*sqrt(d2));
+}
+
+// Pairwise MIS needs to know whether the *source* view could have
+// produced this edge, including the endpoint's opacity at that time.
+bool coveredAtSource(PathCandidate fresh,int query){
+#ifdef PRISM_HASH_ALPHA
+    if(query==previousCameraRay){
+        uint triangle=fresh.triangle-1u,at=meshTriangle(triangle);
+        uint id=PRISM_MESH_WORD(at+15u);
+        if(PRISM_MATERIAL_WORD(4u+8u*id+3u)==1u){
+            vec2 uv=prismReadMeshVec2(at+9u);
+            uv+=uvEdges(at,uv)*fresh.bary;
+            return prismAcceptSurface(id,uv,query,triangle,fresh.bary);
+        }
+    }
+#endif
+    return true;
 }
 
 vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout uint rng){
@@ -230,6 +249,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         vec4 oldOrigin;
         uvec4 endpoint,secondary,meta;
         bool paired=false,sharedPath=false,canShift=false;
+        int sourceQuery=previousCameraRay;
 #ifdef PRISM_SPATIAL
         if(sources[i]>=historyBase(2)){
             CameraRay other=visibleRay(pairedTile(ray.pixel/tileWidth())*tileWidth());
@@ -238,6 +258,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
             endpoint=historyRecords[sources[i]+CURRENT_END];
             secondary=historyRecords[sources[i]+CURRENT_PREFIX];
             meta=uvec4(floatBitsToUint(1.),0u,0u,0u);
+            sourceQuery=cameraRay;
             paired=canUseLeader(ray.pixel);
             if(paired){
                 sharedPath=historyRecords[selfRecord(ray.pixel)+CURRENT_META].w!=0u;
@@ -258,15 +279,16 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         // Pairwise balance. Both leaders have already tested the same two
         // cross edges. All other receivers must test their own connections.
         if(!paired)sharedPath=fresh.triangle-1u<PRISM_MESH_WORD(2u) &&
-            reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter,false) &&
-            reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter,true);
+            reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter,knownVisible) &&
+            coveredAtSource(fresh,sourceQuery) &&
+            reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter,sourceQuery);
         groups+=1.;
         canonical+=sharedPath?.5:1.;
         if(endpoint.w-1u>=PRISM_MESH_WORD(2u))continue;
         vec2 bary=uintBitsToFloat(endpoint.xy);
         vec3 point=trianglePoint(endpoint.w-1u,bary),normal=decodeNormal(endpoint.z);
-        if(!paired)canShift=reconnectible(origin,b.n,point,normal,minDiameter,true) &&
-            reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,false);
+        if(!paired)canShift=reconnectible(origin,b.n,point,normal,minDiameter,cameraRay) &&
+            reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,knownVisible);
         if(!canShift)continue;
         vec3 wi=normalize(point-origin);
         Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);

@@ -36,8 +36,8 @@ void spatialPass(){
             CameraRay other=visibleRay(pairedTile(tile)*tileWidth());
             vec3 q=surfaceOrigin(other.surface);
             float diameter=cameraCone().spread*max(distance(p,ray.origin),distance(q,other.origin));
-            sharedEdge=reconnectible(p,b.n,hit.point,hit.normal,diameter,false) &&
-                       reconnectible(q,other.surface.normal,hit.point,hit.normal,diameter,true);
+            sharedEdge=reconnectible(p,b.n,hit.point,hit.normal,diameter,knownVisible) &&
+                       reconnectible(q,other.surface.normal,hit.point,hit.normal,diameter,cameraRay);
         }
 #endif
     }

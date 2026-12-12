@@ -116,9 +116,9 @@ float cellThreshold(vec3 p,uint id,int level){
 // Use the same capture-space pattern for a visible surface, an emitter and
 // any shadow query. Blend adjacent scales and invert the resulting triangular
 // or trapezoidal distribution so the threshold remains uniform.
-bool coveredCutout(uint id,uint triangle,vec2 bary,vec2 uv,float alpha){
+bool coveredCutout(uint id,uint triangle,vec2 bary,vec2 uv,float alpha,vec4 eyeFov){
     vec3 point=trianglePoint(triangle,bary);
-    float footprint=max(1.e-6,distance(point,camera.eyeFov.xyz)*cameraCone().spread);
+    float footprint=max(1.e-6,distance(point,eyeFov.xyz)*(2.*eyeFov.w/float(imageSize(outputImage).y)));
 #ifdef PRISM_COVERAGE_MIPS
     float level=clamp(log2(max(1.,footprint*texelDensity(triangle,id))),0.,float(material[surfaceTable(id)+1u]));
     if(level>0.){

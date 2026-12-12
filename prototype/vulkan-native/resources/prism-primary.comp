@@ -71,8 +71,8 @@ PrismMaterialSample prismSampleNativeMaterial(uint id,vec2 uv) {
 // Alpha blending/refractive transports must evaluate their own dielectric path;
 // they are not treated as opaque when only validating solid/cutout geometry.
 uint hash(uint x);
-bool coveredCutout(uint id,uint triangle,vec2 bary,vec2 uv,float alpha);
-bool prismAcceptOpaqueOrCutout(uint id,vec2 uv,uint triangle,vec2 bary){
+bool coveredCutout(uint id,uint triangle,vec2 bary,vec2 uv,float alpha,vec4 eyeFov);
+bool prismAcceptOpaqueOrCutout(uint id,vec2 uv,uint triangle,vec2 bary,vec4 eyeFov){
     if(id>=PRISM_MATERIAL_WORD(1u))return false;
     uint at=4u+8u*id;
     uint mode=PRISM_MATERIAL_WORD(at+3u);
@@ -85,10 +85,13 @@ bool prismAcceptOpaqueOrCutout(uint id,vec2 uv,uint triangle,vec2 bary){
 #ifndef PRISM_COVERAGE_MIPS
     if(alpha==0u || alpha==255u)return alpha!=0u;
 #endif
-    return coveredCutout(id,triangle,bary,uv,float(alpha)/255.);
+    return coveredCutout(id,triangle,bary,uv,float(alpha)/255.,eyeFov);
 #else
     return alpha>=128u;
 #endif
+}
+bool prismAcceptOpaqueOrCutout(uint id,vec2 uv,uint triangle,vec2 bary){
+    return prismAcceptOpaqueOrCutout(id,uv,triangle,bary,camera.eyeFov);
 }
 // Consume the little-endian PBM1 words from section_mesh.py.
 #ifndef PRISM_MESH_WORD
@@ -100,9 +103,16 @@ const int fogBoundaries = 1;
 const int glassBoundaries = 2;
 const int fogBlockers = 3;
 const int surfaceShadow = 4;
+const int previousCameraRay = 5;
+#if defined(PRISM_COMBINED) && defined(PRISM_HASH_ALPHA)
+vec4 previousCoverageEye();
+#endif
 uint glassOptics(uint materialId) { return PRISM_MATERIAL_WORD(4u+8u*materialId+7u); }
 bool prismAcceptSurface(uint id,vec2 uv,int query,uint triangle,vec2 bary) {
-    if (query == cameraRay) return prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
+#if defined(PRISM_COMBINED) && defined(PRISM_HASH_ALPHA)
+    if(query==previousCameraRay)return prismAcceptOpaqueOrCutout(id,uv,triangle,bary,previousCoverageEye());
+#endif
+    if (query == cameraRay || query == previousCameraRay) return prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
     bool glass = glassOptics(id) != 0u;
     if (query == glassBoundaries) return glass;
     if (query == surfaceShadow) return glass || prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
@@ -1030,7 +1040,9 @@ EmitterPoint emitterAt(uint triangle,vec2 bary){
     return EmitterPoint(p,normal,le,0.,triangle,bary,uv);
 }
 
-bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
+// A valid area proposal may be dark in the current view. Reservoirs
+// retain it because hashed opacity and contact ownership can change.
+bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     light=EmitterPoint(vec3(0),vec3(0),vec3(0),0.,0u,vec2(0),vec2(0));
     uint node=material[lightTable()];
     if(node==0u)return false;
@@ -1078,12 +1090,15 @@ bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
 #ifdef PRISM_NEE_AT
     if(useLocal){
         light.areaPdf=lightAreaPdf(triangle,light.uv,light.p,p,normal);
-        return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
+        return light.areaPdf>0.;
     }
     pdf=guidedProbability(guide,node,pdf);
 #endif
     light.areaPdf=pdf*conditionalAreaPdf(node,light.uv,light.p,p,normal);
-    return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
+    return light.areaPdf>0.;
+}
+bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
+    return sampleEmitterPoint(p,normal,randoms,light) && any(greaterThan(light.radiance,vec3(0)));
 }
 vec3 estimateEmitter(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,bool continuation,float straightScale) {
     vec3 normal=bsdf.n;
