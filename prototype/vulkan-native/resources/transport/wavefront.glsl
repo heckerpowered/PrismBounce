@@ -59,7 +59,7 @@ PathState loadRay(uint at,uint stream){
 #endif
     RayCone cone=RayCone(uintBitsToFloat(wave[at+19u]),uintBitsToFloat(wave[at+20u]));
     return PathState(readVector(at),readVector(at+4u),n,uintBitsToFloat(wave[at+3u]),
-                     cone,weight,readVector(at+RESULT));
+                     cone,weight,readVector(at+RESULT),vec3(0),vec3(0));
 }
 
 // Native mesh hits need only a primitive ID and barycentrics. Far-field hits
@@ -100,11 +100,15 @@ Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
     vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
     uint at=waveAddress(waveJob(ray.pixel));
     Indirect leg=Indirect(seeds,readVector(at+RESULT),wi,vec3(0),vec3(0),
-                          continuationPdf(p,b,wi),wave[at+FIRST_HIT]);
+                          continuationPdf(p,b,wi),wave[at+FIRST_HIT],vec2(0),vec3(-1));
     if(leg.triangle!=0u){
         Hit h=loadHit(at+FIRST_HIT,p,wi);
         leg.endpoint=h.point;
         leg.normal=h.normal;
+        leg.bary=h.bary;
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+        leg.incident=reflectedIncident(leg.value,readVector(at+WAVE_PREFIX),readVector(at+WAVE_PREFIX+3u));
+#endif
     }
     return leg;
 }
@@ -247,6 +251,12 @@ void shadeWave(){
         CameraRay ray=CameraRay(p,state.direction,found,h,0.,state.origin);
         bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
         writeVector(at+RESULT,state.radiance);
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+        if(depth==1 && found){
+            writeVector(at+WAVE_PREFIX,state.segmentRadiance);
+            writeVector(at+WAVE_PREFIX+3u,state.segmentWeight);
+        }
+#endif
         if(again){
             saveRay(at,state);
             enqueue(job,directionBin(state.direction));

@@ -6,6 +6,8 @@ struct Indirect {
     vec3 value,direction,endpoint,normal;
     float pdf;
     uint triangle;
+    vec2 bary;
+    vec3 incident;
 };
 struct IndirectReservoir {
     Indirect selected;
@@ -34,27 +36,63 @@ PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
     PathWeight weight=initialWeight(seeds.y);
     attenuate(weight,reflected(b,wi));
     weight.beta/=pdf;
-    return PathState(p,wi,b.n,pdf,cone,weight,vec3(0));
+    return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0));
 }
 #ifdef PRISM_WAVE
 Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
 #endif
-Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
+vec3 reflectedIncident(vec3 value,vec3 added,vec3 beta){
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+    if(all(greaterThan(beta,vec3(1.e-5)))){
+        vec3 incident=(value-added)/beta;
+        if(all(lessThan(abs(incident),vec3(65504))))return max(incident,vec3(0));
+    }
+#endif
+    return vec3(-1);
+}
+
+Indirect evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,bool hit,Hit next,vec3 incident){
     vec3 p=surfaceOrigin(ray.surface);
-    float pdf=continuationPdf(p,b,wi);
-    Indirect leg=Indirect(seeds,vec3(0),wi,vec3(0),vec3(0),pdf,0u);
+    Indirect leg=Indirect(seeds,vec3(0),wi,vec3(0),vec3(0),pdf,0u,vec2(0),vec3(-1));
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return leg;
-    Hit next;
-    bool hit=trace(p,wi,sceneRayLimit(p),next);
     if(hit){
         leg.endpoint=next.point;
         leg.normal=next.normal;
         leg.triangle=next.triangle+1u;
+        leg.bary=next.bary;
     }
     PathState state=initialPath(ray,b,seeds,wi,pdf);
     CameraRay continuation=CameraRay(ray.pixel,wi,hit,next,0.,p);
-    leg.value=traceFrom(continuation,false,seeds.y,seeds.y,0x86fa14b3u,1,b.n,pdf,state.cone,state.throughput);
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+    if(hit && incident.x>=0.){
+        integrateSegment(state,continuation,distance(p,next.point),false,1,hash(seeds.y+0x9e3779b9u));
+        leg.value=state.radiance+state.throughput.beta.rgb*incident;
+        leg.incident=incident;
+        return leg;
+    }
+#endif
+    state=traceFrom(continuation,false,seeds.y,seeds.y,0x86fa14b3u,1,b.n,pdf,state.cone,state.throughput);
+    leg.value=state.radiance;
+    leg.incident=reflectedIncident(leg.value,state.segmentRadiance,state.segmentWeight);
     return leg;
+}
+
+Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
+    vec3 p=surfaceOrigin(ray.surface);
+    float pdf=continuationPdf(p,b,wi);
+    Hit next;
+    bool hit=pdf>1.e-9 && dot(wi,b.n)>0. && trace(p,wi,sceneRayLimit(p),next);
+    return evaluateLeg(ray,b,seeds,wi,pdf,hit,next,vec3(-1));
+}
+
+// Conditional candidates have the same prefix and therefore the same first
+// intersection. Only the new suffix and its wavelength packet are replayed.
+Indirect replaySuffix(CameraRay ray,Diffuse b,Indirect prefix,uint suffix){
+    uvec2 seeds=uvec2(prefix.seeds.x,suffix);
+    if(prefix.triangle==0xffffffffu)return sampleLeg(ray,b,seeds,prefix.direction);
+    Hit h;
+    if(prefix.triangle!=0u)h=decodeTriangle(prefix.triangle-1u,prefix.bary,prefix.direction);
+    return evaluateLeg(ray,b,seeds,prefix.direction,prefix.pdf,prefix.triangle!=0u,h,vec3(-1));
 }
 Indirect replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
     return sampleLeg(ray,b,seeds,continuationSample(surfaceOrigin(ray.surface),b,prefixDraw(seeds.x)));
@@ -78,12 +116,11 @@ void mergeLeg(inout IndirectReservoir r,Indirect candidate,float correction,floa
 vec3 finishLeg(IndirectReservoir r){return r.selected.value*(r.total/(r.mass*r.target));}
 
 void mergeReplayLeg(inout IndirectReservoir r,CameraRay ray,Diffuse b,uvec4 record,
-                    bool suffixOnly,uint prefix,inout uint rng){
+                    bool suffixOnly,Indirect prefix,inout uint rng){
     if(record.z==0u || (record.w>>16u)>=7u)return;
-    uint copies=spatial[duplicateAddress(lineage(record.xy),1-writeBank())];
+    uint copies=suffixOnly?1u:spatial[duplicateAddress(lineage(record.xy),1-writeBank())];
     float mass=float(min(4u,record.w&65535u))/float(max(1u,copies));
-    uvec2 seeds=suffixOnly?uvec2(prefix,record.y):record.xy;
-    Indirect candidate=replayLeg(ray,b,seeds);
+    Indirect candidate=suffixOnly?replaySuffix(ray,b,prefix,record.y):replayLeg(ray,b,record.xy);
     mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,1u+(record.w>>16u),rng);
 }
 
@@ -111,14 +148,16 @@ void mutatePath(inout IndirectReservoir r,CameraRay ray,Diffuse b,inout uint rng
 
 // Project one solid-angle sample onto the other receiver. Reject grazing,
 // overly concentrated or subpixel footprints symmetrically in both directions.
-bool reconnectible(vec3 origin,vec3 n,vec3 endpoint,vec3 endpointNormal,float footprint){
+bool reconnectible(vec3 origin,vec3 n,vec3 endpoint,vec3 endpointNormal,float footprint,bool checkVisibility){
     vec3 d=endpoint-origin;
     float d2=dot(d,d);
     if(d2<1.e-8)return false;
     vec3 wi=d*inversesqrt(d2);
     if(dot(wi,n)<.02 || -dot(wi,endpointNormal)<.02)return false;
     if(d2<footprint*footprint)return false;
-    return !shadowBlocked(origin,endpoint,endpointNormal);
+    if(!checkVisibility)return true;
+    vec3 delta=offsetPlane(endpoint,endpointNormal,1.)-origin;
+    return !traceOccluded(origin,normalize(delta),0.,length(delta),cameraRay);
 }
 float areaJacobian(vec3 start,vec3 endpoint,vec3 n){
     vec3 d=endpoint-start;
@@ -135,24 +174,36 @@ vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint 
         if(sources[i]<0)continue;
         int src=sources[i]+GI_SLOT;
         vec4 oldOrigin=uintBitsToFloat(historyRecords[sources[i]+PT_SLOT+1]);
-        vec3 oldNormal=decodeNormal(historyRecords[sources[i]].y);
         uvec4 endpoint=historyRecords[src],secondary=historyRecords[src+1];
         uvec4 meta=historyRecords[src+2];
+        vec3 oldNormal=decodeNormal(secondary.x);
         if(meta.x==0u || meta.y>=6u)continue;
         // Pairwise balance. The canonical proposal owns exclusive support.
         float minDiameter=max(footprint,oldOrigin.w);
-        bool sharedPath=fresh.triangle!=0u &&
-            reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter) &&
-            reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter);
+        // The captured scene is static. The edge on which each endpoint
+        // was originally selected already passed a visibility test.
+        bool sharedPath=fresh.triangle-1u<PRISM_MESH_WORD(2u) &&
+            reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter,false) &&
+            reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter,true);
         groups+=1.;
         canonical+=sharedPath?.5:1.;
-        if(endpoint.w==0u)continue;
-        vec3 point=uintBitsToFloat(endpoint.xyz),normal=decodeNormal(secondary.x);
-        if(!reconnectible(origin,b.n,point,normal,minDiameter) ||
-           !reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter))continue;
+        if(endpoint.w-1u>=PRISM_MESH_WORD(2u))continue;
+        vec2 bary=uintBitsToFloat(endpoint.xy);
+        vec3 point=trianglePoint(endpoint.w-1u,bary),normal=decodeNormal(endpoint.z);
+        if(!reconnectible(origin,b.n,point,normal,minDiameter,true) ||
+           !reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,false))continue;
         vec3 wi=normalize(point-origin);
-        Indirect shifted=sampleLeg(ray,b,secondary.zw,wi);
-        if(shifted.triangle!=endpoint.w || distance(shifted.endpoint,point)>max(.001,1.e-5*distance(origin,point)))continue;
+        Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);
+        vec3 incident=vec3(-1);
+#ifndef PRISM_SPECTRAL
+        // Lambertian radiance is view independent. For EON, keep only close
+        // directions and refresh frequently. Re-evaluate all emissive MIS.
+        vec4 cached=vec4(unpackHalf2x16(meta.z),unpackHalf2x16(meta.w));
+        float alignment=dot(wi,normalize(point-oldOrigin.xyz));
+        bool compatible=materialRoughness(hit.id)==0. || (alignment>.995 && meta.y<2u);
+        if(cached.w>0. && compatible && PRISM_EMITTER_WORD(11u+4u*hit.id)==0u)incident=cached.rgb;
+#endif
+        Indirect shifted=evaluateLeg(ray,b,secondary.zw,wi,continuationPdf(origin,b,wi),true,hit,incident);
         float sourcePdf=uintBitsToFloat(secondary.y);
         float jacobian=areaJacobian(origin,point,normal)/max(1.e-20,areaJacobian(oldOrigin.xyz,point,normal));
         float correction=uintBitsToFloat(meta.x)*jacobian*shifted.pdf/max(1.e-15,sourcePdf);
@@ -163,10 +214,10 @@ vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint 
     if(tileLeader(ray.pixel)){
         int at=destination(ray.pixel)+GI_SLOT;
         Indirect chosen=result.selected;
-        historyRecords[at]=uvec4(floatBitsToUint(chosen.endpoint),chosen.triangle);
-        historyRecords[at+1]=uvec4(encodeNormal(chosen.normal),floatBitsToUint(chosen.pdf),chosen.seeds);
+        historyRecords[at]=uvec4(floatBitsToUint(chosen.bary),encodeNormal(chosen.normal),chosen.triangle);
+        historyRecords[at+1]=uvec4(encodeNormal(b.n),floatBitsToUint(chosen.pdf),chosen.seeds);
         historyRecords[at+2]=uvec4(floatBitsToUint(result.total/(result.mass*result.target)),result.age,
-            packHalf2x16(chosen.value.xy),packHalf2x16(vec2(chosen.value.z,0)));
+            packHalf2x16(chosen.incident.xy),packHalf2x16(vec2(chosen.incident.z,float(chosen.incident.x>=0.))));
     }
     return finishLeg(result);
 }
@@ -206,12 +257,12 @@ vec3 indirectLight(CameraRay ray,Diffuse b,ivec2 sources,uint seed,DirectReservo
     for(int i=0;i<2;i++){
         if(sources[i]<0)continue;
         uvec4 record=historyRecords[sources[i]+PT_SLOT];
-        mergeReplayLeg(pt,ray,b,record,false,0u,rng);
+        mergeReplayLeg(pt,ray,b,record,false,fresh,rng);
         if(i==0)mutatePath(pt,ray,b,rng);
     }
 #ifdef PRISM_PERSIST
     uint at=previousCell(p,b.n);
-    if(at!=0u)mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,0u,rng);
+    if(at!=0u)mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,rng);
 #endif
 #endif
     vec3 result=finishLeg(pt);
@@ -220,7 +271,7 @@ vec3 indirectLight(CameraRay ray,Diffuse b,ivec2 sources,uint seed,DirectReservo
     // Integrate suffixes conditionally on the *current* first scattering draw.
     IndirectReservoir suffix=initialLeg(fresh);
     for(int i=0;i<2;i++)if(sources[i]>=0)
-        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,seeds.x,rng);
+        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,fresh,rng);
     if(tileLeader(ray.pixel))historyRecords[destination(ray.pixel)+SUFFIX_SLOT]=packedPath(suffix);
     result+=finishLeg(suffix);
     estimators+=1.;

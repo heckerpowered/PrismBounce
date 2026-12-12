@@ -27,6 +27,7 @@ final class TransportSettings {
     static final boolean TWO_LEVEL = option("twoLevel", false);
     static final boolean AREA = option("area", false);
     static final boolean SSS = option("sss", true);
+    static final boolean GI = option("gi", true);
     static final boolean NEE_AT = option("neeAT", true);
     static final boolean F2_VCM = option("f2Vcm", UNIFIED);
     static final boolean MCMC = option("mcmc", false);
@@ -68,7 +69,7 @@ final class TransportSettings {
         define(result, "PRISM_GRADIENT", option("temporalGradient", true));
         define(result, "PRISM_PERSIST", option("worldReservoirs", true));
         define(result, "PRISM_PG", option("guiding", true));
-        define(result, "PRISM_GI", option("gi", true));
+        define(result, "PRISM_GI", GI);
         define(result, "PRISM_PT", option("pt", true));
         define(result, "PRISM_CONDITIONAL", option("conditional", true));
         define(result, "PRISM_VOLUME", option("volumeReuse", true));

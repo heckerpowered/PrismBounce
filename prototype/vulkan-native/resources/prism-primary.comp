@@ -1558,7 +1558,30 @@ struct PathState {
     RayCone cone;
     PathWeight throughput;
     vec3 radiance;
+    vec3 segmentRadiance,segmentWeight;
 };
+
+// Keep only the reflected light at the secondary vertex in GI history.
+// Fog, aerial perspective and the first BSDF belong to the receiving eye.
+void integrateSegment(inout PathState state,CameraRay primary,float segmentLength,bool firstSample,int depth,uint rng){
+    vec3 eye=state.origin,direction=state.direction;
+    bool hasHit=primary.hit;
+    uint fogRng=hash(rng^0x6e624eb7u);
+    FogSegment air=fogBetween(FogViewSegment(eye,direction,segmentLength),depth==0 ? primary.frontierTau : 0.,primary.pixel,firstSample && camera.restirMode<0 && depth==0,fogRng);
+    state.radiance+=contribution(state.throughput,air.addedRadiance);
+    state.throughput.beta*=air.transmittance;
+    if(hasHit){
+        vec3 transmittance;
+        state.radiance+=contribution(state.throughput,aerialPerspective(eye,direction,segmentLength,transmittance));
+        attenuate(state.throughput,transmittance);
+    }
+#if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
+    if(depth==1){
+        state.segmentRadiance=state.radiance;
+        state.segmentWeight=state.throughput.beta.rgb;
+    }
+#endif
+}
 
 // Both scheduling modes advance the same estimator by one segment. The hit
 // and its material are consumed here and are never part of the next ray.
@@ -1573,15 +1596,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     bool hasHit=primary.hit;
     float segmentLength=hasHit ? distance(eye,h.point) : sceneRayLimit(eye);
     uint rng=hash(stream+uint(depth)*0x9e3779b9u);
-    uint fogRng=hash(rng^0x6e624eb7u);
-    FogSegment air=fogBetween(FogViewSegment(eye,direction,segmentLength),depth==0 ? primary.frontierTau : 0.,primary.pixel,firstSample && camera.restirMode<0 && depth==0,fogRng);
-    state.radiance+=contribution(state.throughput,air.addedRadiance);
-    state.throughput.beta*=air.transmittance;
-    if(hasHit){
-        vec3 transmittance;
-        state.radiance+=contribution(state.throughput,aerialPerspective(eye,direction,segmentLength,transmittance));
-        attenuate(state.throughput,transmittance);
-    }
+    integrateSegment(state,primary,segmentLength,firstSample,depth,rng);
     if (!hasHit) {
         state.radiance+=contribution(state.throughput,escapedLight(eye,direction,state.prevBsdf,depth==0));
         return false;
@@ -1670,9 +1685,9 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 
 // One primary-sample-space point drives all light proposals, medium points,
 // interface choices and bounce directions. Camera jitter stays at the receiver.
-vec3 traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
+PathState traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
                int firstDepth,vec3 prevNormal,float prevBsdf,RayCone cone,PathWeight throughput) {
-    PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,vec3(0));
+    PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,vec3(0),vec3(0),vec3(0));
 #ifdef PRISM_PHOTO
     CameraLink link;
 #endif
@@ -1688,11 +1703,11 @@ vec3 traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint sc
 #endif
                          ))break;
     }
-    return state.radiance;
+    return state;
 }
 
 vec3 tracePath(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed){
-    return traceFrom(primary,firstSample,stream,index,scrambleSeed,0,vec3(0),0.,cameraCone(),initialWeight(stream));
+    return traceFrom(primary,firstSample,stream,index,scrambleSeed,0,vec3(0),0.,cameraCone(),initialWeight(stream)).radiance;
 }
 
 struct PathReservoir {

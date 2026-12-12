@@ -85,6 +85,12 @@ the requested byte count. Async RR uses two renderers.
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
 
+GI stores the secondary triangle, barycentrics and outgoing RGB radiance separately
+from the first segment. Reconnection validates the new edge and re-evaluates fog
+and atmosphere. Rough surfaces reuse radiance for at most two shifts and only
+within about 5.7 degrees. Emissive hits and wavelength packets require replay.
+Conditional candidates regenerate the suffix from the same first intersection.
+
 These are renderer-specific implementations. Replayed paths can add multiple
 traversals per pixel. Sparse reconstruction, temporal feedback, bounded reuse,
 diffusion and cache truncation are approximations. A lower shading rate does

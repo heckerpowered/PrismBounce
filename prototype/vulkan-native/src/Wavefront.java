@@ -31,7 +31,9 @@ final class Wavefront {
         int groups = Math.clamp(Integer.getInteger("prism.waveGroups", 1024), 1, 65535);
         int budget = Integer.getInteger("prism.waveMiB", 64);
         if (budget <= 0) throw new IllegalArgumentException("waveMiB must be positive");
-        int stride = (TransportSettings.HALF ? 23 : 27) + (TransportSettings.AREA ? 3 : 0);
+        int prefix = TransportSettings.HALF ? 23 : 27;
+        int stride = prefix + (TransportSettings.GI && !TransportSettings.SPECTRAL ? 6 : 0)
+            + (TransportSettings.AREA ? 3 : 0);
         // Two index queues, a single path slot per pixel, and five high bits
         // reserved for the bin ID while the item waits to be scattered.
         long words = Math.min(maxRange, budget * 1048576L) / 4;
@@ -45,6 +47,7 @@ final class Wavefront {
         var defs = new StringBuilder("#define PRISM_WAVE 1\n");
         defs.append("#define WAVE_CAPACITY ").append(capacity).append("u\n")
             .append("#define WAVE_HEADER ").append(HEADER_WORDS).append("u\n")
+            .append("#define WAVE_PREFIX ").append(prefix).append("u\n")
             .append("#define WAVE_STRIDE ").append(stride).append("u\n")
             .append("#define WAVE_GROUPS ").append(groups).append("u\n");
         TransportSettings.define(defs, "PRISM_SPECIALIZE", specialize);
