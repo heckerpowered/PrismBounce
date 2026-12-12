@@ -145,21 +145,22 @@ float opticalGuide(vec3 origin,vec3 direction,Hit h){
 struct OpticalFilter {vec4 gain;float hero;bool dispersive;};
 OpticalFilter rgbFilter(){return OpticalFilter(vec4(1),-1.,false);}
 OpticalFilter pathFilter(PathWeight w){
-#if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA)
+#if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA) && !defined(PASS_VISIBILITY)
     return OpticalFilter(vec4(1),w.hero,false);
 #else
     return rgbFilter();
 #endif
 }
-void applyFilter(inout PathWeight w,OpticalFilter beam){
+vec3 filterIncident(inout PathWeight w,OpticalFilter beam,vec3 incident){
 #ifdef PRISM_SPECTRAL
-    if(beam.dispersive)isolateHero(w);
-    if(beam.hero<0.){
-        attenuate(w,beam.gain.rgb);
-        return;
+    if(beam.hero>=0.){
+        if(beam.dispersive)isolateHero(w);
+        w.beta*=beam.gain;
+        return incident;
     }
 #endif
-    w.beta*=beam.gain;
+    // The visibility pilot evaluates its own RGB response and skips beta.
+    return incident*beam.gain.rgb;
 }
 float planeIor(uint id,uint optics,inout OpticalFilter beam){
 #if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA)

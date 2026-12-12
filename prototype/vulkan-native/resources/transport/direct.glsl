@@ -20,8 +20,8 @@ vec3 evaluateConnection(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint l
     if(planes.x!=0u){
         OpticalFilter beam=pathFilter(throughput);
         if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,beam))return vec3(0);
-        applyFilter(throughput,beam);
-        return illuminate(throughput,bsdf,wi,light.radiance);
+        vec3 incident=filterIncident(throughput,beam,light.radiance);
+        return illuminate(throughput,bsdf,wi,incident);
     }
     float facing=-dot(light.normal,wi);
     if(facing<=0. || dot(bsdf.n,wi)<=0. || shadowBlocked(p,light.p,light.normal))return vec3(0);

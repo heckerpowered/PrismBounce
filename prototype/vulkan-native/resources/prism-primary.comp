@@ -951,8 +951,7 @@ vec3 evaluateDistant(vec3 p,vec3 outside,bool solar,uvec2 planes,out vec3 wi){
 vec3 evaluateDistant(inout PathWeight w,vec3 p,vec3 outside,bool solar,uvec2 planes,out vec3 wi){
     OpticalFilter beam=pathFilter(w);
     vec3 incident=evaluateDistant(p,outside,solar,planes,wi,beam);
-    applyFilter(w,beam);
-    return incident;
+    return filterIncident(w,beam,incident);
 }
 vec3 distantConnection(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi,out bool refracted,
                        inout OpticalFilter beam){
@@ -1197,8 +1196,8 @@ vec3 estimateEmitter(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint ligh
             OpticalFilter beam=pathFilter(throughput);
             if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,beam))return vec3(0);
             // Continuation yields matching specular paths to this estimator.
-            applyFilter(throughput,beam);
-            return illuminate(throughput,bsdf,wi,light.radiance)/(light.areaPdf*pmf);
+            vec3 incident=filterIncident(throughput,beam,light.radiance);
+            return illuminate(throughput,bsdf,wi,incident)/(light.areaPdf*pmf);
         }
     }
     float cosLight=dot(light.normal,-wi),cosReceiver=dot(normal,wi);
@@ -1661,7 +1660,7 @@ vec3 solarEstimate(PathWeight throughput,vec3 p,Diffuse bsdf,bool continuation,i
     bool refracted;
     OpticalFilter beam=pathFilter(throughput);
     vec3 incident=distantConnection(p,outside,true,rng,wi,refracted,beam);
-    applyFilter(throughput,beam);
+    incident=filterIncident(throughput,beam,incident);
     float weight=continuation && !refracted?prismEmitterPowerWeight(1.,solarDensity(continuationPdf(p,bsdf,wi))):1.;
     return illuminate(throughput,bsdf,wi,incident)*weight;
 }
@@ -1684,7 +1683,7 @@ vec3 skyEstimate(PathWeight throughput,vec3 p,Diffuse bsdf,bool continuation,ino
     bool refracted;
     OpticalFilter beam=pathFilter(throughput);
     vec3 incident=distantConnection(p,outside,false,rng,wi,refracted,beam);
-    applyFilter(throughput,beam);
+    incident=filterIncident(throughput,beam,incident);
     float weight=continuation && !refracted ? prismEmitterPowerWeight(pdf,continuationPdf(p,bsdf,wi)) : 1.;
     return illuminate(throughput,bsdf,wi,incident)*(weight/pdf);
 #else
@@ -1852,9 +1851,9 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     if (!hasHit) {
 #ifdef PRISM_MEDIA
         if(throughInterface || state.layers.x!=0u){
-            bool covered=state.layers.x==0u && sampledByManifold(leg,state.throughput,h,direction,true);
+            bool covered=state.layers.x==0u && sampledByManifold(leg,state,h,true);
 #ifdef PRISM_SKY
-            if(covered)return false;
+            if(covered && environmentPdf(leg.origin,direction)>0.)return false;
 #endif
             // Without a sky proposal only the solar disk belongs to NEE.
             vec3 incident=camera.skyScale*skyLight(eye,direction,!covered);
@@ -1883,7 +1882,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         primary.surface=h;
     }
 #endif
-#ifdef SHARC_QUERY
+#if SHARC_QUERY
     if(depth>0 && state.layers.x==0u){
         vec3 cached;
         if(prismSharcQuery(h,eye,cached)){
@@ -1905,7 +1904,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         vec3 le=prismEmittedRadiance(h.id,h.uv);
 #ifdef PRISM_MEDIA
         if(throughInterface && state.layers.x==0u && any(greaterThan(le,vec3(0))) &&
-           sampledByManifold(leg,state.throughput,h,direction,false))
+           sampledByManifold(leg,state,h,false))
             le=vec3(0);
 #else
         // Legacy traversal skips translucent panes.

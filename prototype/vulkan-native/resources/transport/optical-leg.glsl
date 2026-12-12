@@ -23,21 +23,23 @@ uvec2 manifoldPartition(OpticalLeg leg){
 
 // A plane tuple alone is insufficient: Newton can fail, or find another
 // solution. Only cede this path when the same receiver can reconstruct it.
-bool sampledByManifold(OpticalLeg leg,PathWeight w,Hit light,vec3 outside,bool sky){
+bool sampledByManifold(OpticalLeg leg,PathState state,Hit light,bool sky){
 #ifdef PRISM_REFERENCE
     return false;
 #endif
     if(!leg.manifold)return false;
+    if(!sky && lightAreaPdf(light.triangle,light.uv,light.point,leg.origin,state.prevNormal)<=0.)return false;
+    vec3 outside=state.direction;
     if(leg.initialRegion!=0u){
         ExitPlane plane;
-        if(leg.count!=1 || !readExit(leg.origin,leg.initialRegion,w.hero,leg.planes.x,plane))return false;
+        if(leg.count!=1 || !readExit(leg.origin,leg.initialRegion,state.throughput.hero,leg.planes.x,plane))return false;
         vec3 end=vec3(0),normal=vec3(0);
         if(sky){
             if(outside.y<=0.)return false;
         }else{
             end=light.point;
             normal=light.geometricNormal;
-            if(lightLeaf(light.triangle)==0u || !exitDirection(leg.origin,end,plane,outside))return false;
+            if(!exitDirection(leg.origin,end,plane,outside))return false;
         }
         ExitConnection edge;
         return connectExit(leg.origin,plane,outside,end,normal,sky,edge) && dot(leg.direction,edge.wi)>.999999;
@@ -45,14 +47,13 @@ bool sampledByManifold(OpticalLeg leg,PathWeight w,Hit light,vec3 outside,bool s
     uvec2 planes=manifoldPartition(leg);
     if(planes.x==0u)return false;
     vec3 wi;
-    OpticalFilter beam=pathFilter(w);
+    OpticalFilter beam=pathFilter(state.throughput);
     if(sky){
         if(outside.y<=0.)return false;
         vec3 end;
         if(!connectSpecularSky(leg.origin,outside,planes,wi,end,beam))return false;
     }else{
-        if(lightLeaf(light.triangle)==0u ||
-           !connectSpecularEmitter(leg.origin,light.point,light.geometricNormal,planes,wi,beam))
+        if(!connectSpecularEmitter(leg.origin,light.point,light.geometricNormal,planes,wi,beam))
             return false;
     }
     return dot(wi,leg.direction)>.999999 && any(greaterThan(beam.gain,vec4(0)));
@@ -84,7 +85,7 @@ bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,
             next=normalize(through);
             state.throughput.beta*=eta*eta;
             state.etaScale/=eta*eta;
-            state.cone.spread*=eta*max(1.,ci/ct);
+            state.cone.spread=min(2.,state.cone.spread*eta*max(1.,ci/ct));
         }else next=normalize(reflect(state.direction,n));
     }
     if(transmit)state.layers=after;
@@ -125,7 +126,7 @@ vec3 samplePhase(vec3 forward,float g,inout uint rng){
     float a=abs(g),ratio=(1.-a)/(1.-a+2.*a*u);
     float mu=clamp(1.-2.*ratio*ratio*(1.-u)*(1.+a*u),-1.,1.);
     if(g<0.)mu=-mu;
-    return forward*mu+tangentFrame(forward)*vec2(cos(phi),sin(phi))*sqrt(max(0.,1.-mu*mu));
+    return normalize(forward*mu+tangentFrame(forward)*vec2(cos(phi),sin(phi))*sqrt(max(0.,1.-mu*mu)));
 }
 
 void scatterPhase(inout PathState state,vec3 p,float g,inout uint rng){
