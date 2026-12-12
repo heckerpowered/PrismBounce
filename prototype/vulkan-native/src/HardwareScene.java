@@ -7,6 +7,7 @@ import org.lwjgl.vulkan.*;
 import static org.lwjgl.vulkan.VK10.*;
 import static org.lwjgl.vulkan.VK12.*;
 import static org.lwjgl.vulkan.KHRAccelerationStructure.*;
+import static org.lwjgl.vulkan.KHROpacityMicromap.*;
 import static org.lwjgl.vulkan.NVClusterAccelerationStructure.*;
 import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static prism.primary.PrimaryCompute.check;
@@ -15,9 +16,9 @@ import static prism.primary.PrimaryCompute.check;
 final class HardwareScene implements AutoCloseable {
     private record Buffer(long handle,long memory,long size,long address,long allocated) {}
     private record Acceleration(long handle,long address,Buffer storage,long scratchBytes) {}
-    private record Section(int x,int y,int z,boolean opaque) {
+    private record Section(int x,int y,int z,boolean opaque,boolean glass) {
         // A glass-only query can skip every opaque instance.
-        int mask(){return opaque ? 1 : 2;}
+        int mask(){return glass ? 4 : opaque ? 1 : 2;}
     }
     private record Batch(int first,int vertices,Acceleration acceleration,Section section) {}
     private record Partition(int x,int z) {}
@@ -39,13 +40,21 @@ final class HardwareScene implements AutoCloseable {
     private int clusterCount,clusterCapacity,maxClustersPerBottom,totalClusterTriangles;
     private long scratchAddress;
     private boolean recorded;
+    private enum Compaction { DISABLED, BUILD, AWAIT_SIZES, COPY, AWAIT_COPY, DONE }
+    private Compaction compaction=Compaction.DISABLED;
+    private long sizeQueries;
+    private final Set<Acceleration> retired=new HashSet<>();
+    private Buffer opacityIndices,microData,microLayout;
+    private Acceleration opacityMicromap;
+    private int microCount,microLevel,microBlockBytes;
+    private long microDataAddress;
 
     static boolean available(VkDevice device) {
         return device.getCapabilities().VK_KHR_acceleration_structure
             && device.getCapabilities().VK_KHR_ray_query;
     }
 
-    HardwareScene(VkDevice device,int[] map,IntBuffer owners,RayVariants variants) {
+    HardwareScene(VkDevice device,int[] map,NativeRayData rays,RayVariants variants) {
         this.device=device;
         this.clustered=variants.clustered();
         this.partitioned=variants.partitioned();
@@ -55,6 +64,7 @@ final class HardwareScene implements AutoCloseable {
             if(triangleCount<1 || triangleCount>=1<<24 ||
                 triangleOffset+(long)triangleCount*16>2L+map[0])
                 throw new IllegalArgumentException("Invalid PBM1 size or 24-bit instance index");
+            var owners=rays.owners();
             var groups=new LinkedHashMap<Section,List<Integer>>();
             if(owners.remaining()!=3*triangleCount)throw new IllegalArgumentException("Section ownership does not match PBM1");
             var table=owners.duplicate();
@@ -62,19 +72,41 @@ final class HardwareScene implements AutoCloseable {
                 int material=map[triangleOffset+16*i+15];
                 int descriptor=2+map[0]+4+8*material;
                 boolean opaque=map[descriptor+3]==0 && map[descriptor+7]==0;
-                var key=new Section(table.get(),table.get(),table.get(),opaque);
+                var key=new Section(table.get(),table.get(),table.get(),opaque,map[descriptor+7]!=0);
                 groups.computeIfAbsent(key,ignored->new ArrayList<>()).add(i);
             }
             var props=VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(s).sType$Default();
             VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
                 VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
             if(groups.size()>props.maxInstanceCount())throw new IllegalArgumentException("Too many TLAS instances");
+            if(RayVariants.compact() && !clustered && !partitioned){
+                var out=s.mallocLong(1);
+                check(vkCreateQueryPool(device,VkQueryPoolCreateInfo.calloc(s).sType$Default()
+                    .queryType(VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR).queryCount(groups.size()),
+                    null,out),"BLAS size query pool");
+                sizeQueries=out.get(0);
+                compaction=Compaction.BUILD;
+            }
             int input=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             vertices=buffer(s,36L*triangleCount,input,true);
             remap=buffer(s,4L*triangleCount,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,true);
             instances=buffer(s,(long)VkAccelerationStructureInstanceKHR.SIZEOF*groups.size(),
-                input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
+                input|(clustered||sizeQueries!=0?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
             long biggest=0;
+            if(rays.opacity()!=null && !clustered){
+                var caps=device.getCapabilities();
+                if(caps.VK_KHR_opacity_micromap && caps.VK_KHR_device_address_commands){
+                    var baked=prepareMicromap(s,triangleCount,input,rays.opacity());
+                    biggest=opacityMicromap.scratchBytes;
+                    opacityIndices=buffer(s,4L*triangleCount,input,true);
+                    var indices=map(s,opacityIndices);
+                    try{
+                        // Optical sidecars may give a solid or cutout a different shadow policy.
+                        for(var entry:groups.entrySet())for(int id:entry.getValue())
+                            indices.putInt(entry.getKey().glass ? -4 : baked.get(id));
+                    }finally{vkUnmapMemory(device,opacityIndices.memory);}
+                }else System.out.println("PRISM_OMM_DISABLED reason=missing device features");
+            }
             int first=0;
             try(var maps=MemoryStack.stackPush()){
                 var xyz=map(maps,vertices);
@@ -349,12 +381,65 @@ final class HardwareScene implements AutoCloseable {
             return buffer;
         }catch(RuntimeException | Error e){vkDestroyBuffer(device,handle,null);if(memory!=0)vkFreeMemory(device,memory,null);throw e;}
     }
+    private java.nio.IntBuffer prepareMicromap(MemoryStack s,int triangleCount,int input,byte[] opacity) {
+        var blob=ByteBuffer.wrap(opacity).order(ByteOrder.LITTLE_ENDIAN);
+        if(blob.remaining()<16)throw new IllegalArgumentException("Truncated opacity data");
+        if(blob.getInt()!=0x324f4250 || blob.getInt()!=triangleCount)
+            throw new IllegalStateException("Micromap-to-native mesh count mismatch");
+        microLevel=blob.getInt();microCount=blob.getInt();
+        var props=VkPhysicalDeviceOpacityMicromapPropertiesKHR.calloc(s).sType$Default();
+        VK11.vkGetPhysicalDeviceProperties2(device.getPhysicalDevice(),
+            VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
+        if(microCount<=0 || microLevel<1 || microLevel>Math.min(8,props.maxOpacity4StateSubdivisionLevel()))
+            throw new IllegalStateException("Micromap bake level/count unsupported");
+        microBlockBytes=(1<<(2*microLevel))/4;
+        long payloadBytes=(long)microBlockBytes*microCount;
+        int indexBytes=4*triangleCount;
+        if(blob.remaining()!=indexBytes+payloadBytes)throw new IllegalStateException("Micromap bake size invalid");
+        var baked=blob.slice(blob.position(),indexBytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        for(int i=0;i<triangleCount;i++)
+            if(baked.get(i)<-4||baked.get(i)>=microCount)throw new IllegalStateException("Invalid micromap index");
+        blob.position(blob.position()+indexBytes);
+        microData=buffer(s,payloadBytes+255,input,true);
+        microDataAddress=(microData.address+255)&-256L;
+        microLayout=buffer(s,(long)microCount*VkMicromapTriangleKHR.SIZEOF,input,true);
+        var payload=map(s,microData);
+        try{payload.position((int)(microDataAddress-microData.address));payload.put(blob);}
+        finally{vkUnmapMemory(device,microData.memory);}
+        var descriptorBytes=map(s,microLayout);
+        try{
+            var desc=VkMicromapTriangleKHR.create(MemoryUtil.memAddress(descriptorBytes),microCount);
+            for(int i=0;i<microCount;i++)desc.get(i).dataOffset(i*microBlockBytes)
+                .subdivisionLevel((short)microLevel).format((short)VK_OPACITY_MICROMAP_FORMAT_4_STATE_KHR);
+        }finally{vkUnmapMemory(device,microLayout.memory);}
+        opacityMicromap=create(s,microGeometry(s),microCount,false);
+        System.out.printf("PRISM_RT_OPACITY_MICROMAP level=%d maps=%d payload=%d%n",microLevel,microCount,payloadBytes);
+        return baked;
+    }
+
+    private VkAccelerationStructureGeometryKHR.Buffer microGeometry(MemoryStack s){
+        var g=VkAccelerationStructureGeometryKHR.calloc(1,s);
+        var usage=VkMicromapUsageKHR.calloc(1,s);
+        usage.get(0).count(microCount).subdivisionLevel(microLevel).format(VK_OPACITY_MICROMAP_FORMAT_4_STATE_KHR);
+        var data=VkAccelerationStructureGeometryMicromapDataKHR.calloc(s).sType$Default()
+            .usageCountsCount(1).pUsageCounts(usage).data(microDataAddress)
+            .triangleArray(microLayout.address).triangleArrayStride(VkMicromapTriangleKHR.SIZEOF);
+        g.get(0).sType$Default().geometryType(VK_GEOMETRY_TYPE_MICROMAP_KHR).pNext(data.address());
+        return g;
+    }
+
     private VkAccelerationStructureGeometryKHR.Buffer triangles(MemoryStack s,int first,int count){
         var g=VkAccelerationStructureGeometryKHR.calloc(1,s);
         g.get(0).sType$Default().geometryType(VK_GEOMETRY_TYPE_TRIANGLES_KHR).geometry().triangles()
             .sType$Default().vertexFormat(VK_FORMAT_R32G32B32_SFLOAT).vertexStride(12)
             .maxVertex(3*count-1).indexType(KHRAccelerationStructure.VK_INDEX_TYPE_NONE_KHR)
             .vertexData().deviceAddress(vertices.address+36L*first);
+        if(opacityIndices!=null){
+            var triangles=g.get(0).geometry().triangles();
+            triangles.pNext(VkAccelerationStructureTrianglesOpacityMicromapKHR.calloc(s).sType$Default()
+                .indexType(VK_INDEX_TYPE_UINT32).indexBuffer(opacityIndices.address+4L*first).indexStride(4)
+                .baseTriangle(0).micromap(opacityMicromap.handle).address());
+        }
         return g;
     }
     private VkAccelerationStructureGeometryKHR.Buffer instanceGeometry(MemoryStack s){
@@ -365,25 +450,33 @@ final class HardwareScene implements AutoCloseable {
     }
     private VkAccelerationStructureBuildGeometryInfoKHR info(MemoryStack s,VkAccelerationStructureGeometryKHR.Buffer g,boolean topLevel){
         return VkAccelerationStructureBuildGeometryInfoKHR.calloc(s).sType$Default()
-            .type(topLevel?VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR:VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+            .type(g.get(0).geometryType()==VK_GEOMETRY_TYPE_MICROMAP_KHR?VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR:
+                topLevel?VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR:VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
             .mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
-            .flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR).geometryCount(g.remaining()).pGeometries(g);
+            .flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                (sizeQueries!=0 && g.get(0).geometryType()==VK_GEOMETRY_TYPE_TRIANGLES_KHR?
+                    VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR:0)).geometryCount(g.remaining()).pGeometries(g);
     }
     private Acceleration create(MemoryStack s,VkAccelerationStructureGeometryKHR.Buffer g,int count,boolean topLevel){
         var sizes=VkAccelerationStructureBuildSizesInfoKHR.calloc(s).sType$Default();
         var build=info(s,g,topLevel);
         vkGetAccelerationStructureBuildSizesKHR(device,VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,build,s.ints(count),sizes);
-        var backing=buffer(s,sizes.accelerationStructureSize(),
+        return allocateStructure(s,build.type(),sizes.accelerationStructureSize(),sizes.buildScratchSize());
+    }
+
+    private Acceleration allocateStructure(MemoryStack s,int type,long bytes,long scratchBytes){
+        var backing=buffer(s,bytes,
             VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
         var out=s.mallocLong(1);
         check(vkCreateAccelerationStructureKHR(device,VkAccelerationStructureCreateInfoKHR.calloc(s).sType$Default()
-            .type(build.type()).buffer(backing.handle).size(sizes.accelerationStructureSize()),null,out),"create AS");
+            .type(type).buffer(backing.handle).size(bytes),null,out),"create AS");
         long handle=out.get(0);
-        long address=topLevel?0:vkGetAccelerationStructureDeviceAddressKHR(device,
+        boolean addressed=type==VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        long address=!addressed?0:vkGetAccelerationStructureDeviceAddressKHR(device,
             VkAccelerationStructureDeviceAddressInfoKHR.calloc(s).sType$Default().accelerationStructure(handle));
-        var item=new Acceleration(handle,address,backing,sizes.buildScratchSize());
+        var item=new Acceleration(handle,address,backing,scratchBytes);
         structures.add(item);
-        if(!topLevel&&address==0)throw new IllegalStateException("BLAS has no address");
+        if(addressed&&address==0)throw new IllegalStateException("BLAS has no address");
         return item;
     }
 
@@ -392,8 +485,101 @@ final class HardwareScene implements AutoCloseable {
     long descriptor(){return partitioned?partitionedTop.address:top.handle;}
     long primitiveMap(){return remap.handle;}
     long primitiveMapBytes(){return remap.size;}
-    void recordOnce(VkCommandBuffer cmd){
+    // The renderer schedules callbacks on the same fence as the frame's guide images.
+    // A query can be read only after its reset and write have both executed.
+    void afterSubmission(List<Runnable> disposers){
+        if(compaction==Compaction.BUILD){
+            compaction=Compaction.AWAIT_SIZES;
+            disposers.add(()->compaction=Compaction.COPY);
+        }else if(compaction==Compaction.AWAIT_COPY){
+            compaction=Compaction.DONE;
+            disposers.add(this::releaseUncompacted);
+        }
+    }
+
+    private void releaseUncompacted(){
+        for(var old:retired)vkDestroyAccelerationStructureKHR(device,old.handle,null);
+        structures.removeAll(retired);
+        var unused=new HashSet<Buffer>();
+        for(var old:retired)unused.add(old.storage);
+        buffers.removeAll(unused);
+        for(var b:unused){
+            vkDestroyBuffer(device,b.handle,null);
+            vkFreeMemory(device,b.memory,null);
+        }
+        retired.clear();
+        vkDestroyQueryPool(device,sizeQueries,null);
+        sizeQueries=0;
+    }
+
+    private void recordSizes(VkCommandBuffer cmd,MemoryStack s){
+        vkCmdResetQueryPool(cmd,sizeQueries,0,batches.size());
+        var handles=s.mallocLong(Math.min(batches.size(),128));
+        for(int first=0;first<batches.size();first+=handles.capacity()){
+            handles.clear();
+            for(int i=first;i<batches.size()&&handles.hasRemaining();i++)handles.put(batches.get(i).acceleration.handle);
+            vkCmdWriteAccelerationStructuresPropertiesKHR(cmd,handles.flip(),
+                VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,sizeQueries,first);
+        }
+    }
+
+    private void recordCompaction(VkCommandBuffer cmd){
+        var sizes=MemoryUtil.memAllocLong(batches.size());
+        try(var s=MemoryStack.stackPush()){
+            check(vkGetQueryPoolResults(device,sizeQueries,0,batches.size(),sizes,Long.BYTES,VK_QUERY_RESULT_64_BIT),
+                "read compacted BLAS sizes");
+            // Finish earlier traversals before replacing the contents of the shared TLAS.
+            var sync=VkMemoryBarrier.calloc(1,s);
+            sync.get(0).sType$Default().srcAccessMask(VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT)
+                .dstAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR|
+                    VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR|VK_PIPELINE_STAGE_TRANSFER_BIT,0,sync,null,null);
+            long saved=0;
+            for(int i=0;i<batches.size();i++){
+                var batch=batches.get(i);
+                var old=batch.acceleration;
+                long bytes=sizes.get(i);
+                if(bytes<=0 || bytes>=old.storage.size)continue;
+                try(var t=MemoryStack.stackPush()){
+                    var compact=allocateStructure(t,VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,bytes,0);
+                    vkCmdCopyAccelerationStructureKHR(cmd,VkCopyAccelerationStructureInfoKHR.calloc(t).sType$Default()
+                        .src(old.handle).dst(compact.handle).mode(VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR));
+                    long offset=(long)i*VkAccelerationStructureInstanceKHR.SIZEOF+
+                        VkAccelerationStructureInstanceKHR.ACCELERATIONSTRUCTUREREFERENCE;
+                    vkCmdUpdateBuffer(cmd,instances.handle,offset,t.longs(compact.address));
+                    batches.set(i,new Batch(batch.first,batch.vertices,compact,batch.section));
+                    retired.add(old);
+                    saved+=old.storage.size-bytes;
+                }catch(PrimaryCompute.VulkanFailure e){
+                    if(e.result!=VK_ERROR_OUT_OF_DEVICE_MEMORY && e.result!=VK_ERROR_TOO_MANY_OBJECTS)throw e;
+                    System.out.println("PRISM_BLAS_COMPACT stopped at allocation limit");
+                    break;
+                }
+            }
+            if(!retired.isEmpty()){
+                sync.get(0).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
+                    .dstAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,sync,null,null);
+                recordBuild(cmd,s,instanceGeometry(s),batches.size(),true,top);
+                barrier(cmd,s,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+            }
+            compaction=Compaction.AWAIT_COPY;
+            System.out.printf("PRISM_BLAS_COMPACT count=%d storageBytesSaved=%d%n",retired.size(),saved);
+        }finally{MemoryUtil.memFree(sizes);}
+    }
+
+    void recordScene(VkCommandBuffer cmd){
+        if(compaction==Compaction.COPY)recordCompaction(cmd);
         if(recorded)return;
+        if(opacityMicromap!=null){
+            try(var s=MemoryStack.stackPush()){
+                recordBuild(cmd,s,microGeometry(s),microCount,false,opacityMicromap);
+                barrier(cmd,s,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                    VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+            }
+        }
         if(clustered){
             try(var s=MemoryStack.stackPush()){
                 recordClusters(cmd,s,false);
@@ -425,6 +611,7 @@ final class HardwareScene implements AutoCloseable {
             }
         }
         try(var s=MemoryStack.stackPush()){
+            if(compaction==Compaction.BUILD)recordSizes(cmd,s);
             if(partitioned()){
                 var build=VkBuildPartitionedAccelerationStructureInfoNV.calloc(s).sType$Default().input(partitionedInput(s))
                     .srcAccelerationStructureData(0).dstAccelerationStructureData(partitionedTop.address).scratchData(scratchAddress)
@@ -452,6 +639,8 @@ final class HardwareScene implements AutoCloseable {
         vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,dstStage,0,m,null,null);
     }
     public void close(){
+        if(sizeQueries!=0)vkDestroyQueryPool(device,sizeQueries,null);
+        sizeQueries=0;
         for(int i=structures.size()-1;i>=0;i--)vkDestroyAccelerationStructureKHR(device,structures.get(i).handle,null);
         structures.clear();
         for(var b:buffers){vkDestroyBuffer(device,b.handle,null);vkFreeMemory(device,b.memory,null);}

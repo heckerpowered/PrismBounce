@@ -21,7 +21,7 @@ def generate(args):
     ref_mesh=scene/'geometry.pbm'
     ref_mat=scene/'materials.mtl'
     manifest=scene/'ray-layout.properties'
-    if manifest.exists() or any((scene/p).exists() for p in ('sections.pbs','contacts.pbc','draw-ranks.pbr')):
+    if manifest.exists() or any((scene/p).exists() for p in ('sections.pbs','contacts.pbc','draw-ranks.pbr','native-opacity.bin')):
         raise FileExistsError('Use a clean scene copy; existing ray metadata will not be overwritten')
     source=[]
     rank={}
@@ -57,6 +57,10 @@ def generate(args):
         if len(ids)!=mtl_count:raise ValueError('Capture has distinct material IDs')
         subprocess.run([sys.executable,'-B',str(HERE/'build_coplanar.py'),str(ref_mesh),str(ref_mat),str(tmp/'contacts.pbc')],check=True)
         paths=[ref_mesh,ref_mat,tmp/'sections.pbs',tmp/'draw-ranks.pbr',tmp/'contacts.pbc']
+        if args.opacity_level:
+            from bake_opacity import bake
+            bake(ref_mesh,ref_mat,tmp/'native-opacity.bin',args.opacity_level)
+            paths.append(tmp/'native-opacity.bin')
         text='format=1\n'+''.join(f'sha256.{p.name}={hashlib.sha256(p.read_bytes()).hexdigest()}\n' for p in paths)
         for p in paths[2:]:
             with (scene/p.name).open('xb') as out,p.open('rb') as sourceFile:shutil.copyfileobj(sourceFile,out)
@@ -67,4 +71,5 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('capture',type=Path,help='Root containing the original native capture.json packets')
     p.add_argument('scene',type=Path,help='Existing isolated scene folder containing geometry.pbm and materials.mtl')
+    p.add_argument('--opacity-level',type=int,choices=range(1,9),help='Bake four-state opacity micromaps')
     generate(p.parse_args())

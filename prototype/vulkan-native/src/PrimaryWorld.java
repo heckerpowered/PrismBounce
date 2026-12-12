@@ -168,7 +168,7 @@ public final class PrimaryWorld implements ClientModInitializer {
                         if(deviceLost(e)||!(acceleration.clustered()||acceleration.partitioned()))throw e;
                         System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=accelerated pipeline validation failed: %s%n",e.getMessage());
                         closeAcceleration();
-                        acceleration=new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+                        acceleration=new HardwareScene(device,captured.words(),captured.rays(),RayVariants.STANDARD);
                         return createHardwareProgram(w,h);
                     }
                 }catch(Exception failure){
@@ -225,11 +225,11 @@ public final class PrimaryWorld implements ClientModInitializer {
         if(requested.partitioned()&&!active.partitioned())
             System.out.println("PRISM_PTLAS_FALLBACK reason=logical-device feature or commands unavailable");
         try{
-            return new HardwareScene(device,captured.words(),captured.rays().owners(),active);
+            return new HardwareScene(device,captured.words(),captured.rays(),active);
         }catch(RuntimeException e){
             if(!active.usesAlternateAcceleration()||deviceLost(e))throw e;
             System.out.printf("PRISM_AS_FALLBACK backend=standard-khr reason=%s%n",e.getMessage());
-            return new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+            return new HardwareScene(device,captured.words(),captured.rays(),RayVariants.STANDARD);
         }
     }
 
@@ -257,7 +257,7 @@ public final class PrimaryWorld implements ClientModInitializer {
         closeAcceleration();
         try{
             async=new AsyncRrTimeline(vkDevice);
-            acceleration=new HardwareScene(device,captured.words(),captured.rays().owners(),RayVariants.STANDARD);
+            acceleration=new HardwareScene(device,captured.words(),captured.rays(),RayVariants.STANDARD);
             var families=async.imageFamilies();
             program=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,PathDispatch.Compute,families);
             alternate=new PrimaryCompute(device,w,h,captured.words(),acceleration,true,PathDispatch.Compute,families);
@@ -275,6 +275,7 @@ public final class PrimaryWorld implements ClientModInitializer {
     }
 
     private static String asyncAccelerationConflict(){
+        if(RayVariants.compact())return "BLAS compaction uses graphics-queue completion fences";
         return AsyncRrPlan.accelerationConflict(RayVariants.requested(),PathDispatch.selected());
     }
 
@@ -364,6 +365,7 @@ public final class PrimaryWorld implements ClientModInitializer {
             prevForward=forward;prevX=x;prevY=y;prevZ=z;prevFov=fov;
             PrimaryCompute.check(vkEndCommandBuffer(cmd),"end native path trace command buffer");
             vk.execute(cmd);
+            if(acceleration!=null)acceleration.afterSubmission(disposers);
             guides=new RayReconstructionGuides(trace.binding(0),trace.binding(1),trace.binding(2),trace.binding(3),
                 (buffer,src,dst,w,h)->{
                     disposers.add(RrDisplay.record(buffer,src,dst,w,h));

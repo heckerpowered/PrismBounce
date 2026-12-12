@@ -145,7 +145,7 @@ bool traverseMesh(vec3 o,vec3 d,float minT,float maxT,int query,bool anyHit,out 
     // HardwareScene marks only solid, non-optical instances as opaque.
     uint flags=0u;
     if(anyHit)flags|=gl_RayFlagsTerminateOnFirstHitEXT;
-    rayQueryInitializeEXT(rq,prismScene,flags,query==glassBoundaries?2u:3u,o,minT,d,maxT);
+    rayQueryInitializeEXT(rq,prismScene,flags,query==glassBoundaries?4u:7u,o,minT,d,maxT);
     while(rayQueryProceedEXT(rq)){
         if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
         #ifdef PRISM_CLUSTERS

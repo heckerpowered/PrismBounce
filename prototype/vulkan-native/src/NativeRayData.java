@@ -21,8 +21,10 @@ public final class NativeRayData {
         };
     }
 
+    private final byte[] opacity;
     private final IntBuffer owners,contacts,ranks;
-    private NativeRayData(IntBuffer owners,IntBuffer contacts,IntBuffer ranks){
+    private NativeRayData(IntBuffer owners,IntBuffer contacts,IntBuffer ranks,byte[] opacity){
+        this.opacity=opacity;
         this.owners=owners;this.contacts=contacts;this.ranks=ranks;
     }
     static NativeRayData read(Path dir,byte[] mesh,byte[] materials) throws IOException{
@@ -48,7 +50,20 @@ public final class NativeRayData {
             if(rank<0||rank>=count||seen.get(rank))throw new IllegalArgumentException("Invalid draw rank");
             seen.set(rank);
         }
-        return new NativeRayData(owners.slice(2,count*3).asReadOnlyBuffer(),contacts.asReadOnlyBuffer(),ranks.asReadOnlyBuffer());
+        byte[] opacity=null;
+        if(RayVariants.opacity()){
+            try{
+                byte[] candidate=read(dir,manifest,"native-opacity.bin");
+                var header=words(candidate);
+                if(header.remaining()<4 || header.get(1)!=count || header.get(0)!=0x324f4250)
+                    throw new IllegalArgumentException("Need PBO2 baked for fractional coverage");
+                if(header.get(3)>0)opacity=candidate;
+                else System.out.println("PRISM_OMM_DISABLED reason=no mixed microtriangles");
+            }catch(IOException | IllegalArgumentException e){
+                System.out.printf("PRISM_OMM_DISABLED reason=%s%n",e.getMessage());
+            }
+        }
+        return new NativeRayData(owners.slice(2,count*3).asReadOnlyBuffer(),contacts.asReadOnlyBuffer(),ranks.asReadOnlyBuffer(),opacity);
     }
     private static void validateOwners(IntBuffer owners,int count){
         if(count<=0||owners.remaining()!=2L+3L*count || owners.get(0)!=0x31534250 || owners.get(1)!=count)
@@ -69,6 +84,7 @@ public final class NativeRayData {
             }
         }
     }
+    byte[] opacity(){return opacity;}
     IntBuffer owners(){return owners.asReadOnlyBuffer();}
     int[] addContacts(int[] base){
         var a=java.util.Arrays.copyOf(base,Math.addExact(base.length,Math.addExact(contacts.remaining(),ranks.remaining())));

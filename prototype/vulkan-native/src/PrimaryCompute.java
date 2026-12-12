@@ -274,7 +274,7 @@ final class PrimaryCompute implements AutoCloseable {
     void recordTrace(VkCommandBuffer cmd,float x,float y,float z,float halfFov,Vector3fc forward,Vector3fc right,Vector3fc up,
         float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale){
         try(var s=MemoryStack.stackPush()){
-            if(hardware!=null)hardware.recordOnce(cmd);
+            if(hardware!=null)hardware.recordScene(cmd);
             var start=VkImageMemoryBarrier.calloc(1+guide.length,s);
             for(int i=0;i<=guide.length;i++){
                 start.get(i).sType$Default().srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)

@@ -69,6 +69,26 @@ abstract class RayQueryFeatures {
                         "clusterAccelerationStructure"));
                 }else System.out.println("PRISM_CLAS_UNAVAILABLE reason=extension or physical feature absent");
             }
+            if(RayVariants.opacity()){
+                // RenderPearl requests Vulkan 1.2 at instance creation. Include the Vulkan 1.2
+                // path dependencies for KHR_device_address_commands, not just the promoted 1.3 API.
+                Set<String> needed=Set.of("VK_KHR_opacity_micromap","VK_KHR_device_address_commands",
+                    "VK_KHR_synchronization2","VK_EXT_extended_dynamic_state");
+                Set<String> opacityMissing=physical.getMissingExtensions(needed);
+                var opacity=VkPhysicalDeviceOpacityMicromapFeaturesKHR.calloc(s).sType$Default();
+                var addressCommands=VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.calloc(s).sType$Default().pNext(opacity.address());
+                if(opacityMissing.isEmpty())VK11.vkGetPhysicalDeviceFeatures2(physical.vkPhysicalDevice(),
+                    VkPhysicalDeviceFeatures2.calloc(s).sType$Default().pNext(addressCommands.address()));
+                if(!opacityMissing.isEmpty() || !opacity.micromap() || !addressCommands.deviceAddressCommands()){
+                    System.out.printf("PRISM_RT_OPACITY_UNAVAILABLE extensions=%s feature=%b deviceAddressCommands=%b%n",
+                         opacityMissing,opacity.micromap(),addressCommands.deviceAddressCommands());
+                }else{
+                    extensions.addAll(needed);
+                    features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceOpacityMicromapFeaturesKHR.class),"micromap"));
+                    features.add(new VulkanFeature(new VulkanPNextStruct(VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR.class),"deviceAddressCommands"));
+                    System.out.println("PRISM_RT_OPACITY_REQUEST");
+                }
+            }
             var physicalVariants=requested.supportedBy(
                 extensions.contains(NVClusterAccelerationStructure.VK_NV_CLUSTER_ACCELERATION_STRUCTURE_EXTENSION_NAME),
                 extensions.contains(NVPartitionedAccelerationStructure.VK_NV_PARTITIONED_ACCELERATION_STRUCTURE_EXTENSION_NAME));
