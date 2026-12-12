@@ -287,6 +287,11 @@ public final class PrimaryWorld implements ClientModInitializer {
         System.out.printf("PRISM_ASYNC_RR effective=off reason=%s%n",reason);
     }
 
+    private static ImageBinding rrGuide(PrimaryCompute trace,int index){
+        var attachment=trace.binding(index);
+        return new ImageBinding(attachment.view(),attachment.image(),attachment.format());
+    }
+
     public static void render(GameRenderer renderer){
         guides=null;
         var mc=Minecraft.getInstance();
@@ -369,13 +374,13 @@ public final class PrimaryWorld implements ClientModInitializer {
             PrimaryCompute.check(vkEndCommandBuffer(cmd),"end native path trace command buffer");
             vk.execute(cmd);
             if(acceleration!=null)acceleration.afterSubmission(disposers);
-            guides=new RayReconstructionGuides(trace.binding(0),trace.binding(1),trace.binding(2),trace.binding(3),
+            guides=new RayReconstructionGuides(rrGuide(trace,0),rrGuide(trace,1),rrGuide(trace,2),rrGuide(trace,3),
                 (buffer,src,dst,w,h)->{
                     disposers.add(RrDisplay.record(buffer,src,dst,w,h));
                     displayedThisFrame=true;
                     observedNativeRr=true;
                 },
-                new ImageBinding(0,0,0),reset,trace.binding(4),null,null);
+                new ImageBinding(0,0,0),reset,rrGuide(trace,4),null,null);
             RayReconstruction.enabled=true;
         }catch(Exception e){throw new IllegalStateException("Native PrismBounce render failed",e);}
     }

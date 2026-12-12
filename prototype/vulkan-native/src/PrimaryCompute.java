@@ -23,6 +23,8 @@ final class PrimaryCompute implements AutoCloseable {
     private boolean first=true;
     private int writeBank;
     private final ReservoirLayout reservoirs;
+    private final TransportPasses transport;
+    private SharcCache sharc;
     private final int[] imageFamilies;
     private final PathDispatch dispatch;
     private final int shaderStage,pipelineStage,bindPoint;
@@ -39,11 +41,11 @@ final class PrimaryCompute implements AutoCloseable {
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
         this.hardware=hardware;this.contacts=contacts;this.dispatch=dispatch;
-        this.shaderStage=dispatch.isRayGen()?VK_SHADER_STAGE_RAYGEN_BIT_KHR:VK_SHADER_STAGE_COMPUTE_BIT;
-        this.pipelineStage=dispatch.isRayGen()?VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR:VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        this.shaderStage=VK_SHADER_STAGE_COMPUTE_BIT|(dispatch.isRayGen()?VK_SHADER_STAGE_RAYGEN_BIT_KHR:0);
+        this.pipelineStage=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|(dispatch.isRayGen()?VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR:0);
         this.bindPoint=dispatch.isRayGen()?VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR:VK_PIPELINE_BIND_POINT_COMPUTE;
         try(var s=MemoryStack.stackPush()) {
-            int bindingCount=hardware==null?10:12;
+            int historyIndex=hardware==null?9:11;
             LongBuffer out=s.mallocLong(1);
             var img=VkImageCreateInfo.calloc(s).sType$Default().imageType(VK_IMAGE_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM)
                 .mipLevels(1).arrayLayers(1).samples(VK_SAMPLE_COUNT_1_BIT).tiling(VK_IMAGE_TILING_OPTIMAL)
@@ -95,6 +97,16 @@ final class PrimaryCompute implements AutoCloseable {
             int emission = 2 + map[0] + map[1];
             reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()),
                 map[emission + 3] > 0);
+            String sdk = SharcSources.load(device);
+            transport = reservoirs.combined() ? new TransportPasses(device,width,height,
+                Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()),this::storageBuffer) : null;
+            var extra=transport==null?java.util.List.<TransportPasses.Storage>of():transport.storage();
+            int cacheIndex=historyIndex+1+extra.size();
+            int bindingCount=cacheIndex+(sdk==null?0:2);
+            int storageCount=bindingCount-7-(hardware==null?0:1);
+            if(storageCount>deviceProps.limits().maxPerStageDescriptorStorageBuffers() ||
+                storageCount>deviceProps.limits().maxDescriptorSetStorageBuffers())
+                throw new IllegalArgumentException("Too many storage buffers for the selected transport profile");
             long historyBytes = reservoirs.bytes();
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
@@ -114,8 +126,12 @@ final class PrimaryCompute implements AutoCloseable {
                 bindings.get(9).binding(9).descriptorType(asDescriptorType).descriptorCount(1).stageFlags(shaderStage);
                 bindings.get(10).binding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             }
-            bindings.get(bindingCount-1).binding(11).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            bindings.get(historyIndex).binding(11).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                 .descriptorCount(1).stageFlags(shaderStage);
+            for(int i=0;i<extra.size();i++)bindings.get(historyIndex+1+i).binding(extra.get(i).binding())
+                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
+            if(sdk!=null)for(int i=0;i<2;i++)bindings.get(cacheIndex+i).binding(SharcSources.ADDRESS_BINDING+i)
+                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             check(vkCreateDescriptorSetLayout(device,VkDescriptorSetLayoutCreateInfo.calloc(s).sType$Default().pBindings(bindings),null,out),"descriptor layout");
             layout=out.get(0);
             handles.add(()->vkDestroyDescriptorSetLayout(device,layout,null));
@@ -125,12 +141,12 @@ final class PrimaryCompute implements AutoCloseable {
                 .pSetLayouts(s.longs(layout)).pPushConstantRanges(push),null,out),"pipeline layout");
             pipelineLayout=out.get(0);
             handles.add(()->vkDestroyPipelineLayout(device,pipelineLayout,null));
-            pipeline=compile(s);
+            pipeline=compile(s,sdk);
             if(rayGen!=null)handles.add(rayGen::close);
             else handles.add(()->vkDestroyPipeline(device,pipeline,null));
             var sizes=VkDescriptorPoolSize.calloc(hardware==null?2:3,s);
             sizes.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(7);
-            sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(hardware==null?3:4);
+            sizes.get(1).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(storageCount);
             if(hardware!=null)sizes.get(2).type(asDescriptorType).descriptorCount(1);
             check(vkCreateDescriptorPool(device,VkDescriptorPoolCreateInfo.calloc(s).sType$Default()
                 .maxSets(1).pPoolSizes(sizes),null,out),"descriptor pool");
@@ -168,8 +184,16 @@ final class PrimaryCompute implements AutoCloseable {
             }
             var historyInfo=VkDescriptorBufferInfo.calloc(1,s);
             historyInfo.get(0).buffer(history).offset(0).range(historyBytes);
-            writes.get(bindingCount-1).sType$Default().dstSet(set).dstBinding(11)
+            writes.get(historyIndex).sType$Default().dstSet(set).dstBinding(11)
                 .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(historyInfo);
+            for(int i=0;i<extra.size();i++){
+                var storage=extra.get(i);
+                var info=VkDescriptorBufferInfo.calloc(1,s);
+                info.get(0).buffer(storage.buffer()).offset(0).range(storage.bytes());
+                writes.get(historyIndex+1+i).sType$Default().dstSet(set).dstBinding(storage.binding())
+                    .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
+            }
+            if(sharc!=null)sharc.descriptors(s,writes,set,cacheIndex);
             vkUpdateDescriptorSets(device,writes,null);
             System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
         }catch(Exception | Error failure){
@@ -219,15 +243,49 @@ final class PrimaryCompute implements AutoCloseable {
         throw new IllegalStateException("No Vulkan memory type");
     }
 
-    private long compile(MemoryStack s) throws Exception {
+    private long storageBuffer(long bytes,int usage){
+        try(var s=MemoryStack.stackPush()){
+            var out=s.mallocLong(1);
+            check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(bytes)
+                .usage(usage).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"transport buffer");
+            long handle=out.get(0);
+            handles.add(()->vkDestroyBuffer(device,handle,null));
+            var req=VkMemoryRequirements.calloc(s);
+            vkGetBufferMemoryRequirements(device,handle,req);
+            long memory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            check(vkBindBufferMemory(device,handle,memory,0),"transport memory");
+            return handle;
+        }
+    }
+
+    private long computePass(String source,String name){
+        try(var s=MemoryStack.stackPush()){
+            long handle=compileModule(s,source,name,true,false);
+            handles.add(()->vkDestroyPipeline(device,handle,null));
+            return handle;
+        }
+    }
+
+    private long compile(MemoryStack s,String sdk) throws Exception {
         final String source;
         try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
             source=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
         }
         String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
+        String compute=dispatch.isRayGen()?PathDispatch.Compute.shaderSource(source,true,contacts,hardware.clustered()):active;
+        if(sdk!=null){
+            var programs=SharcSources.assemble(compute,sdk);
+            sharc=new SharcCache(device,programs,this::computePass);
+            handles.add(sharc::close);
+            active=SharcSources.query(active,sdk);
+        }
+        if(transport!=null){
+            transport.compile(compute,this::computePass);
+            active=transport.specialize(active,"PASS_SHADE");
+        }
         String name=dispatch.isRayGen()?"prism-primary.rgen":"prism-primary.comp";
-        return compileModule(s,active,name,hardware!=null,dispatch.isRayGen());
+        return compileModule(s,active,name,hardware!=null||transport!=null||sdk!=null,dispatch.isRayGen());
     }
 
     private long compileModule(MemoryStack s,String source,String name,boolean vulkan12,boolean rayGeneration) {
@@ -299,11 +357,21 @@ final class PrimaryCompute implements AutoCloseable {
             // The sample count occupies eight bits, leaving a signed witness index above it.
             pc.putInt(samples | (index << 8)).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
+            vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
+            if(transport!=null||sharc!=null){
+                vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
+                if(sharc!=null){
+                    float dx=x-px,dy=y-py,dz=z-pz;
+                    sharc.record(cmd,width,height,cloudBase,drift,skyScale,
+                        dx*dx+dy*dy+dz*dz>256 || prevForward.dot(forward)<.5f,pipelineStage);
+                }
+                if(transport!=null)transport.beforeTrace(cmd,historyState<2,pipelineStage);
+            }
             vkCmdBindPipeline(cmd,bindPoint,pipeline);
             vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-            vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
             if(rayGen==null)vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
             else rayGen.record(cmd,s,width,height);
+            if(transport!=null)transport.afterTrace(cmd,pipelineStage);
             if(index>=0 && index<3)barrier(cmd,s,pipelineStage,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
         }
@@ -335,9 +403,11 @@ final class PrimaryCompute implements AutoCloseable {
     }
     static void check(int result,String msg){if(result!=VK_SUCCESS)throw new VulkanFailure(result,msg);}
 
-    me.snowmii.dlss.api.ImageBinding binding(int i){
+    /** Borrowed image handles. Valid until this renderer is closed. */
+    record Attachment(long view,long image,int format) {}
+    Attachment binding(int i){
         var g=guide[i];
-        return new me.snowmii.dlss.api.ImageBinding(g.view(),g.image(),g.format());
+        return new Attachment(g.view(),g.image(),g.format());
     }
     void waitIdle(){check(vkDeviceWaitIdle(device),"wait for native renderer");}
     public void close(){

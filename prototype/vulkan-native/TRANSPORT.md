@@ -36,6 +36,9 @@ known aperture. The maximum is 64. Material numbers are zero-based MTL1 IDs.
 seaLevel=63
 roughness=0.6
 material.7.roughness=0.85
+material.7.scatterRadius=0.06
+apertureRadius=0.02
+focusDistance=8
 portals=1
 portal.0=4 1 5, 2 0 0, 0 3 0
 ```
@@ -45,6 +48,59 @@ SPEC format) or let the loader fit a small 12³ table per dominant channel. The 
 uses analytic CIE fits with a white-balanced daylight approximation. Emission inputs,
 the atmosphere and local direct estimates are RGB. There is no measured spectral material
 library. The shader multiplies sampled reflectance along the path before integration.
+
+## Combined lighting
+
+`-Dprism.transport=unified -Dprism.restir=combined` is the main integration path.
+Use `samples=1` first. The first sample uses the reservoirs, and additional samples
+trace independent paths. `PRISM_PASSES` reports effective shader defines. This
+path targets frozen PBM1 scenes. Every reuse decision assumes that mesh indices,
+material numbers and the coordinate origin stay fixed for the entire dispatch stream.
+
+The visibility pass writes primitive ID, barycentrics and material color at camera
+resolution. The frame starts with 32 bytes per pixel, or 64 with adaptive sampling
+or neural training. Each renderer also owns its own light grid, world hash and two
+history banks totaling 416 bytes per tile plus 128 bytes. `-Dprism.historyMiB=272`
+limits those banks. Tile widths grow in powers of two from 1 to 16 to respect
+that limit and the storage descriptor limit. Adaptive sampling starts at width 2.
+Exceeding the device limit for a single storage buffer fails initialization with
+the requested byte count. Async RR uses two renderers.
+
+| JVM property after `-Dprism.` | Default | Effect in combined mode |
+| --- | --- | --- |
+| `regir` | `grid` | `grid` uses 16³ cells of four blocks per axis. `onion` uses 16 logarithmic shells with 16×16 angular bins. Both draw four reservoirs per cell with eight trials each. `off` uses the light tree directly. |
+| `di`, `gi`, `pt` | true | DI re-evaluates emitter points, GI reconnects secondary endpoints with a visibility and footprint test, PT replays a packed 16-byte prefix and suffix record. Reprojection uses a reciprocal neighbor pair. Duplicate PT lineages receive lower mass. |
+| `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
+| `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
+| `guiding`, `neeAT` | true | Use previous world cells to steer the BSDF mixture and adapt tree sampling toward a useful emitter. Both proposals include their ordinary defensive component in the PDF. |
+| `volumeReuse`, `sms` | true | Reuse local fog samples and ordered support IDs for specular light connections. Glass needs a matching `fog-optics.bin`. The manifold solver handles one pair of smooth interfaces. |
+| `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
+| `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
+| `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
+| `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. A bounded diffusion probe samples same-material exits, then temporal and spatial reservoirs replay the probe. Use distinct material IDs for disconnected objects. |
+| `mcmc` | false | Applies a Metropolis step after temporal path selection. |
+| `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
+| `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
+| `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
+
+These are renderer-specific implementations. Replayed paths can add multiple
+traversals per pixel. Sparse reconstruction, temporal feedback, bounded reuse,
+diffusion and cache truncation are approximations. A lower shading rate does
+not guarantee lower frame times.
+
+## Spatially hashed radiance cache
+
+For optional SHaRC, obtain the [pinned NVIDIA SDK](https://github.com/NVIDIA-RTX/SHARC/tree/4e21b585c33c83d723ca9a1e11bbb1090d145793)
+under its license. Launch with `-Dprism.sharc=true -Dprism.sharc.sdk=C:\SDK\SHARC`.
+The directory must contain `include\SharcCommon.h` and its companion headers.
+The loader checks the five header hashes after normalizing line endings. The SDK
+is external to the JAR. Missing SDK data or device support leaves ordinary paths active.
+
+The renderer updates one independent path per 5×5 block, resolves entries, and
+queries the cache on sufficiently long, non-emitting opaque secondary hits.
+`-Dprism.sharc.log2=18` selects 2¹⁸ slots, adjustable from 16 through 23.
+The cache resets at camera cuts and large lighting changes and uses synchronous RR.
+Look for `PRISM_SHARC_INIT`, `PRISM_SHARC_RESET` or `PRISM_SHARC_DISABLED`.
 
 ## Static geometry
 
@@ -68,3 +124,6 @@ leaves ordinary shader coverage active. Check `PRISM_RT_OPACITY_MICROMAP` and
 - [Triangle solid angle](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) and [product warps](https://doi.org/10.1111/cgf.14060)
 - [EON and CLTC](https://jcgt.org/published/0014/01/06/), including the published fit coefficients
 - [Hillaire atmosphere](https://doi.org/10.1111/cgf.14050), [RGB2Spec](https://github.com/mitsuba-renderer/rgb2spec) and [analytic observer](https://jcgt.org/published/0002/02/01/)
+- [Enhanced ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/), [path guiding](https://research.nvidia.com/labs/rtr/publication/zeng2025restirpg/) and [conditional reuse](https://research.nvidia.com/labs/rtr/publication/kettunen2023conditional/)
+- [Area ReSTIR](https://research.nvidia.com/publication/2024-07_area-restir-resampling-real-time-defocus-and-antialiasing), [path mutations](https://research.nvidia.com/labs/prl/sawhney2024decorrelating/restirmcmc2024.pdf) and [subsurface scattering](https://cg.ivd.kit.edu/publications/2024/restir-sss/restir-sss.pdf)
+- [Specular partitions](https://research.nvidia.com/labs/rtr/publication/hong2025partition/), [collaborative texture filtering](https://research.nvidia.com/labs/rtr/publication/akeninemoller2025collaborative/) and [SHaRC integration](https://github.com/NVIDIA-RTX/SHARC/blob/4e21b585c33c83d723ca9a1e11bbb1090d145793/docs/Integration.md)

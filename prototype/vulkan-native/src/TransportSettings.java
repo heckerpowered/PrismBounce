@@ -21,6 +21,14 @@ final class TransportSettings {
     static final boolean PRODUCT = option("warpProduct", UNIFIED);
     static final boolean HALF = option("halfState", WAVEFRONT);
     static final boolean COLLABORATIVE = option("collaborative", UNIFIED);
+    static final boolean ADAPTIVE = option("adaptive", false);
+    static final boolean NEURAL = option("neural", ADAPTIVE);
+    static final boolean TWO_LEVEL = option("twoLevel", false);
+    static final boolean VCM = option("vcm", false);
+    static final boolean AREA = option("area", false);
+    static final boolean SSS = option("sss", true);
+    static final boolean MCMC = option("mcmc", false);
+
     private static final Pattern INCLUDE = Pattern.compile("(?m)^\\h*#include\\h+\"(transport/[a-z0-9_-]+\\.glsl)\"\\h*$");
 
     private TransportSettings() {}
@@ -46,6 +54,33 @@ final class TransportSettings {
         define(result, "PRISM_ATMOSPHERE", ATMOSPHERE);
         define(result, "PRISM_SPECTRAL", SPECTRAL);
         define(result, "PRISM_HALF", HALF);
+        return result.toString();
+    }
+
+    static String combinedDefinitions(boolean subgroup) {
+        var result = new StringBuilder("#define PRISM_COMBINED 1\n");
+        result.append("#define HISTORY_STRIDE ").append(ReservoirLayout.COMBINED_RECORDS).append('\n');
+        define(result, "PRISM_GRID", GRID != Grid.OFF);
+        define(result, "PRISM_ONION", GRID == Grid.ONION);
+        define(result, "PRISM_DI", option("di", true));
+        define(result, "PRISM_GRADIENT", option("temporalGradient", true));
+        define(result, "PRISM_PERSIST", option("worldReservoirs", true));
+        define(result, "PRISM_NEE_AT", option("neeAT", true));
+        define(result, "PRISM_PG", option("guiding", true));
+        define(result, "PRISM_GI", option("gi", true));
+        define(result, "PRISM_PT", option("pt", true));
+        define(result, "PRISM_CONDITIONAL", option("conditional", true));
+        define(result, "PRISM_VOLUME", option("volumeReuse", true));
+        define(result, "PRISM_SMS", option("sms", true));
+        define(result, "PRISM_AREA", AREA);
+        define(result, "PRISM_MCMC", MCMC);
+        define(result, "PRISM_ADAPTIVE", ADAPTIVE);
+        define(result, "PRISM_NEURAL", NEURAL);
+        define(result, "PRISM_TWO_LEVEL", TWO_LEVEL);
+        define(result, "PRISM_SSS", SSS);
+        define(result, "PRISM_VCM", VCM);
+        define(result, "PRISM_COLLABORATIVE", COLLABORATIVE && subgroup);
+        define(result, "PRISM_SUBGROUP", subgroup);
         return result.toString();
     }
 

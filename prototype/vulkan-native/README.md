@@ -30,6 +30,12 @@ capture. This QA-era sky uses fixed light orientation and cloud pattern with a c
 sky gain; this does not hook dynamic sun, weather or a changing live world. The portable renderer keeps the separately tested Vulkan software BVH as a fallback.
 
 
+## Windows transport profiles
+
+Start with the [transport options and scene settings](TRANSPORT.md) for combined
+lighting, spectral rendering, BLAS compaction, opacity micromaps and SHaRC.
+The original launch defaults are preserved.
+
 ## Hardware-first native traversal
 The default `-Dprism.native.rays=auto` first tries Vulkan KHR ray query when the
 logical device supports acceleration structures, buffer-device address and ray
@@ -86,10 +92,11 @@ Choose a JVM option before launching the native renderer.
 
 | Option | First camera sample per pixel |
 | --- | --- |
-| `-Dprism.restir=di` (default) | Two fresh area-light proposals at the first surface and up to two reprojected proposals |
+| `-Dprism.restir=di` (legacy default) | Two fresh area-light proposals at the first surface and up to two reprojected proposals |
 | `-Dprism.restir=scene` | Two fresh paths and up to two replays from the previous dispatch of this renderer |
 | `-Dprism.restir=independent` | One independent path with the same lighting model as `scene` |
 | `-Dprism.restir=fog` | Local fog resampling with approximate overhead sky visibility |
+| `-Dprism.restir=combined` (unified default) | V-buffer, shared light proposals, surface, volume and path reservoirs |
 
 Setting only the old `prism.fog.resampling` property selects `fog` for compatibility.
 An explicit `prism.restir` takes precedence. Check the `PRISM_RESTIR` line for

@@ -37,6 +37,8 @@ final class TransportTables {
         int header = table.reserve(8);
         table.put(header, table.materials(scene));
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
+        table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
+        table.putFloat(header+7, table.number("focusDistance", 8, .01, 1000000));
         if (TransportSettings.ATMOSPHERE || TransportSettings.SKY)
             table.put(header+1, AtmosphereTables.append(table, TransportSettings.ATMOSPHERE));
         if (TransportSettings.SKY) table.portals(header);

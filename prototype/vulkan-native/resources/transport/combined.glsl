@@ -1,0 +1,63 @@
+vec3 combinedLighting(CameraRay ray,uint stream){
+    float distanceToSurface=ray.hit?distance(ray.origin,ray.surface.point):sceneRayLimit(ray.origin);
+    uint fogRng=hash(stream^0xf23006cdu);
+#ifdef PRISM_VOLUME
+    const bool reuseFog=true;
+#else
+    const bool reuseFog=false;
+#endif
+    FogSegment fog=fogBetween(FogViewSegment(ray.origin,ray.direction,distanceToSurface),ray.frontierTau,
+        ray.pixel,reuseFog,fogRng);
+    if(!ray.hit)return fog.addedRadiance+fog.transmittance*escapedLight(ray.origin,ray.direction,0.,true);
+    vec3 transmission;
+    vec3 atmosphereLight=aerialPerspective(ray.origin,ray.direction,distanceToSurface,transmission);
+    Hit h=ray.surface;
+    vec3 p=surfaceOrigin(h);
+    RayCone cone=cameraCone();
+    advanceCone(cone,distanceToSurface);
+    Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
+    vec3 emission=vec3(0);
+    if(h.triangle<PRISM_MESH_WORD(2u) && dot(h.geometricNormal,-ray.direction)>0.)
+        emission=prismEmittedRadiance(h.id,h.uv);
+    ivec2 sources=sourceTiles(ray);
+    uint solar=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
+    vec3 direction=sampleSun(solar),wi;
+    vec3 sun=distantLight(p,direction,true,solar,wi);
+    PathWeight weight=initialWeight(stream);
+    attenuate(weight,reflected(b,wi));
+    vec3 local=contribution(weight,sun);
+    local+=skyEstimate(p,b,true,sky);
+    DirectReservoir direct;
+    local+=resampleDirect(ray,b,sources,hash(stream^0x9f4dff5u),direct);
+    local+=indirectLight(ray,b,sources,hash(stream^0x194abd21u),direct);
+#ifdef PRISM_SSS
+    float radius=scatterRadius(h.id);
+    if(radius>0.)local=mix(local,resampleSubsurface(ray,sources,hash(stream^0xb5d80d45u),radius),.5);
+#endif
+    return fog.addedRadiance+fog.transmittance*(atmosphereLight+transmission*(emission+local));
+}
+
+vec3 renderCombined(CameraRay pinhole,uint pixelSeed,uint samples){
+    Budget budget=pixelBudget(pinhole);
+    vec3 result=budget.previous;
+    if(budget.shade){
+        uint index=(camera.seed-1u)*samples;
+        uint seed=hash(pixelSeed^hash(index));
+        float correction;
+        CameraRay selected=resampleCamera(pinhole,hash(seed^0x6f323b4u),correction);
+        result=combinedLighting(selected,seed)*correction;
+        for(uint i=1u;i<samples;i++){
+            uint stream=hash(pixelSeed^hash(index+i));
+            vec2 film=sobol(index+i,pixelSeed^0x31bc729du).xy;
+#ifdef PRISM_AREA
+            CameraRay extra=lensRay(pinhole.pixel,film,sobol(index+i,pixelSeed^0xd34579aau).xy);
+#else
+            CameraRay extra=cameraSegment(pinhole.pixel,cameraDirection(pinhole.pixel,film));
+#endif
+            result+=tracePath(extra,false,stream,index+i,pixelSeed);
+        }
+        result/=float(samples);
+    }
+    storeColor(pinhole,budget,result);
+    return result;
+}

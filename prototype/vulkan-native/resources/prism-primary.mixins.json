@@ -1,1 +1,1 @@
-{"required":true,"package":"prism.primary.mixin","client":["SkipWorld","ShowPrimary","StrictInput","CloseNativeRenderer","RayQueryFeatures","EncoderDevice"],"injectors":{"defaultRequire":1}}
+{"required":true,"package":"prism.primary.mixin","client":["SkipWorld","ShowPrimary","StrictInput","CloseNativeRenderer","RayQueryFeatures","SharcFeatures","EncoderDevice"],"injectors":{"defaultRequire":1}}

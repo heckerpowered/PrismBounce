@@ -2,7 +2,9 @@
 // along the great circle from B by cosine. The inverse is needed by MIS.
 struct SphericalTriangle {vec3 a,b,c; float area;};
 float solidAngle(vec3 a,vec3 b,vec3 c){
-    return 2.*atan(abs(dot(a,cross(b-a,c-a))),1.+dot(a,b)+dot(b,c)+dot(c,a));
+    float volume=abs(dot(a,cross(b-a,c-a)));
+    if(volume<1.e-16)return 0.;
+    return 2.*atan(volume,1.+dot(a,b)+dot(b,c)+dot(c,a));
 }
 SphericalTriangle sphericalTriangle(uint at,vec3 receiver){
     SphericalTriangle t;
@@ -70,7 +72,9 @@ bool geometrySample(uint at,vec3 p,vec3 normal,vec2 u,out vec2 bary){
 float geometryDensity(uint at,vec3 p,vec3 normal,vec3 point,float inverseArea){
     SphericalTriangle t=sphericalTriangle(at,p);
     if(t.area==0.)return inverseArea;
-    vec3 d=point-p,wi=normalize(d);
+    vec3 d=point-p;
+    if(dot(d,d)<1.e-20)return 0.;
+    vec3 wi=normalize(d);
     vec3 a=prismReadMeshVec3(at);
     vec3 n=normalize(cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a));
     float pdf=abs(dot(n,wi))/(dot(d,d)*t.area);
