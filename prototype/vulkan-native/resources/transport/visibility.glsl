@@ -39,27 +39,7 @@ CameraRay visibleRay(ivec2 p){
 }
 
 bool reproject(CameraRay ray,out ivec2 previous,out float z){
-    if(!haveHistory())return false;
-    int base=historyBase(1-writeBank());
-    vec4 eye=uintBitsToFloat(historyRecords[base]);
-    vec4 forward=uintBitsToFloat(historyRecords[base+1]);
-    vec3 delta=ray.hit?ray.surface.point-eye.xyz:ray.direction;
-    z=dot(delta,forward.xyz);
-    if(z<=0.)return false;
-    vec2 proj=vec2(dot(delta,uintBitsToFloat(historyRecords[base+2].xyz))/forward.w,
-                   dot(delta,uintBitsToFloat(historyRecords[base+3].xyz)));
-    vec2 uv=.5+.5*proj/(z*eye.w);
-    if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1))))return false;
-    previous=ivec2(uv*vec2(imageSize(outputImage)));
-    return true;
-}
-
-// Pairing is an involution, so each tile has exactly one reciprocal spatial partner.
-ivec2 pairedTile(ivec2 tile){
-    uint bits=hash(camera.seed^0xa273831du);
-    int axis=int(bits&1u),shift=int((bits>>1u)&1u);
-    tile[axis]=((tile[axis]+shift)^1)-shift;
-    return tile;
+    return projectHistory(ray.hit?ray.surface.point:ray.direction,!ray.hit,previous,z);
 }
 int compatibleTile(CameraRay ray,ivec2 tile,float z){
     if(any(lessThan(tile,ivec2(0))) || any(greaterThanEqual(tile,tileCount())))return -1;

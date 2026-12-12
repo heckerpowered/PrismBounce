@@ -4,7 +4,7 @@ package prism.primary;
 record ReservoirLayout(Mode mode, int tileSize, long bytes) {
     enum Mode { DI, SCENE, INDEPENDENT, FOG, COMBINED }
 
-    static final int COMBINED_RECORDS = 13;
+    static final int COMBINED_RECORDS = 14;
     boolean combined() { return mode == Mode.COMBINED; }
 
     static ReservoirLayout choose(int width, int height, long maxBytes, boolean hasEmitters) {

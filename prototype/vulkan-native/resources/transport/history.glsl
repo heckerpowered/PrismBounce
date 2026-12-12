@@ -3,7 +3,7 @@
 layout(std430,set=0,binding=12) buffer SpatialStorage { uint spatial[]; };
 layout(std430,set=0,binding=13) buffer VisibilityStorage { uvec4 pixels[]; };
 const int DI_SLOT=1, FOG_SLOT=3, PT_SLOT=4, SUFFIX_SLOT=6, AREA_SLOT=7;
-const int SSS_SLOT=8, GI_SLOT=9, GRADIENT_SLOT=12;
+const int SSS_SLOT=8, GI_SLOT=9, GRADIENT_SLOT=12, FOG_ENV_SLOT=13;
 const uint WORLD_START=HEADER_WORDS;
 const uint GRID_START=WORLD_START+2u*WORLD_CELLS*WORLD_WORDS;
 const uint DUPLICATE_START=GRID_START+4u*GRID_SAMPLES;
@@ -26,6 +26,30 @@ uint frameAddress(ivec2 p){
 uint pixelPlane(int plane,ivec2 p){
     ivec2 size=imageSize(outputImage);
     return uint(plane)*uint(size.x*size.y)+frameAddress(p);
+}
+
+bool projectHistory(vec3 target,bool direction,out ivec2 previous,out float z){
+    if(!haveHistory())return false;
+    int base=historyBase(1-writeBank());
+    vec4 eye=uintBitsToFloat(historyRecords[base]);
+    vec4 forward=uintBitsToFloat(historyRecords[base+1]);
+    vec3 delta=direction?target:target-eye.xyz;
+    z=dot(delta,forward.xyz);
+    if(z<=0.)return false;
+    vec2 proj=vec2(dot(delta,uintBitsToFloat(historyRecords[base+2].xyz))/forward.w,
+                   dot(delta,uintBitsToFloat(historyRecords[base+3].xyz)));
+    vec2 uv=.5+.5*proj/(z*eye.w);
+    if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1))))return false;
+    previous=min(ivec2(uv*vec2(imageSize(outputImage))),imageSize(outputImage)-1);
+    return true;
+}
+
+// Pairing is an involution, so each tile has exactly one reciprocal spatial partner.
+ivec2 pairedTile(ivec2 tile){
+    uint bits=hash(camera.seed^0xa273831du);
+    int axis=int(bits&1u),shift=int((bits>>1u)&1u);
+    tile[axis]=((tile[axis]+shift)^1)-shift;
+    return tile;
 }
 
 uint encodeNormal(vec3 n){

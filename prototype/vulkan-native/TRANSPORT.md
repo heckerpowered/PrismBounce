@@ -66,7 +66,7 @@ The visibility pass writes primitive ID, barycentrics and material color at came
 resolution. The frame starts with 32 bytes per pixel, or 64 with adaptive sampling
 or neural training. With local emitters, NEE-AT adds eight bytes per pixel, 32 bytes per 8×8 tile
 and one counter per light tree node. Each renderer also owns its own light grid, world hash and two
-history banks totaling 416 bytes per tile plus 128 bytes. `-Dprism.historyMiB=272`
+history banks totaling 448 bytes per tile plus 128 bytes. `-Dprism.historyMiB=272`
 limits those banks. Tile widths grow in powers of two from 1 to 16 to respect
 that limit and the storage descriptor limit. Adaptive sampling starts at width 2.
 Exceeding the device limit for a single storage buffer fails initialization with
@@ -80,7 +80,7 @@ the requested byte count. Async RR uses two renderers.
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
-| `volumeReuse`, `sms` | true | Reuse local fog samples and ordered support IDs for specular light connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
+| `volumeReuse`, `sms` | true | Reuse local fog, solar and sky samples plus ordered support IDs for specular light connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
@@ -89,6 +89,13 @@ the requested byte count. Async RR uses two renderers.
 | `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
+
+Fog uses two independent reservoirs. One stores a local light and its ordered
+interface tuple. The other selects between stratified sun and sky scattering,
+including the sampled distance along the view ray. For both, the optical
+median of the current ray projects into the previous camera. Surfaces
+occluding that position reject the corresponding history tile. The physical
+medium stays separate from the fade at the boundary of loaded terrain.
 
 The PT record holds two 32-bit seeds, a float weight and one word for the
 direct/indirect tag, age, effective count and original tile. Each tile has
