@@ -1196,12 +1196,9 @@ Hit reorderSurface(uint triangle,vec2 bary,vec3 direction){
 #endif
 // The geometric component covers clipped UVs and degenerate sprite charts.
 // UV samples outside the triangle are null events, never redrawn.
-float conditionalAreaPdf(uint leaf,vec2 uv,vec3 point,vec3 p,vec3 normal){
-    uint i=meshTriangle(material[leaf+10u]);
-    float area=.5*abs(determinant(uvEdges(i,prismReadMeshVec2(i+9u))));
+float conditionalAreaPdf(uint i,vec2 uv,float area,float inverseArea,float geometricPdf){
     float fraction=textureMix(area);
-    float inverseArea=uintBitsToFloat(material[leaf+11u]);
-    float pdf=(1.-fraction)*geometryDensity(i,p,normal,point,inverseArea);
+    float pdf=(1.-fraction)*geometricPdf;
     if(fraction>0. && all(greaterThanEqual(uv,vec2(0))) && all(lessThan(uv,vec2(1)))){
         uint m=8u+4u*PRISM_MESH_WORD(i+15u);
         uvec2 size=emitterSize(m), texel=min(uvec2(uv*vec2(size)),size-1u);
@@ -1211,8 +1208,9 @@ float conditionalAreaPdf(uint leaf,vec2 uv,vec3 point,vec3 p,vec3 normal){
     return pdf;
 }
 float lightAreaPdf(uint triangle,vec2 uv,vec3 point,vec3 p,vec3 normal){
-    uint node=lightLeaf(triangle);
-    if(node==0u)return 0.;
+    uint leaf=lightLeaf(triangle);
+    if(leaf==0u)return 0.;
+    uint node=leaf;
     float pdf=1.;
     while(material[node+7u]!=0u){
         uint parent=material[node+7u];
@@ -1221,9 +1219,12 @@ float lightAreaPdf(uint triangle,vec2 uv,vec3 point,vec3 p,vec3 normal){
         node=parent;
     }
 #ifdef PRISM_NEE_AT
-    pdf=guidedProbability(lookupLights(p,normal),lightLeaf(triangle),pdf);
+    pdf=guidedProbability(lookupLights(p,normal),leaf,pdf);
 #endif
-    return pdf*conditionalAreaPdf(lightLeaf(triangle),uv,point,p,normal);
+    uint i=meshTriangle(triangle);
+    float area=.5*abs(determinant(uvEdges(i,prismReadMeshVec2(i+9u))));
+    float inverseArea=uintBitsToFloat(material[leaf+11u]);
+    return pdf*conditionalAreaPdf(i,uv,area,inverseArea,geometryDensity(i,p,normal,point,inverseArea));
 }
 
 struct EmitterPoint { vec3 p,normal,radiance; float areaPdf; uint triangle; vec2 bary,uv; };
@@ -1281,8 +1282,11 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     uint triangle=material[node+10u], i=meshTriangle(triangle);
     vec2 uv0=prismReadMeshVec2(i+9u), bary;
     mat2 edges=uvEdges(i,uv0);
-    float fraction=textureMix(.5*abs(determinant(edges)));
-    if(randoms.y<fraction){
+    float uvArea=.5*abs(determinant(edges));
+    float fraction=textureMix(uvArea);
+    bool textureDraw=randoms.y<fraction;
+    float solidAnglePdf=0.;
+    if(textureDraw){
         uint m=8u+4u*PRISM_MESH_WORD(i+15u);
         uvec2 size=emitterSize(m);
         float pick=(randoms.y/fraction)*float(size.x*size.y);
@@ -1294,7 +1298,7 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
         if(any(lessThan(bary,vec2(0))) || bary.x+bary.y>1.)return false;
     }else{
         vec2 u=vec2((randoms.y-fraction)/(1.-fraction),randoms.z);
-        if(!geometrySample(i,p,normal,u,bary))return false;
+        if(!geometrySample(i,p,normal,u,bary,solidAnglePdf))return false;
     }
     light=emitterAt(triangle,bary);
 #ifdef PRISM_NEE_AT
@@ -1304,7 +1308,11 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     }
     pdf=guidedProbability(guide,node,pdf);
 #endif
-    light.areaPdf=pdf*conditionalAreaPdf(node,light.uv,light.p,p,normal);
+    float inverseArea=uintBitsToFloat(material[node+11u]);
+    float geometricPdf=inverseArea;
+    if(textureDraw)geometricPdf=geometryDensity(i,p,normal,light.p,inverseArea);
+    else if(solidAnglePdf>0.)geometricPdf=areaFromSolidAngle(solidAnglePdf,light.normal,light.p-p);
+    light.areaPdf=pdf*conditionalAreaPdf(i,light.uv,uvArea,inverseArea,geometricPdf);
     return light.areaPdf>0.;
 }
 bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){

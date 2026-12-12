@@ -51,14 +51,27 @@ vec3 sphericalDirection(SphericalTriangle t,vec2 u){
     float z=clamp(mix(1.,dot(t.b,edge),u.y),-1.,1.);
     return t.b*z+sqrt(max(0.,1.-z*z))*normalize(edge-dot(edge,t.b)*t.b);
 }
-bool geometrySample(uint at,vec3 p,vec3 normal,vec2 u,out vec2 bary){
+// Zero denotes the uniform-area fallback. Otherwise return the density in
+// solid angle before the ray is projected onto the emitter's plane.
+bool geometrySample(uint at,vec3 p,vec3 normal,vec2 u,out vec2 bary,out float solidAnglePdf){
     SphericalTriangle t=sphericalTriangle(at,p);
+    solidAnglePdf=0.;
     if(t.area==0.){
         float r=sqrt(u.x);
         bary=r*vec2(1.-u.y,u.y);
         return true;
     }
-    vec3 d=sphericalDirection(t,warpProduct(u,cosineCorners(t,normal)));
+    vec2 warped=u;
+    float density=1.;
+#ifdef PRISM_PRODUCT
+    // A phase event has no projected cosine. Its product map is uniform.
+    if(dot(normal,normal)>0.){
+        vec4 corners=cosineCorners(t,normal);
+        warped=warpProduct(u,corners);
+        density=productDensity(warped,corners);
+    }
+#endif
+    vec3 d=sphericalDirection(t,warped);
     vec3 a=prismReadMeshVec3(at),e=prismReadMeshVec3(at+3u)-a,f=prismReadMeshVec3(at+6u)-a;
     vec3 q=cross(d,f),s=p-a;
     float det=dot(e,q);
@@ -67,24 +80,37 @@ bool geometrySample(uint at,vec3 p,vec3 normal,vec2 u,out vec2 bary){
     if(any(lessThan(bary,vec2(-.0001))) || bary.x+bary.y>1.0001)return false;
     bary=max(bary,vec2(0));
     bary/=max(1.,bary.x+bary.y);
+    solidAnglePdf=density/t.area;
     return true;
 }
+
+float areaFromSolidAngle(float pdf,vec3 n,vec3 delta){
+    float r2=dot(delta,delta);
+    if(r2<1.e-20)return 0.;
+    return pdf*(abs(dot(n,delta))*inversesqrt(r2))/r2;
+}
+
+// A texture draw or an independently hit emitter needs the inverse map.
 float geometryDensity(uint at,vec3 p,vec3 normal,vec3 point,float inverseArea){
     SphericalTriangle t=sphericalTriangle(at,p);
     if(t.area==0.)return inverseArea;
     vec3 d=point-p;
     if(dot(d,d)<1.e-20)return 0.;
-    vec3 wi=normalize(d);
     vec3 a=prismReadMeshVec3(at);
     vec3 n=normalize(cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a));
-    float pdf=abs(dot(n,wi))/(dot(d,d)*t.area);
+    float density=1.;
 #ifdef PRISM_PRODUCT
-    vec3 crossing=cross(cross(t.b,wi),cross(t.a,t.c));
-    if(dot(crossing,crossing)<1.e-25)return pdf*productDensity(vec2(0),cosineCorners(t,normal));
-    vec3 q=normalize(crossing);
-    if(dot(q,t.a+t.c)<0.)q=-q;
-    vec2 u=vec2(solidAngle(t.a,t.b,q)/t.area,(1.-dot(t.b,wi))/max(1.e-12,1.-dot(t.b,q)));
-    pdf*=productDensity(clamp(u,vec2(0),vec2(1)),cosineCorners(t,normal));
+    if(dot(normal,normal)>0.){
+        vec3 wi=normalize(d);
+        vec3 crossing=cross(cross(t.b,wi),cross(t.a,t.c));
+        vec2 u=vec2(0);
+        if(dot(crossing,crossing)>=1.e-25){
+            vec3 q=normalize(crossing);
+            if(dot(q,t.a+t.c)<0.)q=-q;
+            u=vec2(solidAngle(t.a,t.b,q)/t.area,(1.-dot(t.b,wi))/max(1.e-12,1.-dot(t.b,q)));
+        }
+        density=productDensity(clamp(u,vec2(0),vec2(1)),cosineCorners(t,normal));
+    }
 #endif
-    return pdf;
+    return areaFromSolidAngle(density/t.area,n,d);
 }
