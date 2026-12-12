@@ -115,7 +115,7 @@ vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int dep
     float pmf;
     uvec2 planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,material[glassTable()],rng,pmf);
     refracted=planes.x!=0u;
-    vec3 incident=evaluateDistant(p,outside,solar,planes,wi);
+    vec3 incident=evaluateDistant(throughput,p,outside,solar,planes,wi);
     float weight=1./pmf;
     if(!refracted){
         if(link.areaPdf>0.)weight*=skyConnectionWeights(link,p,b.n,wi,solar,depth).x;

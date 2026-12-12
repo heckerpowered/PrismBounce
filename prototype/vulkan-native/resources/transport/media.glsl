@@ -15,7 +15,7 @@ bool opticalBoundary(Hit h){
 // Equal priorities prefer the latest entry. Removing a buried region must
 // leave the active medium unchanged even for non-LIFO overlaps.
 const uint mediumOverflow=0xffffffffu;
-uint mediumRecord(uint id){return material[transportTable()+9u]+4u*id;}
+uint mediumRecord(uint id){return material[transportTable()+9u]+1u+6u*id;}
 uint regionId(uint id){return material[mediumRecord(id)];}
 uint planeRegion(uint plane){
     uint tri=material[glassTable()+plane];
@@ -24,8 +24,19 @@ uint planeRegion(uint plane){
 int mediumPriority(uint region){return int(material[mediumRecord(region-1u)+1u]);}
 float mediumScattering(uint region){return uintBitsToFloat(material[mediumRecord(region-1u)+2u]);}
 float mediumAnisotropy(uint region){return uintBitsToFloat(material[mediumRecord(region-1u)+3u]);}
-float mediumIor(uint region){return region==0u?1.:opticalIor(glassOptics(region-1u));}
-vec3 unitTransmittance(uint region){return unpackUnorm4x8(glassOptics(region-1u)).rgb;}
+float mediumDispersion(uint region){return region==0u?0.:uintBitsToFloat(material[mediumRecord(region-1u)+4u]);}
+uint mediumGrid(uint region){return material[mediumRecord(region-1u)+5u];}
+float mediumIor(uint region,float hero){
+    if(region==0u)return 1.;
+    float n=opticalIor(glassOptics(region-1u));
+#ifdef PRISM_SPECTRAL
+    if(hero>=0.){
+        float micrometers=.38+.4*hero;
+        n+=mediumDispersion(region)*(1./(micrometers*micrometers)-1./(.58756*.58756));
+    }
+#endif
+    return n;
+}
 
 void leaveRegion(inout uvec4 layers,uint region){
     for(int i=0;i<4;i++){
@@ -113,15 +124,66 @@ uvec4 cameraLayers(vec3 origin){
     return layers;
 }
 
+// RR takes the normal-incidence specular albedo. Use the media on the
+// two sides of this boundary, including when the camera is submerged.
+float opticalGuide(vec3 origin,vec3 direction,Hit h){
+    uvec4 before=cameraLayers(origin);
+    if(before.x==mediumOverflow)return 0.;
+    uvec4 after=crossedLayers(before,origin,direction,distance(origin,h.point),
+                              h.triangle,h.id,h.geometricNormal);
+    if(after.x==mediumOverflow)return 0.;
+    float n1=mediumIor(before.x,-1.),n2=mediumIor(after.x,-1.);
+    float r=(n1-n2)/(n1+n2);
+    return r*r;
+}
+
+#endif
+
+// Spectral connections must use the camera packet for their geometry as
+// well as their absorption. RGB fog, pilots and photon launches have no
+// wavelength packet. A negative hero selects the captured RGB optics.
+struct OpticalFilter {vec4 gain;float hero;bool dispersive;};
+OpticalFilter rgbFilter(){return OpticalFilter(vec4(1),-1.,false);}
+OpticalFilter pathFilter(PathWeight w){
+#if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA)
+    return OpticalFilter(vec4(1),w.hero,false);
+#else
+    return rgbFilter();
+#endif
+}
+void applyFilter(inout PathWeight w,OpticalFilter beam){
+#ifdef PRISM_SPECTRAL
+    if(beam.dispersive)isolateHero(w);
+    if(beam.hero<0.){
+        attenuate(w,beam.gain.rgb);
+        return;
+    }
+#endif
+    w.beta*=beam.gain;
+}
+float planeIor(uint id,uint optics,inout OpticalFilter beam){
+#if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA)
+    if(beam.hero>=0.){
+        uint region=planeRegion(id);
+        beam.dispersive=beam.dispersive || mediumDispersion(region)>0.;
+        return mediumIor(region,beam.hero);
+    }
+#endif
+    return opticalIor(optics);
+}
+vec4 opticalAbsorption(uint optics,float hero,float span){
+    if(span<=0.)return vec4(1);
+    vec3 unitT=unpackUnorm4x8(optics).rgb;
+#ifdef PRISM_SPECTRAL
+    if(hero>=0.)return pow(clamp(upsample(unitT,hero),0.,1.),vec4(span));
+#endif
+    return vec4(pow(unitT,vec3(span)),1.);
+}
+
+#ifdef PRISM_MEDIA
 // On a sampled free flight the no-collision probability already accounts
 // for out-scattering. Deterministic visibility segments include it explicitly.
-void absorbSegment(inout PathWeight w,uint region,float distanceInBlocks){
-    if(distanceInBlocks<=0.)return;
-    vec3 unitT=unitTransmittance(region);
-#ifdef PRISM_SPECTRAL
-    w.beta*=pow(upsample(unitT,w.hero),vec4(distanceInBlocks));
-#else
-    w.beta.rgb*=pow(unitT,vec3(distanceInBlocks));
-#endif
+void absorbSegment(inout PathWeight w,uint region,float span){
+    w.beta*=opticalAbsorption(glassOptics(region-1u),w.hero,span);
 }
 #endif

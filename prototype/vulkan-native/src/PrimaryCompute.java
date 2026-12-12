@@ -38,7 +38,7 @@ final class PrimaryCompute implements AutoCloseable {
         }
     }
     private final ReservoirLayout reservoirs;
-    private final boolean pathMedia;
+    private final boolean pathMedia, densityGrid;
     private long cameraMedia;
     private final TransportPasses transport;
     private SharcCache sharc;
@@ -71,6 +71,7 @@ final class PrimaryCompute implements AutoCloseable {
         boolean capturing=borrowedScene!=0;
         int glass=map[map.length-4];
         pathMedia=TransportSettings.PATH_MEDIA && map[glass]>0;
+        densityGrid=pathMedia && TransportMedia.hasDensity(map);
         guide=new Guide[writeGuides?6:0];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
@@ -346,6 +347,7 @@ final class PrimaryCompute implements AutoCloseable {
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
             if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1");
+            if(densityGrid)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_DENSITY_GRID 1");
             if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
             source=hardware!=null && hardware.khrMicromap()
                 ?kernel.replace("#version 450","#version 450\n#define PRISM_KHR_OMM 1"):kernel;

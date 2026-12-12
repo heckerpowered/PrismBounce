@@ -23,14 +23,14 @@ uvec2 manifoldPartition(OpticalLeg leg){
 
 // A plane tuple alone is insufficient: Newton can fail, or find another
 // solution. Only cede this path when the same receiver can reconstruct it.
-bool sampledByManifold(OpticalLeg leg,Hit light,vec3 outside,bool sky){
+bool sampledByManifold(OpticalLeg leg,PathWeight w,Hit light,vec3 outside,bool sky){
 #ifdef PRISM_REFERENCE
     return false;
 #endif
     if(!leg.manifold)return false;
     if(leg.initialRegion!=0u){
         ExitPlane plane;
-        if(leg.count!=1 || !readExit(leg.origin,leg.initialRegion,leg.planes.x,plane))return false;
+        if(leg.count!=1 || !readExit(leg.origin,leg.initialRegion,w.hero,leg.planes.x,plane))return false;
         vec3 end=vec3(0),normal=vec3(0);
         if(sky){
             if(outside.y<=0.)return false;
@@ -44,17 +44,18 @@ bool sampledByManifold(OpticalLeg leg,Hit light,vec3 outside,bool sky){
     }
     uvec2 planes=manifoldPartition(leg);
     if(planes.x==0u)return false;
-    vec3 wi,filterWeight;
+    vec3 wi;
+    OpticalFilter beam=pathFilter(w);
     if(sky){
         if(outside.y<=0.)return false;
         vec3 end;
-        if(!connectSpecularSky(leg.origin,outside,planes,wi,end,filterWeight))return false;
+        if(!connectSpecularSky(leg.origin,outside,planes,wi,end,beam))return false;
     }else{
         if(lightLeaf(light.triangle)==0u ||
-           !connectSpecularEmitter(leg.origin,light.point,light.geometricNormal,planes,wi,filterWeight))
+           !connectSpecularEmitter(leg.origin,light.point,light.geometricNormal,planes,wi,beam))
             return false;
     }
-    return dot(wi,leg.direction)>.999999 && any(greaterThan(filterWeight,vec3(0)));
+    return dot(wi,leg.direction)>.999999 && any(greaterThan(beam.gain,vec4(0)));
 }
 
 bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,inout uint rng){
@@ -62,7 +63,12 @@ bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,
     uvec4 after=crossedLayers(before,state.origin,state.direction,span,h.triangle,h.id,h.geometricNormal);
     if(after.x==mediumOverflow)return false;
     vec3 n=dot(state.direction,h.geometricNormal)<0.?h.geometricNormal:-h.geometricNormal;
-    float n1=mediumIor(before.x),n2=mediumIor(after.x);
+    float hero=state.throughput.hero;
+    float n1=mediumIor(before.x,hero),n2=mediumIor(after.x,hero);
+#ifdef PRISM_SPECTRAL
+    if(before.x!=after.x && (mediumDispersion(before.x)>0. || mediumDispersion(after.x)>0.))
+        isolateHero(state.throughput);
+#endif
     bool transmit=true;
     vec3 next=state.direction;
     if(n1!=n2){
@@ -143,9 +149,9 @@ bool scatterInVolume(inout PathState state,float span,int depth,uint seed){
     vec3 draws=sobol(seed,0xd74825a3u);
     for(int i=0;i<interiorProposals(state.layers);i++){
         InteriorSample direct;
-        if(!sampleInterior(p,vec3(0),state.layers,i,draws,lighting,direct))continue;
+        if(!sampleInterior(p,vec3(0),state.layers,state.throughput.hero,i,draws,lighting,direct))continue;
         float phase=phaseHG(dot(state.direction,direct.wi),g);
-        state.radiance+=phase*interiorContribution(state.throughput,region,direct,continuation?phase:0.);
+        state.radiance+=phase*interiorContribution(state.throughput,p,region,direct,continuation?phase:0.);
     }
     if(!continuation || !surviveBounce(state.throughput,state.etaScale,depth+1,seed))return false;
     uint rng=hash(seed^0xc926d31bu);
@@ -242,8 +248,9 @@ int followInterfaces(inout PathState state,inout CameraRay ray,inout OpticalLeg 
         uint region=state.layers.x;
         if(region==mediumOverflow)return endOfPath;
         if(region!=0u){
-            float flight=scatteringDistance(mediumScattering(region),rng);
-            absorbSegment(state.throughput,region,min(flight,span));
+            float target=scatteringDistance(mediumScattering(region),rng),flight;
+            float opticalDistance=densityLength(region,state.origin,state.direction,span,target,flight);
+            absorbSegment(state.throughput,region,opticalDistance);
             if(flight<span)
                 return scatterInVolume(state,flight,depth,seed)?scatteredInVolume:endOfPath;
         }else{

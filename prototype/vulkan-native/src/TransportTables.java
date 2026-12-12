@@ -36,13 +36,14 @@ final class TransportTables {
         var table = new TransportTables(scene.length, settings);
         int header = table.reserve(10);
         table.put(header, table.materials(scene,header));
-        if (TransportSettings.PATH_MEDIA) table.put(header+9, table.media(scene));
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
         table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
         table.putFloat(header+7, table.number("focusDistance", 8, .01, 1000000));
         if (TransportSettings.ATMOSPHERE || TransportSettings.SKY)
             table.put(header+1, AtmosphereTables.append(table, TransportSettings.ATMOSPHERE));
         if (TransportSettings.SKY) table.portals(header);
+        if (TransportSettings.PATH_MEDIA)
+            table.put(header+9, TransportMedia.append(table, scene, directory, settings));
         if (TransportSettings.SPECTRAL)
             table.put(header+4, SpectralTables.append(table, directory.resolve("srgb.coeff")));
         var result = Arrays.copyOf(scene, Math.addExact(scene.length, table.length));
@@ -64,32 +65,6 @@ final class TransportTables {
         return value;
     }
 
-    // A closed region may use different sprites on its top and sides. Match
-    // boundaries by their optical properties, independent of sprite and tint.
-    private record Medium(int optics, int priority, float scattering, float anisotropy) {}
-
-    private int media(int[] scene) {
-        int mtl = 2 + scene[0], count = scene[mtl+1];
-        int records = 0;
-        var regions = new java.util.HashMap<Medium,Integer>();
-        for (int id = 0; id < count; id++) {
-            int optics = scene[mtl+4+8*id+7];
-            if (optics == 0) continue;
-            if (records == 0) records = reserve(Math.multiplyExact(4, count));
-            String key = "medium." + id + ".";
-            int priority = Integer.parseInt(settings.getProperty(key+"priority", "0"));
-            float scattering = (float)number(key+"scattering", 0, 0, 10000);
-            float anisotropy = (float)number(key+"anisotropy", 0, -.99, .99);
-            var medium = new Medium(optics, priority, scattering, anisotropy);
-            regions.putIfAbsent(medium, id+1); // zero denotes outside air
-            int entry = records+4*id;
-            put(entry, regions.get(medium));
-            put(entry+1, priority);
-            putFloat(entry+2, scattering);
-            putFloat(entry+3, anisotropy);
-        }
-        return records;
-    }
 
     private void portals(int header) {
         int count = Integer.parseInt(settings.getProperty("portals", "0"));

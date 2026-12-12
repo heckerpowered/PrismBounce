@@ -4,18 +4,20 @@
 struct ExitPlane {
     vec3 point,normal;
     uint id,optics;
+    float ior;
 };
 
-bool readExit(vec3 p,uint region,uint id,out ExitPlane plane){
+bool readExit(vec3 p,uint region,float hero,uint id,out ExitPlane plane){
     if(id==0u || planeRegion(id)!=region)return false;
     plane.id=id;
     readGlassPlane(id,plane.point,plane.normal,plane.optics);
+    plane.ior=mediumIor(region,hero);
     return dot(plane.point-p,plane.normal)>connectionEpsilon;
 }
 
 // Bias toward the face cut by the unrefracted chord. A small uniform
 // component is essential at edges, where refraction can change that face.
-bool sampleExit(vec3 p,uint region,vec3 direction,float extent,inout uint rng,out ExitPlane plane,out float pmf){
+bool sampleExit(vec3 p,uint region,float hero,vec3 direction,float extent,inout uint rng,out ExitPlane plane,out float pmf){
     uint count=material[glassTable()];
     PrismMeshHit hit;
     uint preferred=0u;
@@ -25,14 +27,14 @@ bool sampleExit(vec3 p,uint region,vec3 direction,float extent,inout uint rng,ou
     uint id=preferred;
     if(preferred==0u || sample01(rng)<.125)id=samplePlane(count,rng);
     pmf=preferred==0u?1./float(count):.125/float(count)+(id==preferred?.875:0.);
-    return readExit(p,region,id,plane);
+    return readExit(p,region,hero,id,plane);
 }
 
 // The exterior direction is known when sampling the sky. For a finite
 // endpoint the same scalar slab equation applies with the receiver at the
 // start of the interior leg. The air slope is its unknown.
 bool exitDirection(vec3 p,vec3 end,ExitPlane plane,out vec3 outside){
-    GlassPair slab=GlassPair(p,plane.normal,plane.point,plane.normal,plane.optics,uvec2(0));
+    GlassPair slab=GlassPair(p,plane.normal,plane.point,plane.normal,plane.optics,uvec2(0),plane.ior);
     return parallelSlabDirection(p,end,slab,outside);
 }
 
@@ -44,7 +46,7 @@ struct ExitConnection {
 
 bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,out ExitConnection edge){
     vec3 n=plane.normal;
-    float eta=opticalIor(plane.optics),ct=dot(n,outside);
+    float eta=plane.ior,ct=dot(n,outside);
     if(ct<=1.e-6)return false;
     vec3 wi=-refract(-outside,n,1./eta);
     float ci=dot(n,wi);
@@ -82,7 +84,7 @@ struct InteriorSample {
     float span,scale,straightPdf;
 };
 
-bool interiorLocal(vec3 p,vec3 normal,uint region,bool singleLayer,vec3 draws,
+bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,vec3 draws,
                    inout uint rng,out InteriorSample direct){
     EmitterPoint light;
     if(PRISM_EMITTER_WORD(3u)==0u || !sampleEmitter(p,normal,draws,light))return false;
@@ -99,7 +101,7 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,bool singleLayer,vec3 draws,
     if(!singleLayer)return false;
     ExitPlane plane;
     float pmf;
-    if(!sampleExit(p,region,direction,span,rng,plane,pmf))return false;
+    if(!sampleExit(p,region,hero,direction,span,rng,plane,pmf))return false;
     vec3 outside;
     ExitConnection edge;
     if(!exitDirection(p,light.p,plane,outside) ||
@@ -122,7 +124,7 @@ int interiorProposals(uvec4 layers){
 #endif
 }
 
-bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,int proposal,vec3 draws,
+bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3 draws,
                     inout uint rng,out InteriorSample direct){
     if(proposal==0){
 #ifdef PRISM_REFERENCE
@@ -130,7 +132,7 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,int proposal,vec3 draws,
 #else
         bool singleLayer=layers.y==0u;
 #endif
-        return interiorLocal(p,normal,layers.x,singleLayer,draws,rng,direct);
+        return interiorLocal(p,normal,layers.x,hero,singleLayer,draws,rng,direct);
     }
     bool solar=proposal==1;
     float pdf=1.;
@@ -138,7 +140,7 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,int proposal,vec3 draws,
     if(pdf<=0. || outside.y<=0.)return false;
     ExitPlane plane;
     float pmf;
-    if(!sampleExit(p,layers.x,outside,sceneRayLimit(p),rng,plane,pmf))return false;
+    if(!sampleExit(p,layers.x,hero,outside,sceneRayLimit(p),rng,plane,pmf))return false;
     ExitConnection edge;
     if(!connectExit(p,plane,outside,vec3(0),vec3(0),true,edge))return false;
     vec3 q=p+edge.span*edge.wi;
@@ -147,9 +149,13 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,int proposal,vec3 draws,
     return true;
 }
 
-vec3 interiorContribution(PathWeight w,uint region,InteriorSample direct,float pdf){
+vec3 interiorContribution(PathWeight w,vec3 p,uint region,InteriorSample direct,float pdf){
     float scale=direct.scale;
     if(direct.straightPdf>0. && pdf>0.)scale*=prismEmitterPowerWeight(direct.straightPdf,pdf);
-    absorbSegment(w,region,direct.span);
-    return contribution(w,direct.radiance)*(scale*exp(-mediumScattering(region)*direct.span));
+#ifdef PRISM_SPECTRAL
+    if(direct.straightPdf==0. && mediumDispersion(region)>0.)isolateHero(w);
+#endif
+    float span=densityLength(region,p,direct.wi,direct.span);
+    absorbSegment(w,region,span);
+    return contribution(w,direct.radiance)*(scale*exp(-mediumScattering(region)*span));
 }

@@ -46,10 +46,11 @@ vec3 resampleDistantSurface(CameraRay ray,Diffuse b,PathWeight throughput,ivec2 
         vec3 estimate=vec3(0);
         if(pdf>0. && outside.y>0.){
             vec3 wi;
-            vec3 incident=evaluateDistant(p,outside,solar,planes,wi);
+            PathWeight w=throughput;
+            vec3 incident=evaluateDistant(w,p,outside,solar,planes,wi);
             float density=continuationPdf(p,b,wi);
             float mis=planes.x!=0u?1.:prismEmitterPowerWeight(pdf,solar?solarDensity(density):density);
-            estimate=illuminate(throughput,b,wi,incident)*(mis/pdf);
+            estimate=illuminate(w,b,wi,incident)*(mis/pdf);
         }
         float target=max(1.e-6*basePathPmf(planes,count),resamplingTarget(estimate));
         float weight=inverse*target;

@@ -1,10 +1,18 @@
 // A path has one hero and three equidistant companions, all using the
 // same geometric draws. The proposal is uniform on [380,780) nanometres.
-struct PathWeight { vec4 beta; float hero; };
+struct PathWeight { vec4 beta; float hero; bool singleWavelength; };
 PathWeight initialWeight(uint stream){
-    return PathWeight(vec4(1),float(hash(stream^0xc860d3bfu)>>8)/16777216.);
+    return PathWeight(vec4(1),float(hash(stream^0xc860d3bfu)>>8)/16777216.,false);
 }
 #ifdef PRISM_SPECTRAL
+// The first dispersive event selects the uniformly sampled hero. Cancel
+// the packet average once, even across several subsequent refractions.
+void isolateHero(inout PathWeight w){
+    if(w.singleWavelength)return;
+    w.beta=vec4(4.*w.beta.x,0.,0.,0.);
+    w.singleWavelength=true;
+}
+
 uint spectrumTable(){return material[transportTable()+4u];}
 vec3 coefficientRow(uint base,float t){
     return mix(scenePoint(base),scenePoint(base+3u),t);
