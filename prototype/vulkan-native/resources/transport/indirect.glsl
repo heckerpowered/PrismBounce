@@ -179,7 +179,8 @@ void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 rec
         r.ancestor=origin;
 }
 
-void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,inout uint rng){
+vec3 mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,inout uint rng){
+    vec3 current=finishLeg(r);
 #ifdef PRISM_MCMC
     // Every move has an equally likely reverse, including switching the
     // direct/indirect tag. Keep the reservoir total fixed on acceptance.
@@ -194,17 +195,29 @@ void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,in
         if(sample01(rng)<.5)stepSize=-stepSize;
         uvec2 uv=(uvec2(proposal.x,proposal.x>>16u)+uvec2(stepSize))&65535u;
         proposal.x=uv.x|(uv.y<<16u);
-    }else proposal.y=hash(rng^0xc08712adu);
-    if(direct==r.selected.direct && all(equal(proposal,r.selected.seeds)))return;
+    }else{
+        // XOR is its own inverse for every mask, even conditional on taking
+        // this branch. Replacing the suffix would require a uniform proposal.
+        proposal.y^=hash(rng^0xc08712adu);
+    }
+    if(direct==r.selected.direct && all(equal(proposal,r.selected.seeds)))return current;
     PathCandidate next=replayTransport(ray,b,proposal,direct);
+    if(any(isnan(next.value)) || any(isinf(next.value)))return current;
     float target=indirectTarget(next.value);
-    if(sample01(rng)*r.target<target){
+    float acceptance=min(1.,target/r.target);
+    // The current pixel can integrate out the last accept/reject draw.
+    // Only the actual chain state goes into the reservoir and the guide.
+    vec3 proposed=next.value*(r.total/(r.mass*target));
+    if(sample01(rng)<acceptance){
         r.selected=next;
         r.target=target;
         r.age=0u;
         // A mutation and the original sample can survive on different tiles.
         r.ancestor=ORIGINS-screenTiles()+birthTile(ray.pixel);
     }
+    return mix(current,proposed,acceptance);
+#else
+    return current;
 #endif
 }
 
@@ -383,9 +396,10 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
         mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,origin,rng);
     }
 #endif
-    mutatePath(pt,ray,b,joint,rng);
-#endif
+    vec3 transport=mutatePath(pt,ray,b,joint,rng);
+#else
     vec3 transport=finishLeg(pt);
+#endif
     vec3 result=joint?transport:di+transport;
     float estimators=1.;
     uint tile=birthTile(ray.pixel);
@@ -419,7 +433,7 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
         // Direct-light proposals already drive NEE-AT. Feed only true BSDF
         // continuations into the directional guide.
         vec3 direction=pt.selected.direct?fresh.direction:pt.selected.direction;
-        vec3 guided=pt.selected.direct?fresh.value:transport;
+        vec3 guided=pt.selected.direct?fresh.value:finishLeg(pt);
         newCell=publishWorld(p,b.n,direct,packed,direction,pathTarget(abs(guided)));
 #endif
     }
