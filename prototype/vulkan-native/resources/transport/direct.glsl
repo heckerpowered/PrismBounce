@@ -41,7 +41,7 @@ void offerDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,
     }
     vec3 estimate=evaluateConnection(throughput,p,b,light,planes);
     // A formerly occluded path must retain support at its new receiver.
-    float target=max(1.e-6*basePathPmf(planes,planeCount)*max(.001,pathTarget(light.radiance)),pathTarget(abs(estimate)));
+    float target=max(1.e-6*basePathPmf(planes,planeCount)*max(.001,resamplingTarget(light.radiance)),resamplingTarget(estimate));
     float weight=count*target*inverseDensity;
     if(weight<=0. || isnan(weight) || isinf(weight))return;
     r.sum+=weight;
@@ -154,7 +154,7 @@ vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uvec2 seeds,out Direct
 #endif
     vec3 result=finishDirect(r);
 #ifdef PRISM_NEE_AT
-    recordLight(ray.pixel,r.endpoint.x,pathTarget(abs(result)));
+    recordLight(ray.pixel,r.endpoint.x,resamplingTarget(result));
 #endif
     return result;
 }

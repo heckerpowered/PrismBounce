@@ -78,6 +78,8 @@ final class TransportSettings {
         define(result, "PRISM_ONION", GRID == Grid.ONION);
         if (SPATIAL) result.append("#define PRISM_SPATIAL 1\n#define SPATIAL_STRIDE ")
             .append(ReservoirLayout.SPATIAL_RECORDS).append('\n');
+        define(result, "PRISM_DISOCCLUSION", SPATIAL && option("disocclusion", true));
+        define(result, "PRISM_COLOR_TARGET", option("colorTarget", true));
         define(result, "PRISM_PERSIST", PERSIST);
         define(result, "PRISM_PG", option("guiding", true));
         define(result, "PRISM_JOINT_PT", JOINT_PT && emitters);

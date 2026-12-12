@@ -51,7 +51,7 @@ vec3 resampleDistantSurface(CameraRay ray,Diffuse b,PathWeight throughput,ivec2 
             float mis=solar || planes.x!=0u?1.:prismEmitterPowerWeight(pdf,continuationPdf(p,b,wi));
             estimate=illuminate(throughput,b,wi,incident)*(mis/pdf);
         }
-        float target=max(1.e-6*basePathPmf(planes,count),pathTarget(abs(estimate)));
+        float target=max(1.e-6*basePathPmf(planes,count),resamplingTarget(estimate));
         float weight=inverse*target;
         if(isnan(weight) || isinf(weight) || weight<=0.)continue;
         total+=weight;

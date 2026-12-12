@@ -57,8 +57,7 @@ bool canUseLeader(ivec2 pixel){
     return tileLeader(pixel);
 #endif
 }
-int spatialPartner(CameraRay ray){
-    ivec2 tile=pairedTile(ray.pixel/tileWidth());
+int compatibleSpatial(CameraRay ray,ivec2 tile){
     if(any(lessThan(tile,ivec2(0))) || any(greaterThanEqual(tile,tileCount())))return -1;
     uvec4 header=historyRecords[tileRecord(tile,writeBank())];
     if(header.x==0u)return -1;
@@ -68,6 +67,32 @@ int spatialPartner(CameraRay ray){
        abs(otherDepth-z)>max(.12,.05*max(z,otherDepth)))return -1;
     return spatialRecord(tile);
 }
+int spatialPartner(CameraRay ray){
+    return compatibleSpatial(ray,pairedTile(ray.pixel/tileWidth()));
+}
+ivec2 spatialTile(int record){
+    int index=(record-historyBase(2))/SPATIAL_STRIDE;
+    int width=tileCount().x;
+    return ivec2(index%width,index/width);
+}
+
+#ifdef PRISM_DISOCCLUSION
+// A disoccluded receiver can spend the unused temporal sample on one more
+// current tile. Choose by geometry only, without looking at path brightness.
+int disocclusionSource(CameraRay ray){
+    const ivec2 offsets[8]=ivec2[8](ivec2(1,0),ivec2(1,1),ivec2(0,1),ivec2(-1,1),
+                                    ivec2(-1,0),ivec2(-1,-1),ivec2(0,-1),ivec2(1,-1));
+    ivec2 center=ray.pixel/tileWidth(),paired=pairedTile(center);
+    uint start=hash(frameAddress(ray.pixel)^hash(camera.seed^0x81b5d703u));
+    for(uint i=0u;i<8u;i++){
+        ivec2 tile=center+offsets[(start+3u*i)&7u];
+        if(all(equal(tile,paired)))continue;
+        int record=compatibleSpatial(ray,tile);
+        if(record>=0)return record;
+    }
+    return -1;
+}
+#endif
 #endif
 
 int compatibleTile(CameraRay ray,ivec2 tile,float z){

@@ -60,7 +60,7 @@
 | 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。`twoLevel` 使用六方向入射光缓存，每个渲染器增加 4 MiB。 |
 | 22–24 | 世界空间持久储存、神经稀疏采样、ReSTIR-MCMC | `worldReservoirs` 默认开。`adaptive=true` 同时启用 `neural`，可单独关闭网络。`mcmc` 默认关。 |
 | 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要散射半径大于零，散射比例为 0 到 1，同材质三角形必须有共边连接。`collaborative` 需要子组 shuffle 和 ballot，关闭后仍做双线性过滤。`bilinear=false` 使用最近邻。 |
-| ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT`、`spatial` 默认开。`spatial` 允许第一帧就使用当前帧的配对候选。`jointPT` 依赖 DI 和 PT。 |
+| ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT`、`spatial` 默认开。`spatial` 允许第一帧就使用当前帧的配对候选。`jointPT` 依赖 DI 和 PT。`disocclusion` 在历史失效后补选当前帧邻居，`colorTarget` 按 RGB 均方根选择候选。 |
 | ReSTIR PG、NEE-AT | 路径引导、全局和局部光源反馈 | `guiding`、`neeAT` 默认开。 |
 | Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、太阳复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
 | ReSTIR SMS / MNEE | 光滑平面反射及至多两段玻璃折射，复用本地光、太阳和天空的界面序列 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。没有本地光源也可以用太阳和天空。关掉 `sms` 仍保留 DI 的发光点复用。 |

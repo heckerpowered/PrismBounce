@@ -1881,6 +1881,18 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #endif
 
 #ifdef PRISM_COMBINED
+// The RGB norm weights the three squared channel errors equally. Scaling
+// first avoids overflowing the squared norm of a bright, finite path.
+float resamplingTarget(vec3 c){
+#ifdef PRISM_COLOR_TARGET
+    float peak=max(abs(c.x),max(abs(c.y),abs(c.z)));
+    vec3 v=c/max(peak,1.e-20);
+    return peak*sqrt(dot(v,v)/3.);
+#else
+    return pathTarget(abs(c));
+#endif
+}
+
 #include "transport/visibility.glsl"
 #ifdef PASS_FEEDBACK
 #include "transport/feedback-pass.glsl"

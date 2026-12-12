@@ -83,6 +83,8 @@ the requested byte count. Async RR uses two renderers.
 | `regir` | `grid` | `grid` uses 16³ cells of four blocks per axis. `onion` uses 16 logarithmic shells with 16×16 angular bins. Both draw four reservoirs per cell with eight trials each. `off` uses the light tree directly. |
 | `di`, `gi`, `pt` | true | DI re-evaluates emitter points, GI reconnects secondary endpoints with a visibility and footprint test, PT replays a packed 16-byte prefix and suffix record. Reprojection uses a reciprocal neighbor pair. Duplicate PT lineages receive lower mass. |
 | `spatial` | true | Supply current-frame DI, GI and PT proposals from reciprocal tile pairs. When disabled, both neighbor and temporal sources use the preceding bank. |
+| `disocclusion` | true | With `spatial` enabled, replace a rejected temporal DI/GI/PT source with one compatible current-frame neighbor distinct from the reciprocal pair. |
+| `colorTarget` | true | Use RMS over RGB when selecting surface light and path candidates. False restores luminance weights. |
 | `jointPT` | true | When DI and PT are on, use one direct stratum and one continued path to populate a shared PT reservoir. With no local lights, use continuation alone. Set false to keep DI and PT separate. |
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
@@ -142,7 +144,10 @@ intersection with final shading. It tests its cross edge once for both
 leaders' GI weights. With a sampled lens or a different receiver, the
 consumer checks the edge independently. The joint path proposal uses a
 cheap directional estimate to choose its tag and replays the selected
-sample at full fidelity on the receiving path.
+sample at full fidelity on the receiving path. After a disocclusion the
+fallback scans at most eight current tile headers, accepting by normal
+and depth only. A fallback GI source uses its own origin and visibility
+checks. Only the reciprocal pair shares the precomputed cross edge.
 
 The PT record holds two 32-bit seeds, a float weight and one word for the
 direct/indirect tag, age, effective count and sample origin. Each origin

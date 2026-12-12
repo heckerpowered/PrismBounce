@@ -15,7 +15,7 @@ struct TransportReservoir {
     float total,target,mass;
     uint age,ancestor;
 };
-float indirectTarget(vec3 c){return max(1.e-6,pathTarget(abs(c)));}
+float indirectTarget(vec3 c){return max(1.e-6,resamplingTarget(c));}
 const uint DIRECT_PATH=0x80000000u;
 const uint ORIGIN_MASK=0x00ffffffu;
 const uint NO_ORIGIN=0xffffffffu;
@@ -273,14 +273,16 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         int sourceQuery=previousCameraRay;
 #ifdef PRISM_SPATIAL
         if(sources[i]>=historyBase(2)){
-            CameraRay other=visibleRay(pairedTile(ray.pixel/tileWidth())*tileWidth());
+            ivec2 tile=spatialTile(sources[i]);
+            CameraRay other=visibleRay(tile*tileWidth());
             vec3 q=surfaceOrigin(other.surface);
             oldOrigin=vec4(q,cameraCone().spread*distance(q,other.origin));
             endpoint=historyRecords[sources[i]+CURRENT_END];
             secondary=historyRecords[sources[i]+CURRENT_PREFIX];
             meta=uvec4(floatBitsToUint(1.),0u,0u,0u);
             sourceQuery=cameraRay;
-            paired=canUseLeader(ray.pixel);
+            // Only the reciprocal neighbor has a precomputed cross edge.
+            paired=canUseLeader(ray.pixel) && all(equal(tile,pairedTile(ray.pixel/tileWidth())));
             if(paired){
                 sharedPath=historyRecords[selfRecord(ray.pixel)+CURRENT_META].w!=0u;
                 canShift=historyRecords[sources[i]+CURRENT_META].w!=0u;
@@ -355,6 +357,9 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
 #ifdef PRISM_SPATIAL
     int partner=spatialPartner(ray);
     if(partner>=0)surfaceSources.y=partner;
+#ifdef PRISM_DISOCCLUSION
+    if(haveHistory() && surfaceSources.x<0)surfaceSources.x=disocclusionSource(ray);
+#endif
 #endif
     vec3 di=resampleDirect(ray,b,surfaceSources,lightSeeds,direct,firstLight);
 #ifdef PRISM_WAVE
@@ -434,7 +439,7 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
         // continuations into the directional guide.
         vec3 direction=pt.selected.direct?fresh.direction:pt.selected.direction;
         vec3 guided=pt.selected.direct?fresh.value:finishLeg(pt);
-        newCell=publishWorld(p,b.n,direct,packed,direction,pathTarget(abs(guided)));
+        newCell=publishWorld(p,b.n,direct,packed,direction,resamplingTarget(guided));
 #endif
     }
     result/=estimators;
