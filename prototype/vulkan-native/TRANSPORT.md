@@ -76,6 +76,7 @@ the requested byte count. Async RR uses two renderers.
 | --- | --- | --- |
 | `regir` | `grid` | `grid` uses 16³ cells of four blocks per axis. `onion` uses 16 logarithmic shells with 16×16 angular bins. Both draw four reservoirs per cell with eight trials each. `off` uses the light tree directly. |
 | `di`, `gi`, `pt` | true | DI re-evaluates emitter points, GI reconnects secondary endpoints with a visibility and footprint test, PT replays a packed 16-byte prefix and suffix record. Reprojection uses a reciprocal neighbor pair. Duplicate PT lineages receive lower mass. |
+| `jointPT` | true | When DI and PT are on, use one direct stratum and one continued path to populate a shared PT reservoir. With no local lights, use continuation alone. Set false to keep DI and PT separate. |
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
@@ -84,10 +85,17 @@ the requested byte count. Async RR uses two renderers.
 | `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
 | `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. A bounded diffusion probe samples same-material exits, then temporal and spatial reservoirs replay the probe. Use distinct material IDs for disconnected objects. |
-| `mcmc` | false | Applies a Metropolis step after temporal path selection. |
+| `mcmc` | false | Applies a Metropolis step to the full PT selection, including on the first frame. Joint PT also permits a move between direct and continued paths. |
 | `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
+
+The PT record holds two 32-bit seeds, a float weight and one word for the
+direct/indirect tag, age, effective count and original tile. Each tile has
+one saturating counter per age in a separate 4-byte duplication map per
+bank. Joint PT shares its first light draw with DI. GI and conditional
+suffix estimates are paired with DI before averaging complete estimates
+so the direct term is counted once. A light draw never trains the BSDF guide.
 
 GI stores the secondary triangle, barycentrics and outgoing RGB radiance separately
 from the first segment. Reconnection validates the new edge and re-evaluates fog

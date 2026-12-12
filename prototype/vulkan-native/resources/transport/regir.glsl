@@ -46,16 +46,20 @@ void buildGridSlot(uint slot){
     choice.w=floatBitsToUint(sum/(8.*target));
     storeSpatial(at,choice);
 }
+#ifdef PASS_PREPARE
 void preparePass(uint slot){
+    uint stride=gl_NumWorkGroups.x*64u;
 #ifdef PRISM_NEE_AT
-    for(uint i=slot;i<FEEDBACK_NODES;i+=DUPLICATION_SLOTS)spatial[FEEDBACK_ROOT+i]=0u;
+    for(uint i=slot;i<FEEDBACK_NODES;i+=stride)spatial[FEEDBACK_ROOT+i]=0u;
 #endif
 #ifdef PRISM_NEURAL
     if(!haveHistory() && slot<64u)spatial[slot]=floatBitsToUint(float(hash(slot)>>8)/16777216.-.5);
 #endif
     if(slot<WORLD_CELLS)carryWorld(slot);
-    if(slot<DUPLICATION_SLOTS)spatial[DUPLICATE_START+uint(writeBank())*DUPLICATION_SLOTS+slot]=0u;
+    for(uint i=slot;i<DUPLICATION_SLOTS;i+=stride)
+        spatial[DUPLICATE_START+uint(writeBank())*DUPLICATION_SLOTS+i]=0u;
 #ifdef PRISM_GRID
     if(slot<GRID_SAMPLES && PRISM_EMITTER_WORD(3u)>0u)buildGridSlot(slot);
 #endif
 }
+#endif

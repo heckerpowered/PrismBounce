@@ -70,8 +70,26 @@ void carryWorld(uint slot){
     for(uint i=1u;i<WORLD_WORDS;i++)spatial[dst+i]=valid?spatial[src+i]:0u;
 }
 
-uint duplicateAddress(uint lineage,int bank){
-    return DUPLICATE_START+uint(bank)*DUPLICATION_SLOTS+hash(lineage)%DUPLICATION_SLOTS;
+uint birthTile(ivec2 pixel){
+    ivec2 tile=pixel/tileWidth();
+    return uint(tile.y*tileCount().x+tile.x);
+}
+uint copiesOfPath(uint tile,uint age){
+    uint at=DUPLICATE_START+uint(1-writeBank())*DUPLICATION_SLOTS+tile;
+    return max(1u,(spatial[at]>>(4u*age))&15u);
+}
+void countPath(uint tile,uint age){
+    uint at=DUPLICATE_START+uint(writeBank())*DUPLICATION_SLOTS+tile;
+    uint shift=4u*age;
+    uint old=atomicAdd(spatial[at],0u);
+    // Each successful change increments one of eight saturating counters.
+    // At most 120 increments can occur before the word is full.
+    for(int i=0;i<=120;i++){
+        if(((old>>shift)&15u)==15u)return;
+        uint before=atomicCompSwap(spatial[at],old,old+(1u<<shift));
+        if(before==old)return;
+        old=before;
+    }
 }
 
 // Fit up to three lobes per receiver cell to directions accepted by ReSTIR.

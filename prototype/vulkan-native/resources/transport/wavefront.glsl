@@ -111,12 +111,12 @@ CameraRay waveCamera(CameraRay pinhole,out float correction){
     return pinhole;
 #endif
 }
-Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
+PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
     vec3 p=surfaceOrigin(ray.surface);
     vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
     uint at=waveAddress(waveJob(ray.pixel));
-    Indirect leg=Indirect(seeds,readVector(at+RESULT),wi,vec3(0),vec3(0),
-                          continuationPdf(p,b,wi),wave[at+FIRST_HIT],vec2(0),vec3(-1));
+    PathCandidate leg=PathCandidate(seeds,readVector(at+RESULT),wi,vec3(0),vec3(0),
+                          continuationPdf(p,b,wi),wave[at+FIRST_HIT],vec2(0),vec3(-1),false);
     if(leg.triangle!=0u){
         Hit h=loadHit(at+FIRST_HIT,p,wi);
         leg.endpoint=h.point;

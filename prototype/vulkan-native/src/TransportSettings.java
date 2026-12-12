@@ -70,12 +70,14 @@ final class TransportSettings {
         result.append("#define HISTORY_STRIDE ").append(ReservoirLayout.COMBINED_RECORDS).append('\n');
         define(result, "PRISM_GRID", GRID != Grid.OFF);
         define(result, "PRISM_ONION", GRID == Grid.ONION);
-        define(result, "PRISM_DI", option("di", true));
+        boolean di=option("di",true),pt=option("pt",true);
+        define(result, "PRISM_DI", di);
         define(result, "PRISM_GRADIENT", option("temporalGradient", true));
         define(result, "PRISM_PERSIST", option("worldReservoirs", true));
         define(result, "PRISM_PG", option("guiding", true));
         define(result, "PRISM_GI", GI);
-        define(result, "PRISM_PT", option("pt", true));
+        define(result, "PRISM_PT", pt);
+        define(result, "PRISM_JOINT_PT", di && pt && option("jointPT",true));
         define(result, "PRISM_CONDITIONAL", option("conditional", true));
         define(result, "PRISM_VOLUME", option("volumeReuse", true));
         define(result, "PRISM_SMS", option("sms", true));

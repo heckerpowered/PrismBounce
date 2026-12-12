@@ -68,18 +68,34 @@ void reuseDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,
 #endif
     updateDirect(r,throughput,p,b,endpoint,meta.xy,float(min(4u,meta.z)),meta.w+1u,false,rng);
 }
-vec3 resampleDirect(PathWeight throughput,CameraRay ray,Diffuse b,ivec2 sources,uint seed,out DirectReservoir r){
+vec3 finishDirect(DirectReservoir r){
+    return r.estimate*(r.sum/(r.target*max(1.,r.count)));
+}
+void insertEmitter(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uint seed,inout uint rng){
+    EmitterPoint light;
+    bool valid=sampleEmitter(p,b.n,sobol(seed,0xdc35be3du),light);
+    uvec4 endpoint=uvec4(0);
+    if(valid)endpoint=uvec4(light.triangle,floatBitsToUint(light.bary),floatBitsToUint(1./light.areaPdf));
+    updateDirect(r,throughput,p,b,endpoint,uvec2(0),1.,0u,true,rng);
+}
+
+// The first DI proposal is also the direct stratum of the joint PT stream.
+// It must be replayable before any receiver- or history-dependent selections.
+vec3 directStratum(vec3 p,Diffuse b,uvec2 seeds,out DirectReservoir r){
     r=emptyDirect();
     if(PRISM_EMITTER_WORD(3u)==0u)return vec3(0);
+    uint rng=hash(seeds.y^0x250e273bu);
+    insertEmitter(r,initialWeight(seeds.y),p,b,seeds.x,rng);
+    return finishDirect(r);
+}
+
+vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uvec2 seeds,out DirectReservoir r,out vec3 fresh){
     vec3 p=surfaceOrigin(ray.surface);
-    uint rng=hash(seed^0xb5301d0fu);
-    for(uint i=0u;i<2u;i++){
-        EmitterPoint light;
-        bool valid=sampleEmitter(p,b.n,sobol(seed+i,0xdc35be3du),light);
-        uvec4 endpoint=uvec4(0);
-        if(valid)endpoint=uvec4(light.triangle,floatBitsToUint(light.bary),floatBitsToUint(1./light.areaPdf));
-        updateDirect(r,throughput,p,b,endpoint,uvec2(0),1.,0u,true,rng);
-    }
+    fresh=directStratum(p,b,seeds,r);
+    if(PRISM_EMITTER_WORD(3u)==0u)return vec3(0);
+    PathWeight throughput=initialWeight(seeds.y);
+    uint rng=hash(seeds.x^0xb5301d0fu);
+    insertEmitter(r,throughput,p,b,seeds.x+1u,rng);
 #ifdef PRISM_GRID
     uint cell=gridIndex(p);
     if(cell!=0xffffffffu){
@@ -103,7 +119,7 @@ vec3 resampleDirect(PathWeight throughput,CameraRay ray,Diffuse b,ivec2 sources,
         historyRecords[dst]=encodeDirect(r);
         historyRecords[dst+1]=encodePartition(r);
     }
-    vec3 result=r.estimate*(r.sum/(r.target*max(1.,r.count)));
+    vec3 result=finishDirect(r);
 #ifdef PRISM_NEE_AT
     recordLight(ray.pixel,r.endpoint.x,pathTarget(abs(result)));
 #endif

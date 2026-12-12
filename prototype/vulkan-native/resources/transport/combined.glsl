@@ -26,9 +26,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     vec3 sun=distantLight(p,direction,true,solar,wi);
     vec3 local=illuminate(weight,b,wi,sun);
     local+=skyEstimate(weight,p,b,true,sky);
-    DirectReservoir direct;
-    local+=resampleDirect(weight,ray,b,sources,hash(stream^0x9f4dff5u),direct);
-    local+=indirectLight(ray,b,sources,indirectSeed(stream),direct);
+    local+=resampledLighting(ray,b,sources,stream);
 #ifdef PRISM_SSS
     float radius=scatterRadius(h.id);
     if(radius>0.)local=mix(local,resampleSubsurface(ray,sources,hash(stream^0xb5d80d45u),radius),.5);

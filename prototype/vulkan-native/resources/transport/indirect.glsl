@@ -1,27 +1,31 @@
-// Primary-sample-space prefix (two 16-bit coordinates) and an independent
-// suffix seed. The resulting 16-byte PT record also contains the inverse
-// selection weight and bounded age/count. GI geometry uses separate records.
-struct Indirect {
+// The two seeds describe either a direct emitter proposal or a BSDF prefix
+// (two 16-bit variates) and its suffix. The path record is 16 bytes in both
+// cases. GI reconnection geometry uses separate records.
+struct PathCandidate {
     uvec2 seeds;
     vec3 value,direction,endpoint,normal;
     float pdf;
     uint triangle;
     vec2 bary;
     vec3 incident;
+    bool direct;
 };
-struct IndirectReservoir {
-    Indirect selected;
+struct TransportReservoir {
+    PathCandidate selected;
     float total,target,mass;
-    uint age;
+    uint age,ancestor;
 };
 vec2 prefixDraw(uint packedUV){
     return (vec2(packedUV&65535u,packedUV>>16u)+.5)/65536.;
 }
 float indirectTarget(vec3 c){return max(1.e-6,pathTarget(abs(c)));}
-uvec4 packedPath(IndirectReservoir r){
-    return uvec4(r.selected.seeds,floatBitsToUint(r.total/(r.mass*r.target)),(r.age<<16u)|min(8u,uint(r.mass)));
+const uint DIRECT_PATH=0x80000000u;
+const uint TILE_MASK=0x00ffffffu;
+uvec4 packedPath(TransportReservoir r,uint tile){
+    uint mass=uint(clamp(round(2.*r.mass),1.,15.));
+    uint meta=(r.selected.direct?DIRECT_PATH:0u)|(r.age<<28u)|(mass<<24u)|(r.age==0u?tile:r.ancestor);
+    return uvec4(r.selected.seeds,floatBitsToUint(r.total/(r.mass*r.target)),meta);
 }
-uint lineage(uvec2 seeds){return hash(seeds.x^hash(seeds.y));}
 
 uvec2 legSeeds(uint seed){
     return uvec2(hash(seed^0xe51cba97u),hash(seed^0x843fabd1u));
@@ -39,7 +43,7 @@ PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
     return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0));
 }
 #ifdef PRISM_WAVE
-Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
+PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
 #endif
 vec3 reflectedIncident(vec3 value,vec3 added,vec3 beta){
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
@@ -51,9 +55,9 @@ vec3 reflectedIncident(vec3 value,vec3 added,vec3 beta){
     return vec3(-1);
 }
 
-Indirect evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,bool hit,Hit next,vec3 incident){
+PathCandidate evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,bool hit,Hit next,vec3 incident){
     vec3 p=surfaceOrigin(ray.surface);
-    Indirect leg=Indirect(seeds,vec3(0),wi,vec3(0),vec3(0),pdf,0u,vec2(0),vec3(-1));
+    PathCandidate leg=PathCandidate(seeds,vec3(0),wi,vec3(0),vec3(0),pdf,0u,vec2(0),vec3(-1),false);
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return leg;
     if(hit){
         leg.endpoint=next.point;
@@ -77,7 +81,7 @@ Indirect evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,bool 
     return leg;
 }
 
-Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
+PathCandidate sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
     vec3 p=surfaceOrigin(ray.surface);
     float pdf=continuationPdf(p,b,wi);
     Hit next;
@@ -87,61 +91,85 @@ Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
 
 // Conditional candidates have the same prefix and therefore the same first
 // intersection. Only the new suffix and its wavelength packet are replayed.
-Indirect replaySuffix(CameraRay ray,Diffuse b,Indirect prefix,uint suffix){
+PathCandidate replaySuffix(CameraRay ray,Diffuse b,PathCandidate prefix,uint suffix){
     uvec2 seeds=uvec2(prefix.seeds.x,suffix);
     if(prefix.triangle==0xffffffffu)return sampleLeg(ray,b,seeds,prefix.direction);
     Hit h;
     if(prefix.triangle!=0u)h=decodeTriangle(prefix.triangle-1u,prefix.bary,prefix.direction);
     return evaluateLeg(ray,b,seeds,prefix.direction,prefix.pdf,prefix.triangle!=0u,h,vec3(-1));
 }
-Indirect replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
+PathCandidate replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
     return sampleLeg(ray,b,seeds,continuationSample(surfaceOrigin(ray.surface),b,prefixDraw(seeds.x)));
 }
-IndirectReservoir initialLeg(Indirect leg){
+TransportReservoir initialLeg(PathCandidate leg){
     float target=indirectTarget(leg.value);
-    return IndirectReservoir(leg,target,target,1.,0u);
+    return TransportReservoir(leg,target,target,1.,0u,0u);
 }
-void mergeLeg(inout IndirectReservoir r,Indirect candidate,float correction,float mass,uint age,inout uint rng){
+bool mergeLeg(inout TransportReservoir r,PathCandidate candidate,float correction,float mass,uint age,inout uint rng){
     float target=indirectTarget(candidate.value);
     float weight=target*correction*mass;
-    if(weight<0. || isnan(weight) || isinf(weight))return;
+    if(weight<0. || isnan(weight) || isinf(weight))return false;
     r.total+=weight;
     r.mass+=mass;
     if(sample01(rng)*r.total<weight){
         r.target=target;
         r.selected=candidate;
         r.age=age;
+        return true;
     }
+    return false;
 }
-vec3 finishLeg(IndirectReservoir r){return r.selected.value*(r.total/(r.mass*r.target));}
+vec3 finishLeg(TransportReservoir r){return r.selected.value*(r.total/(r.mass*r.target));}
 
-void mergeReplayLeg(inout IndirectReservoir r,CameraRay ray,Diffuse b,uvec4 record,
-                    bool suffixOnly,Indirect prefix,inout uint rng){
-    if(record.z==0u || (record.w>>16u)>=7u)return;
-    uint copies=suffixOnly?1u:spatial[duplicateAddress(lineage(record.xy),1-writeBank())];
-    float mass=float(min(4u,record.w&65535u))/float(max(1u,copies));
-    Indirect candidate=suffixOnly?replaySuffix(ray,b,prefix,record.y):replayLeg(ray,b,record.xy);
-    mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,1u+(record.w>>16u),rng);
+PathCandidate emitterLeg(uvec2 seeds,vec3 estimate){
+    return PathCandidate(seeds,estimate,vec3(0),vec3(0),vec3(0),0.,0u,vec2(0),vec3(-1),true);
+}
+PathCandidate replayTransport(CameraRay ray,Diffuse b,uvec2 seeds,bool direct){
+#ifdef PRISM_JOINT_PT
+    if(direct){
+        DirectReservoir r;
+        return emitterLeg(seeds,directStratum(surfaceOrigin(ray.surface),b,seeds,r));
+    }
+#endif
+    return replayLeg(ray,b,seeds);
 }
 
-void mutatePath(inout IndirectReservoir r,CameraRay ray,Diffuse b,inout uint rng){
+void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 record,
+                    bool suffixOnly,PathCandidate prefix,bool dormant,inout uint rng){
+    uint age=(record.w>>28u)&7u,ancestor=record.w&TILE_MASK;
+    if(record.z==0u || age>=7u || ancestor>=DUPLICATION_SLOTS)return;
+    // A dormant world cell no longer belongs to the source screen bank.
+    // Start a new on-screen lineage if it wins.
+    uint copies=suffixOnly || dormant ? 1u : copiesOfPath(ancestor,age);
+    float mass=min(4.,.5*float((record.w>>24u)&15u))/float(copies);
+    PathCandidate candidate=suffixOnly?replaySuffix(ray,b,prefix,record.y)
+        :replayTransport(ray,b,record.xy,(record.w&DIRECT_PATH)!=0u);
+    if(mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,dormant?0u:age+1u,rng))
+        r.ancestor=ancestor;
+}
+
+void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,inout uint rng){
 #ifdef PRISM_MCMC
-    // Symmetric random walk on the film-independent prefix torus or an
-    // independent suffix replacement. Holding the total fixed adjusts W by
-    // target(old)/target(new) upon acceptance.
+    // Every move has an equally likely reverse, including switching the
+    // direct/indirect tag. Keep the reservoir total fixed on acceptance.
     uvec2 proposal=r.selected.seeds;
-    if(sample01(rng)<.75){
+    bool direct=r.selected.direct;
+    float move=sample01(rng);
+    if(joint && move<.125){
+        direct=!direct;
+    }else if(move<.75){
         uint delta=hash(rng^0xfca112u);
         ivec2 stepSize=ivec2(int(delta&4095u),int((delta>>12u)&4095u))-2048;
         if(sample01(rng)<.5)stepSize=-stepSize;
         uvec2 uv=(uvec2(proposal.x,proposal.x>>16u)+uvec2(stepSize))&65535u;
         proposal.x=uv.x|(uv.y<<16u);
     }else proposal.y=hash(rng^0xc08712adu);
-    Indirect next=replayLeg(ray,b,proposal);
+    PathCandidate next=replayTransport(ray,b,proposal,direct);
     float target=indirectTarget(next.value);
     if(sample01(rng)*r.target<target){
         r.selected=next;
         r.target=target;
+        r.age=0u;
     }
 #endif
 }
@@ -165,10 +193,10 @@ float areaJacobian(vec3 start,vec3 endpoint,vec3 n){
     return abs(dot(n,d))/(d2*sqrt(d2));
 }
 
-vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint rng){
+vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout uint rng){
     vec3 origin=surfaceOrigin(ray.surface);
     float footprint=cameraCone().spread*distance(origin,ray.origin);
-    IndirectReservoir result=initialLeg(fresh);
+    TransportReservoir result=initialLeg(fresh);
     float canonical=1.,groups=1.;
     for(int i=0;i<2;i++){
         if(sources[i]<0)continue;
@@ -204,7 +232,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint 
         bool compatible=materialRoughness(hit.id)==0. || (alignment>.995 && meta.y<2u);
         if(cached.w>0. && compatible && PRISM_EMITTER_WORD(11u+4u*hit.id)==0u)incident=cached.rgb;
 #endif
-        Indirect shifted=evaluateLeg(ray,b,secondary.zw,wi,continuationPdf(origin,b,wi),true,hit,incident);
+        PathCandidate shifted=evaluateLeg(ray,b,secondary.zw,wi,continuationPdf(origin,b,wi),true,hit,incident);
         float sourcePdf=uintBitsToFloat(secondary.y);
         float jacobian=areaJacobian(origin,point,normal)/max(1.e-20,areaJacobian(oldOrigin.xyz,point,normal));
         float correction=uintBitsToFloat(meta.x)*jacobian*shifted.pdf/max(1.e-15,sourcePdf);
@@ -214,7 +242,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,Indirect fresh,ivec2 sources,inout uint 
     result.mass=groups;
     if(tileLeader(ray.pixel)){
         int at=destination(ray.pixel)+GI_SLOT;
-        Indirect chosen=result.selected;
+        PathCandidate chosen=result.selected;
         historyRecords[at]=uvec4(floatBitsToUint(chosen.bary),encodeNormal(chosen.normal),chosen.triangle);
         historyRecords[at+1]=uvec4(encodeNormal(b.n),floatBitsToUint(chosen.pdf),chosen.seeds);
         historyRecords[at+2]=uvec4(floatBitsToUint(result.total/(result.mass*result.target)),result.age,
@@ -230,7 +258,7 @@ vec3 coarseIncident(vec3 p,Diffuse b,vec3 wi){
     if(pdf<=0. || wi.y<=0.)return vec3(0);
     return reflected(b,wi)*airSky(wi)*(camera.skyScale/pdf);
 }
-vec3 twoLevelCorrection(CameraRay ray,Diffuse b,Indirect fresh,uint seed){
+vec3 twoLevelCorrection(CameraRay ray,Diffuse b,PathCandidate fresh,uint seed){
 #ifdef PRISM_TWO_LEVEL
     vec3 p=surfaceOrigin(ray.surface);
     vec3 mean=vec3(0);
@@ -244,49 +272,79 @@ vec3 twoLevelCorrection(CameraRay ray,Diffuse b,Indirect fresh,uint seed){
 #endif
 }
 
-vec3 indirectLight(CameraRay ray,Diffuse b,ivec2 sources,uint seed,DirectReservoir direct){
-    uint rng=hash(seed^0x71422536u);
-    uvec2 seeds=legSeeds(seed);
+vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
+    uint seed=indirectSeed(stream),rng=hash(seed^0x71422536u);
+    uvec2 seeds=legSeeds(seed),lightSeeds=uvec2(hash(stream^0x9f4dff5u),stream);
     vec3 p=surfaceOrigin(ray.surface);
+    DirectReservoir direct;
+    vec3 firstLight;
+    vec3 di=resampleDirect(ray,b,sources,lightSeeds,direct,firstLight);
 #ifdef PRISM_WAVE
-    Indirect fresh=queuedLeg(ray,b,seeds);
+    PathCandidate fresh=queuedLeg(ray,b,seeds);
 #else
-    Indirect fresh=replayLeg(ray,b,seeds);
+    PathCandidate fresh=replayLeg(ray,b,seeds);
 #endif
-    IndirectReservoir pt=initialLeg(fresh);
+    TransportReservoir pt=initialLeg(fresh);
+    bool joint=false;
+#ifdef PRISM_JOINT_PT
+    joint=PRISM_EMITTER_WORD(3u)>0u;
+    if(joint){
+        // One draw from each equally probable stratum. Their contributions
+        // add to a complete direct + continuation estimate of mass one.
+        pt.mass=.5;
+        mergeLeg(pt,emitterLeg(lightSeeds,firstLight),2.,.5,0u,rng);
+    }
+#endif
 #ifdef PRISM_PT
     for(int i=0;i<2;i++){
         if(sources[i]<0)continue;
         uvec4 record=historyRecords[sources[i]+PT_SLOT];
-        mergeReplayLeg(pt,ray,b,record,false,fresh,rng);
-        if(i==0)mutatePath(pt,ray,b,rng);
+        mergeReplayLeg(pt,ray,b,record,false,fresh,false,rng);
     }
 #ifdef PRISM_PERSIST
     uint at=previousCell(p,b.n);
-    if(at!=0u)mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,rng);
+    if(at!=0u)mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,spatial[at]==0u,rng);
 #endif
+    mutatePath(pt,ray,b,joint,rng);
 #endif
-    vec3 result=finishLeg(pt);
+    vec3 transport=finishLeg(pt);
+    vec3 result=joint?transport:di+transport;
     float estimators=1.;
+    uint tile=birthTile(ray.pixel);
 #ifdef PRISM_CONDITIONAL
     // Integrate suffixes conditionally on the *current* first scattering draw.
-    IndirectReservoir suffix=initialLeg(fresh);
+    TransportReservoir suffix=initialLeg(fresh);
     for(int i=0;i<2;i++)if(sources[i]>=0)
-        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,fresh,rng);
-    if(tileLeader(ray.pixel))historyRecords[destination(ray.pixel)+SUFFIX_SLOT]=packedPath(suffix);
-    result+=finishLeg(suffix);
+        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,fresh,false,rng);
+    if(tileLeader(ray.pixel))historyRecords[destination(ray.pixel)+SUFFIX_SLOT]=packedPath(suffix,tile);
+    result+=di+finishLeg(suffix);
     estimators+=1.;
 #endif
 #ifdef PRISM_GI
-    result+=resampleGI(ray,b,fresh,sources,rng);
+    result+=di+resampleGI(ray,b,fresh,sources,rng);
     estimators+=1.;
+#endif
+#if !defined(PRISM_GI) && !defined(PRISM_CONDITIONAL)
+    if(joint){
+        result+=di+fresh.value;
+        estimators+=1.;
+    }
 #endif
     if(tileLeader(ray.pixel)){
         int dst=destination(ray.pixel)+PT_SLOT;
-        historyRecords[dst]=packedPath(pt);
+        uvec4 packed=packedPath(pt,tile);
+        historyRecords[dst]=packed;
         historyRecords[dst+1]=floatBitsToUint(vec4(p,cameraCone().spread*distance(p,ray.origin)));
-        atomicAdd(spatial[duplicateAddress(lineage(pt.selected.seeds),writeBank())],1u);
-        publishWorld(p,b.n,direct,packedPath(pt),pt.selected.direction,pathTarget(abs(finishLeg(pt))));
+#ifdef PRISM_PT
+        countPath(packed.w&TILE_MASK,pt.age);
+#endif
+#if defined(PRISM_PERSIST) || defined(PRISM_PG)
+        // Direct-light proposals already drive NEE-AT. Feed only true BSDF
+        // continuations into the directional guide.
+        vec3 direction=pt.selected.direct?fresh.direction:pt.selected.direction;
+        vec3 guided=pt.selected.direct?fresh.value:transport;
+        publishWorld(p,b.n,direct,packed,direction,pathTarget(abs(guided)));
+#endif
     }
     return result/estimators+twoLevelCorrection(ray,b,fresh,hash(seed^0x76d14623u));
 }
