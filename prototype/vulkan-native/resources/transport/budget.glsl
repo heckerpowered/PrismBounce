@@ -4,7 +4,8 @@ const uint MODEL=0u, GRADS=64u, TRAIN_COUNT=128u;
 struct Budget {
     bool shade,valid;
     vec3 previous;
-    float uncertainty,probability;
+    float uncertainty;
+    uint age;
     vec3 a,b;
 };
 float feature(Budget inputs,uint i){
@@ -53,32 +54,39 @@ void trainPass(){
 }
 #endif
 
+uint colorHistoryKey(CameraRay ray){
+    if(!ray.hit)return 0u;
+    if(ray.surface.id==0xffffffffu)return 0x40000000u|(encodeNormal(ray.surface.normal)&0x3fffffffu);
+    // The same two-sided primitive can be seen from either side.
+    bool back=dot(ray.surface.normal,ray.surface.geometricNormal)<0.;
+    return surfaceKey(ray)|(back?0x80000000u:0u);
+}
 Budget pixelBudget(CameraRay ray){
-    Budget state=Budget(true,false,vec3(0),1.,1.,vec3(0),vec3(0));
+    Budget state=Budget(true,false,vec3(0),1.,0u,vec3(0),vec3(0));
 #if defined(PRISM_ADAPTIVE) || defined(PRISM_NEURAL)
     ivec2 q;
     float z;
     if(!reproject(ray,q,z))return state;
     uvec4 record=pixels[pixelPlane(3-writeBank(),q)];
-    if(record.x!=surfaceKey(ray) || (ray.hit && abs(uintBitsToFloat(record.y)-z)>max(.05,.02*z)))return state;
-    vec4 previous=vec4(unpackHalf2x16(record.z),unpackHalf2x16(record.w));
-    state.previous=previous.rgb;
-    state.uncertainty=previous.w;
+    if(record.x!=colorHistoryKey(ray) || (ray.hit && abs(uintBitsToFloat(record.y)-z)>max(.05,.02*z)))return state;
+    state.previous=vec3(unpackHalf2x16(record.z),unpackHalf2x16(record.w).x);
+    state.uncertainty=float((record.w>>16u)&255u)/255.;
+    state.age=record.w>>24u;
     state.valid=true;
     float temporal=uintBitsToFloat(historyRecords[destination(ray.pixel)+GRADIENT_SLOT].z);
     float motion=min(1.,length(vec2(q-ray.pixel))*.05);
-    float energy=pathTarget(previous.rgb);
-    state.a=vec3(temporal,motion,previous.w);
+    float energy=pathTarget(state.previous);
+    state.a=vec3(temporal,motion,state.uncertainty);
     state.b=vec3(energy/(energy+.25),z/(z+25.),ray.hit?materialRoughness(ray.surface.id):0.);
 #ifdef PRISM_ADAPTIVE
-    float probability=.1+.75*previous.w;
+    float probability=.1+.75*state.uncertainty;
 #ifdef PRISM_NEURAL
     float hidden[8];
     probability=mix(probability,predict(state,hidden),.7);
 #endif
     // Disocclusions, representatives and abrupt lighting changes always refresh.
-    state.probability=tileLeader(ray.pixel)?1.:clamp(max(probability,max(2.*temporal,motion)),.1,1.);
-    state.shade=blueRank(ray.pixel)<state.probability;
+    probability=clamp(max(probability,max(2.*temporal,motion)),.1,1.);
+    state.shade=state.age>=MAX_REUSE_FRAMES || tileLeader(ray.pixel) || blueRank(ray.pixel)<probability;
 #endif
 #endif
     return state;
@@ -95,7 +103,9 @@ void storeColor(CameraRay ray,Budget state,vec3 value){
     }
     float depth=ray.hit?dot(ray.surface.point-ray.origin,camera.forwardAspect.xyz):0.;
     value=clamp(value,vec3(0),vec3(65504));
-    pixels[pixelPlane(2+writeBank(),ray.pixel)]=uvec4(surfaceKey(ray),floatBitsToUint(depth),
-        packHalf2x16(value.rg),packHalf2x16(vec2(value.b,error)));
+    uint age=state.shade?0u:min(255u,state.age+1u);
+    uint tag=(age<<24u)|(uint(round(255.*clamp(error,0.,1.)))<<16u);
+    pixels[pixelPlane(2+writeBank(),ray.pixel)]=uvec4(colorHistoryKey(ray),floatBitsToUint(depth),
+        packHalf2x16(value.rg),packHalf2x16(vec2(value.b,0.))|tag);
 #endif
 }

@@ -57,7 +57,7 @@
 | ReSTIR SMS / MNEE | 光滑平面的反射和至多两段折射玻璃 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。 |
 | SHaRC | 训练、解析和查询世界空间辐射缓存 | `-Dprism.sharc=true -Dprism.sharc.sdk=D:\SDK\SHARC`。需要[指定 SDK 版本](TRANSPORT.md#spatially-hashed-radiance-cache)和对应设备特性。 |
 | Hero Wavelength / RGB2Spec | 四波长材质与照明 | `spectral=true`。可放入 `srgb.coeff`，缺省使用内置拟合。 |
-| Adaptive Sub-1 SPP、V-Buffer | 动态刷新着色，保持全分辨率可见性及引导图 | `adaptive=true`。V-Buffer 在 `combined` 中常开。 |
+| Adaptive Sub-1 SPP、V-Buffer | 动态刷新着色，保持全分辨率可见性及引导图 | `adaptive=true`。`maxReuseFrames=8` 限制每个像素连续跳过的次数，设为 0 会全量刷新。V-Buffer 在 `combined` 中常开。 |
 | GPU Light Tree、Ray Cone | GPU 建树和材质纹理足迹 | `gpuLightTree`、`rayCone` 默认开。 |
 | BLAS 压缩、Opacity Micromap | 常规 KHR 三角形加速结构 | `rt.compact=true`、`rt.opacity=true`。两者均会关闭 CLAS 和 PTLAS。 |
 

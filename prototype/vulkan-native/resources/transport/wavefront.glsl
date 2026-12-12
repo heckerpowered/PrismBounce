@@ -92,7 +92,7 @@ Budget waveBudget(CameraRay pinhole){
 #ifdef PRISM_ADAPTIVE
     uint at=waveAddress(waveJob(pinhole.pixel));
     if(wave[at+3u]==SKIPPED_PATH)
-        return Budget(false,true,readVector(at),uintBitsToFloat(wave[at+4u]),0.,vec3(0),vec3(0));
+        return Budget(false,true,readVector(at),uintBitsToFloat(wave[at+4u]),wave[at+5u],vec3(0),vec3(0));
 #endif
     // Refresh decisions belong to the producer. A raygen consumer can round
     // projection or network math differently from the compute shader.
@@ -172,6 +172,7 @@ void startWave(){
         wave[at+3u]=SKIPPED_PATH;
         writeVector(at,budget.previous);
         wave[at+4u]=floatBitsToUint(budget.uncertainty);
+        wave[at+5u]=budget.age;
         return;
     }
     // Misses and terminated paths never reach saveRay.

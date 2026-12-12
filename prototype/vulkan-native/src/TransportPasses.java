@@ -101,7 +101,7 @@ final class TransportPasses {
         if (reset) {
             var world=storage.getFirst();
             vkCmdFillBuffer(cmd,world.buffer,0,world.bytes,0);
-            memory(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+            memory(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,stages,VK_ACCESS_TRANSFER_WRITE_BIT);
         }
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,visibility);
         vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);

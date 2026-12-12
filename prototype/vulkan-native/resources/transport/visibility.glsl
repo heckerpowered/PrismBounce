@@ -58,7 +58,7 @@ ivec2 sourceTiles(CameraRay ray){
     ivec2 tile=previous/tileWidth();
 #if defined(PRISM_GRADIENT) && !defined(PASS_VISIBILITY)
     uvec4 gradient=historyRecords[destination(ray.pixel)+GRADIENT_SLOT];
-    if(gradient.w>1u && uintBitsToFloat(gradient.z)>.5)return ivec2(-1);
+    if(gradient.w!=0u && uintBitsToFloat(gradient.z)>.5)return ivec2(-1);
 #endif
     return ivec2(compatibleTile(ray,tile,z),compatibleTile(ray,pairedTile(tile),z));
 }
@@ -112,6 +112,7 @@ float pilot(CameraRay ray,uint seed){
     vec3 wi,sun=sampleSun(seed);
     vec3 incident=distantLight(p,sun,true,seed,wi);
     vec3 estimate=reflected(b,wi)*incident;
+    if(h.id!=0xffffffffu && dot(h.geometricNormal,-ray.direction)>0.)estimate+=prismEmittedRadiance(h.id,h.uv);
     EmitterPoint l;
     if(sampleEmitter(p,b.n,sobol(seed,0x3a90ba34u),l))estimate+=estimateDirect(initialWeight(seed),p,b,l,seed);
     return pathTarget(estimate);
@@ -145,11 +146,16 @@ void visibilityPass(){
     uint seed=hash(frameAddress(pixel)^hash(camera.seed));
     uvec4 previous=uvec4(0);
     if(src>=0 && historyRecords[src].x==v.x)previous=historyRecords[src+GRADIENT_SLOT];
-    if(previous.w!=0u && previous.w<8u)seed=previous.x;
-    float intensity=pilot(ray,seed);
+    // Stagger seed rotation across tiles. On a rotation, compare the old
+    // seed first and publish a new independent reference for the next frame.
+    bool valid=previous.w!=0u;
+    uint phase=valid?1u+previous.w%8u:1u+(hash(frameAddress(pixel))&7u);
+    float intensity=pilot(ray,valid?previous.x:seed);
     float old=uintBitsToFloat(previous.y);
-    float gradient=previous.w==0u || previous.w>=8u ? 1. : abs(intensity-old)/(.005+max(intensity,old));
-    historyRecords[dst+GRADIENT_SLOT]=uvec4(seed,floatBitsToUint(intensity),floatBitsToUint(gradient),1u+previous.w%8u);
+    float gradient=valid?abs(intensity-old)/(.005+max(intensity,old)):1.;
+    if(valid && phase==1u)intensity=pilot(ray,seed);
+    else if(valid)seed=previous.x;
+    historyRecords[dst+GRADIENT_SLOT]=uvec4(seed,floatBitsToUint(intensity),floatBitsToUint(gradient),phase);
 #endif
 }
 #endif

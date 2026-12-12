@@ -12,7 +12,7 @@ ivec2 volumeSources(FogViewSegment view,ivec2 pixel,float interaction){
     if(!haveHistory() || interaction<=0.)return ivec2(-1);
 #ifdef PRISM_GRADIENT
     uvec4 gradient=historyRecords[destination(pixel)+GRADIENT_SLOT];
-    if(gradient.w>1u && uintBitsToFloat(gradient.z)>.5)return ivec2(-1);
+    if(gradient.w!=0u && uintBitsToFloat(gradient.z)>.5)return ivec2(-1);
 #endif
     ivec2 previous;
     float depth;

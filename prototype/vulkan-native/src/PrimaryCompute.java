@@ -22,6 +22,21 @@ final class PrimaryCompute implements AutoCloseable {
     private final long image,imageMemory,view,voxels,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
     private boolean first=true;
     private int writeBank;
+    private HistoryView historyView;
+
+    // Async RR alternates two renderers. Each bank must compare against
+    // its own preceding dispatch, which can precede the last display frame.
+    private record HistoryView(float x,float y,float z,float fov,float fx,float fy,float fz,
+                               float cloud,float drift,float sky) {
+        String resetReason(HistoryView old){
+            if(old==null)return "initial";
+            float dx=x-old.x,dy=y-old.y,dz=z-old.z;
+            if(dx*dx+dy*dy+dz*dz>256 || fx*old.fx+fy*old.fy+fz*old.fz<.5f ||
+                    fov>2*old.fov || old.fov>2*fov)return "camera-cut";
+            if(Math.abs(cloud-old.cloud)>.125f || Math.abs(drift-old.drift)>8 || sky!=old.sky)return "sky-change";
+            return null;
+        }
+    }
     private final ReservoirLayout reservoirs;
     private final TransportPasses transport;
     private SharcCache sharc;
@@ -374,10 +389,16 @@ final class PrimaryCompute implements AutoCloseable {
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 pipelineStage,0,null,null,start);
             // Banks belong to this dispatch stream, including in alternating async slots.
-            int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (first ? 0 : 2);
-            if (historyState>=2)
-                barrier(cmd,s,pipelineStage,pipelineStage,VK_ACCESS_SHADER_WRITE_BIT,
-                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
+            var current=new HistoryView(x,y,z,halfFov,forward.x(),forward.y(),forward.z(),cloudBase,drift,skyScale);
+            String reset=current.resetReason(historyView);
+            historyView=current;
+            int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (reset==null ? 2 : 0);
+            if(!first && historyState>=0){
+                boolean clearing=reset!=null && transport!=null;
+                barrier(cmd,s,pipelineStage,pipelineStage|(clearing?VK_PIPELINE_STAGE_TRANSFER_BIT:0),
+                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|(clearing?VK_ACCESS_TRANSFER_WRITE_BIT:0));
+            }
             writeBank ^= 1;
             first=false;
             var pc=s.malloc(128);
@@ -392,11 +413,7 @@ final class PrimaryCompute implements AutoCloseable {
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
             if(transport!=null||sharc!=null){
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-                if(sharc!=null){
-                    float dx=x-px,dy=y-py,dz=z-pz;
-                    sharc.record(cmd,width,height,cloudBase,drift,skyScale,
-                        dx*dx+dy*dy+dz*dz>256 || prevForward.dot(forward)<.5f,pipelineStage);
-                }
+                if(sharc!=null)sharc.record(cmd,width,height,reset,pipelineStage);
                 if(transport!=null)transport.beforeTrace(cmd,historyState<2,pipelineStage);
             }
             int stripHeight=transport==null?height:transport.stripHeight();

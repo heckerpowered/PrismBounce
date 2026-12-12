@@ -89,7 +89,14 @@ the requested byte count. Async RR uses two renderers.
 | `mcmc` | false | Applies a Metropolis step to the full PT selection, including on the first frame. Joint PT also permits a move between direct and continued paths. |
 | `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
+| `maxReuseFrames` | 8 | Maximum consecutive skipped dispatches per reprojected pixel, from 0 to 255. Zero forces fresh shading. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
+
+The gradient pilot rotates seeds on staggered tile phases. Each renderer
+tracks its own last camera and lighting, including in alternating RR slots.
+A large camera jump, direction change, lens change or sky change invalidates
+its history. Sparse pixels reject changes of triangle side and store the
+number of skipped dispatches with the color, without another image plane.
 
 Fog uses two independent reservoirs. One stores a local light and its ordered
 interface tuple. The other selects between stratified sun and sky scattering,

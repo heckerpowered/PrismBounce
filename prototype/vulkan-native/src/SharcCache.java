@@ -17,7 +17,6 @@ final class SharcCache implements AutoCloseable {
     private final ArrayList<Buffer> buffers=new ArrayList<>();
     @FunctionalInterface interface Compiler { long compile(String source,String name); }
     private int frame;
-    private float lastCloud,lastDrift,lastSky;
 
     SharcCache(VkDevice device,SharcSources.Programs source,Compiler compiler) {
         this.device=device;
@@ -80,18 +79,15 @@ final class SharcCache implements AutoCloseable {
                 .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
         }
     }
-    void record(VkCommandBuffer cmd,int width,int height,float cloud,float drift,float sky,
-                boolean cameraCut,int consumers) {
-        boolean reset=frame==0||cameraCut||Math.abs(cloud-lastCloud)>.125f||Math.abs(drift-lastDrift)>8||Float.compare(sky,lastSky)!=0;
-        lastCloud=cloud;lastDrift=drift;lastSky=sky;
-        if(reset){
+    void record(VkCommandBuffer cmd,int width,int height,String resetReason,int consumers) {
+        if(resetReason!=null){
             memory(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
             for(var buf:List.of(keys,accum,resolved))vkCmdFillBuffer(cmd,buf.id(),0,buf.bytes(),0);
             if(frame==0){
                 vkCmdFillBuffer(cmd,counters.id(),0,counters.bytes(),0);
             }
-            System.out.printf("PRISM_SHARC_RESET frame=%d reason=%s%n",frame+1,frame==0?"initial":cameraCut?"camera-cut":"sky-change");
+            System.out.printf("PRISM_SHARC_RESET frame=%d reason=%s%n",frame+1,resetReason);
         }
         memory(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);

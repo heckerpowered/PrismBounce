@@ -84,6 +84,8 @@ final class TransportSettings {
         define(result, "PRISM_AREA", AREA);
         define(result, "PRISM_MCMC", MCMC);
         define(result, "PRISM_ADAPTIVE", ADAPTIVE);
+        if (ADAPTIVE) result.append("#define MAX_REUSE_FRAMES ")
+            .append(Math.clamp(Integer.getInteger("prism.maxReuseFrames",8),0,255)).append("u\n");
         define(result, "PRISM_NEURAL", NEURAL);
         define(result, "PRISM_TWO_LEVEL", TWO_LEVEL);
         define(result, "PRISM_SSS", SSS);
