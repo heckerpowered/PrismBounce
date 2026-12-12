@@ -14,7 +14,7 @@ import java.util.HashMap;
 
 /** Index captured optical interfaces by oriented support plane for manifold light sampling. */
 final class FogGlassPlanes {
-    private record Plane(int optics, double nx, double ny, double nz, double offset) {}
+    private record Plane(int mediumKey, double nx, double ny, double nz, double offset) {}
 
     /** Read optional optical measurements after the hardware layout has checked the original MTL1. */
     static void applyOpticalSidecar(Path scene, byte[] materials) throws IOException {
@@ -57,7 +57,9 @@ final class FogGlassPlanes {
             int optics = scene[materialBase + 4 + 8 * material + 7];
             if (optics == 0) continue;
             if ((optics >>> 24) == 0) throw new IllegalArgumentException("Invalid MTL1 glass IOR");
-            var plane = plane(scene, at, optics);
+            // The support's representative also identifies its volume. Two
+            // coplanar materials can share IOR and tint but scatter differently.
+            var plane = plane(scene, at, TransportSettings.PATH_MEDIA ? material : optics);
             if (plane == null) continue;
             if (planeIds == null) planeIds = new int[triangles];
             var id = byPlane.get(plane);
@@ -77,7 +79,7 @@ final class FogGlassPlanes {
         return out;
     }
 
-    private static Plane plane(int[] scene, int at, int optics) {
+    private static Plane plane(int[] scene, int at, int mediumKey) {
         double x = Float.intBitsToFloat(scene[at]);
         double y = Float.intBitsToFloat(scene[at + 1]);
         double z = Float.intBitsToFloat(scene[at + 2]);
@@ -95,6 +97,6 @@ final class FogGlassPlanes {
         nz /= length;
         // Canonicalize signed zero. Distinct keys remain disjoint through triangle IDs,
         // including when rounding splits a nearly coplanar pair into separate supports.
-        return new Plane(optics, nx + 0., ny + 0., nz + 0., (nx*x + ny*y + nz*z) + 0.);
+        return new Plane(mediumKey, nx + 0., ny + 0., nz + 0., (nx*x + ny*y + nz*z) + 0.);
     }
 }

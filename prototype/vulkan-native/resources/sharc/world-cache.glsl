@@ -18,6 +18,7 @@ SharcParameters prismSharcParameters() {
     return p;
 }
 bool prismSharcEligible(SharcParameters p, Hit hit, vec3 incomingOrigin) {
+    if(opticalBoundary(hit))return false;
     if (hit.triangle >= PRISM_MESH_WORD(2u) || hit.surface.alphaMode != 0 || any(greaterThan(prismEmittedRadiance(hit.id, hit.uv), vec3(0)))) return false;
     uint level = HashGridGetLevel(hit.point, p.hashGridParameters);
     return distance(incomingOrigin, hit.point) > 2. * HashGridGetVoxelSize(level, p.hashGridParameters);

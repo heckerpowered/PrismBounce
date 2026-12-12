@@ -41,6 +41,7 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) 
         boolean hasEmitters = scene[emission + 3] > 0;
         String oldFogSwitch = System.getProperty("prism.fog.resampling");
         String requested = System.getProperty("prism.restir", oldFogSwitch != null ? "fog" : TransportSettings.UNIFIED ? "combined" : "di");
+        if (TransportSettings.REFERENCE) requested = "independent";
         Mode mode = switch (requested) {
             case "combined" -> Mode.COMBINED;
             case "di" -> Mode.DI;

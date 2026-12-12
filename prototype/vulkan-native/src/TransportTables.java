@@ -34,8 +34,9 @@ final class TransportTables {
             try (var reader = Files.newBufferedReader(file)) { settings.load(reader); }
         }
         var table = new TransportTables(scene.length, settings);
-        int header = table.reserve(9);
+        int header = table.reserve(10);
         table.put(header, table.materials(scene,header));
+        if (TransportSettings.PATH_MEDIA) table.put(header+9, table.media(scene));
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
         table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
         table.putFloat(header+7, table.number("focusDistance", 8, .01, 1000000));
@@ -48,7 +49,7 @@ final class TransportTables {
         System.arraycopy(table.words, 0, result, scene.length, table.length);
         System.out.printf("PRISM_TRANSPORT profile=%s extraMiB=%.2f portals=%d features=%s%n",
             TransportSettings.PROFILE,table.length/262144.,result[header+3],
-            TransportSettings.definitions().replace("#define PRISM_", "").replace(" 1\n", " ").trim());
+            TransportSettings.definitions().replace("#define PRISM_", "").replace("\n", " ").trim());
         return result;
     }
 
@@ -61,6 +62,33 @@ final class TransportTables {
         double value = Double.parseDouble(settings.getProperty(name, Double.toString(defaultValue)));
         if (!Double.isFinite(value) || value < min || value > max) throw new IllegalArgumentException(name);
         return value;
+    }
+
+    // A closed region may use different sprites on its top and sides. Match
+    // boundaries by their optical properties, independent of sprite and tint.
+    private record Medium(int optics, int priority, float scattering, float anisotropy) {}
+
+    private int media(int[] scene) {
+        int mtl = 2 + scene[0], count = scene[mtl+1];
+        int records = 0;
+        var regions = new java.util.HashMap<Medium,Integer>();
+        for (int id = 0; id < count; id++) {
+            int optics = scene[mtl+4+8*id+7];
+            if (optics == 0) continue;
+            if (records == 0) records = reserve(Math.multiplyExact(4, count));
+            String key = "medium." + id + ".";
+            int priority = Integer.parseInt(settings.getProperty(key+"priority", "0"));
+            float scattering = (float)number(key+"scattering", 0, 0, 10000);
+            float anisotropy = (float)number(key+"anisotropy", 0, -.99, .99);
+            var medium = new Medium(optics, priority, scattering, anisotropy);
+            regions.putIfAbsent(medium, id+1); // zero denotes outside air
+            int entry = records+4*id;
+            put(entry, regions.get(medium));
+            put(entry+1, priority);
+            putFloat(entry+2, scattering);
+            putFloat(entry+3, anisotropy);
+        }
+        return records;
     }
 
     private void portals(int header) {

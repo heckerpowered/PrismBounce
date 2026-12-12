@@ -39,7 +39,7 @@ PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
     PathWeight weight=initialWeight(seeds.y);
     scatterWeight(weight,b,wi);
     weight.beta/=pdf;
-    return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0));
+    return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0),uvec4(0),1.);
 }
 #ifdef PRISM_WAVE
 PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
@@ -67,7 +67,7 @@ PathCandidate evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,
     PathState state=initialPath(ray,b,seeds,wi,pdf);
     CameraRay continuation=CameraRay(ray.pixel,wi,hit,next,0.,p);
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
-    if(hit && incident.x>=0.){
+    if(hit && incident.x>=0. && !opticalBoundary(next)){
         integrateSegment(state,continuation,distance(p,next.point),false,1,hash(seeds.y+0x9e3779b9u));
         leg.value=state.radiance+state.throughput.beta.rgb*incident;
         leg.incident=incident;
@@ -76,7 +76,8 @@ PathCandidate evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,
 #endif
     state=traceFrom(continuation,false,seeds.y,seeds.y,0x86fa14b3u,1,b.n,pdf,state.cone,state.throughput);
     leg.value=state.radiance;
-    leg.incident=reflectedIncident(leg.value,state.segmentRadiance,state.segmentWeight);
+    if(hit && !opticalBoundary(next))
+        leg.incident=reflectedIncident(leg.value,state.segmentRadiance,state.segmentWeight);
     return leg;
 }
 
@@ -246,6 +247,12 @@ float areaJacobian(vec3 start,vec3 endpoint,vec3 n){
 // Pairwise MIS needs to know whether the *source* view could have
 // produced this edge, including the endpoint's opacity at that time.
 bool coveredAtSource(PathCandidate fresh,int query){
+#ifdef PRISM_MEDIA
+    // A delta chain depends on the incident direction. Its PT seeds may be
+    // replayed, but it has no shiftable diffuse endpoint for GI.
+    uint idAtHit=PRISM_MESH_WORD(meshTriangle(fresh.triangle-1u)+15u);
+    if(glassOptics(idAtHit)!=0u)return false;
+#endif
 #ifdef PRISM_HASH_ALPHA
     if(query==previousCameraRay){
         uint triangle=fresh.triangle-1u,at=meshTriangle(triangle);
@@ -315,6 +322,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         if(!canShift)continue;
         vec3 wi=normalize(point-origin);
         Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);
+        if(opticalBoundary(hit))continue;
         if(!prismAcceptOpaqueOrCutout(hit.id,hit.uv,hit.triangle,bary))continue;
         vec3 incident=vec3(-1);
 #ifndef PRISM_SPECTRAL

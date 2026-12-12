@@ -1,4 +1,5 @@
 vec3 combinedLighting(CameraRay ray,uint stream){
+    if(independentReceiver(ray))return tracePath(ray,false,stream,stream,0x813efaa9u);
     PathWeight weight=initialWeight(stream);
     float distanceToSurface=ray.hit?distance(ray.origin,ray.surface.point):sceneRayLimit(ray.origin);
     uint fogRng=hash(stream^0xf23006cdu);
@@ -25,9 +26,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     vec3 local=resampleDistantSurface(ray,b,weight,sources,stream);
 #else
     uint solar=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
-    vec3 direction=sampleSun(solar),wi;
-    vec3 sun=distantLight(p,direction,true,solar,wi);
-    vec3 local=illuminate(weight,b,wi,sun);
+    vec3 local=solarEstimate(weight,p,b,true,solar);
     local+=skyEstimate(weight,p,b,true,sky);
 #endif
     local+=resampledLighting(ray,b,sources,stream);

@@ -87,7 +87,7 @@ final class Wavefront {
         memory(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, COMPUTE, VK_ACCESS_TRANSFER_WRITE_BIT, QUEUE_ACCESS);
         bind(cmd, initial);
         vkCmdDispatch(cmd, (width + 7) / 8, (count + 7) / 8, 1);
-        for (int depth = 1; depth <= 2; depth++) {
+        for (int depth = 1; depth <= TransportSettings.MAX_BOUNCES; depth++) {
             compact(cmd, rayOffsets);
             dispatch(cmd, trace, ALL_DISPATCH);
             compact(cmd, materialOffsets);

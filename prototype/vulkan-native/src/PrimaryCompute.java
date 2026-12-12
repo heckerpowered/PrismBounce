@@ -38,6 +38,8 @@ final class PrimaryCompute implements AutoCloseable {
         }
     }
     private final ReservoirLayout reservoirs;
+    private final boolean pathMedia;
+    private long cameraMedia;
     private final TransportPasses transport;
     private SharcCache sharc;
     private final int[] imageFamilies;
@@ -67,6 +69,8 @@ final class PrimaryCompute implements AutoCloseable {
     private PrimaryCompute(VkDevice device,int width,int height,int[] map,HardwareScene hardware,boolean contacts,
                            PathDispatch dispatch,int[] imageFamilies,long borrowedScene,boolean writeGuides) throws Exception {
         boolean capturing=borrowedScene!=0;
+        int glass=map[map.length-4];
+        pathMedia=TransportSettings.PATH_MEDIA && map[glass]>0;
         guide=new Guide[writeGuides?6:0];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
@@ -132,9 +136,12 @@ final class PrimaryCompute implements AutoCloseable {
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
             int emission = 2 + map[0] + map[1];
             long maxRange=Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange());
+            // One extra uvec4 at the end of binding 11 belongs to the current
+            // camera. It must never alias the two history banks or spatial data.
+            int mediumBytes=pathMedia ? 16 : 0;
             reservoirs = capturing ? new ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT,0,16)
-                : ReservoirLayout.choose(width,height,maxRange,map);
-            String sdk = capturing ? null : SharcSources.load(device);
+                : ReservoirLayout.choose(width,height,maxRange-mediumBytes,map);
+            String sdk = capturing || TransportSettings.REFERENCE ? null : SharcSources.load(device);
             photo=capturing ? new VcmPass(width,height,maxRange,TransportTables.hasSubsurface(map),this::storageBuffer) : null;
             transport = reservoirs.combined() ? new TransportPasses(device,width,height,reservoirs,map[emission+3],maxRange,this::storageBuffer) : null;
             var extra=photo!=null?photo.storage():transport!=null?transport.storage():java.util.List.<TransportPasses.Storage>of();
@@ -150,7 +157,7 @@ final class PrimaryCompute implements AutoCloseable {
             }
             int bindingCount=cacheIndex+(sdk==null?0:1);
             if(sdk!=null)storageCount++;
-            long historyBytes = reservoirs.bytes();
+            long historyBytes = reservoirs.bytes()+mediumBytes;
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
             long history=out.get(0);
@@ -338,12 +345,18 @@ final class PrimaryCompute implements AutoCloseable {
         try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1");
             if(guide.length==0)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_NATIVE_OUTPUT_ONLY 1");
             source=hardware!=null && hardware.khrMicromap()
                 ?kernel.replace("#version 450","#version 450\n#define PRISM_KHR_OMM 1"):kernel;
         }
         String active=dispatch.shaderSource(source,hardware!=null,contacts,hardware!=null&&hardware.clustered());
         String compute=dispatch.isRayGen()?PathDispatch.Compute.shaderSource(source,true,contacts,hardware.clustered()):active;
+        if(pathMedia){
+            int start=compute.indexOf('\n')+1;
+            cameraMedia=computePass(compute.substring(0,start)+"#define PASS_CAMERA_MEDIA 1\n"+compute.substring(start),
+                "camera-media.comp");
+        }
         if(photo!=null){
             String camera=photo.compile(compute,this::computePass);
             return compileModule(s,camera,"f2-camera.comp",true,false);
@@ -425,7 +438,7 @@ final class PrimaryCompute implements AutoCloseable {
             String reset=current.resetReason(historyView);
             historyView=current;
             int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (reset==null ? 2 : 0);
-            if(!first && historyState>=0){
+            if(!first && (historyState>=0 || pathMedia)){
                 boolean clearing=reset!=null && transport!=null;
                 barrier(cmd,s,pipelineStage,pipelineStage|(clearing?VK_PIPELINE_STAGE_TRANSFER_BIT:0),
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
@@ -443,8 +456,9 @@ final class PrimaryCompute implements AutoCloseable {
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             if(TransportSettings.F2_VCM)pc.get(0,cameraSnapshot);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
-            if(transport!=null||sharc!=null){
+            if(transport!=null||sharc!=null||pathMedia){
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
+                if(pathMedia)recordCameraMedia(cmd);
                 if(sharc!=null)sharc.record(cmd,width,height,reset,pipelineStage);
                 if(transport!=null)transport.beforeTrace(cmd,historyState<2,pipelineStage);
             }
@@ -463,6 +477,12 @@ final class PrimaryCompute implements AutoCloseable {
         }
     }
 
+    private void recordCameraMedia(VkCommandBuffer cmd){
+        vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,cameraMedia);
+        vkCmdDispatch(cmd,1,1,1);
+        TransportPasses.sync(cmd,pipelineStage);
+    }
+
     byte[] snapshotCamera(){return cameraSnapshot.clone();}
 
     boolean recordPhoto(VkCommandBuffer cmd,byte[] camera,int step){
@@ -475,7 +495,12 @@ final class PrimaryCompute implements AutoCloseable {
                 vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,pipelineStage,0,null,null,start);
             }
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-            return photo.record(cmd,pipelineLayout,pipeline,s.malloc(128).put(camera).flip(),step);
+            ByteBuffer snapshot=s.malloc(128).put(camera).flip();
+            if(step==0 && pathMedia){
+                vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,snapshot);
+                recordCameraMedia(cmd);
+            }
+            return photo.record(cmd,pipelineLayout,pipeline,snapshot,step);
         }
     }
 

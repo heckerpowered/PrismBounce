@@ -69,14 +69,20 @@ final class SharcSources {
     }
 
     private static final String HOOK = "// PRISM_CACHE_DECLARATIONS";
+    private static final String TRAINING_END = "// PRISM_CACHE_TRAINING_END";
 
     static Programs assemble(String source,String sdk) throws IOException {
         int end=source.indexOf(HOOK);
         if(end<0)throw new IOException("Missing SHaRC scene hook");
+        int trainingEnd=source.indexOf(TRAINING_END,end);
+        if(trainingEnd<0)throw new IOException("Missing SHaRC path hook");
         String common=source.substring(source.indexOf('\n')+1,end)+"\n"+resource("/sharc/world-cache.glsl")+"\n";
+        // SHARC_UPDATE selects the SDK's writer API. The ordinary path code
+        // following it must still apply throughput along a refracted suffix.
+        String update="#define SHARC_UPDATE 1\n"+sdk+"\n#undef SHARC_UPDATE\n#define PRISM_RGB_TRAINING 1\n";
         String prefix=source.substring(0,source.indexOf('\n')+1);
         return new Programs(
-            prefix+"#define SHARC_UPDATE 1\n"+sdk+"\n"+common+resource("/sharc/train.glsl"),
+            prefix+update+common+source.substring(end,trainingEnd)+resource("/sharc/train.glsl"),
             prefix+sdk+"\n"+common+resource("/sharc/resolve.glsl"));
     }
 

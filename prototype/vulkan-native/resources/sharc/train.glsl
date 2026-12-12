@@ -12,6 +12,10 @@ void main(){
         (uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
     Hit primary;
     if(!trace(camera.eyeFov.xyz,direction,sceneRayLimit(camera.eyeFov.xyz),primary))return;
+#ifdef PRISM_MEDIA
+    // The cache key carries neither a direction nor an enclosing medium.
+    if(opticalBoundary(primary) || cameraLayers(camera.eyeFov.xyz).x!=0u)return;
+#endif
     vec3 p=surfaceOrigin(primary);
     Diffuse first=Diffuse(primary.normal,-direction,primary.surface.albedo*.86,materialRoughness(primary.id));
     direction=sampleDiffuse(first,sobol(rng,0xf109ca31u).xy);
@@ -30,9 +34,9 @@ void main(){
         advanceCone(cone,distance(p,h.point));
         Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,cone),materialRoughness(h.id));
         p=surfaceOrigin(h);
-        vec3 wi,solar=sampleSun(rng);
-        vec3 sun=distantLight(p,solar,true,rng,wi);
-        vec3 light=reflected(bsdf,wi)*sun+skyEstimate(initialWeight(rng),p,bsdf,continuation,rng);
+        PathWeight unit=initialWeight(rng);
+        vec3 light=solarEstimate(unit,p,bsdf,continuation,rng);
+        light+=skyEstimate(unit,p,bsdf,continuation,rng);
         EmitterPoint emitter;
         if(sampleEmitter(p,h.normal,sobol(rng,0x1bd5fc9au),emitter))
             light+=estimateEmitter(initialWeight(rng),p,bsdf,emitter,hash(rng^0x466ffb9u),continuation,1.);
@@ -52,12 +56,25 @@ void main(){
             if(pdf>0.){
                 beta=reflected(bsdf,direction)/pdf;
                 found=trace(p,direction,sceneRayLimit(p),next);
+#ifdef PRISM_MEDIA
+                if(found && opticalBoundary(next)){
+                    RayCone tailCone=cone;
+                    scatterCone(tailCone,bsdf.roughness);
+                    CameraRay ray=CameraRay(pixel,direction,true,next,0.,p);
+                    uint seed=hash(rng^0xb484146du);
+                    PathState tail=traceFrom(ray,false,seed,seed,0xf109ca31u,1,h.normal,pdf,tailCone,initialWeight(seed));
+                    light+=beta*tail.radiance;
+                    SharcUpdateHit(params,state,SharcHitData(h.point,h.normal),light,0.);
+                    return;
+                }
+#endif
                 float extent=found?distance(p,next.point):sceneRayLimit(p);
                 FogSegment air=fogBetween(FogViewSegment(p,direction,extent),0.,pixel,false,rng);
                 light+=beta*air.addedRadiance;
                 beta*=air.transmittance;
                 if(!found){
                     light+=beta*escapedLight(initialWeight(rng),p,direction,pdf,false);
+                    light+=beta*escapedSun(initialWeight(rng),p,direction,pdf);
                 }else{
                     vec3 planet;
                     light+=beta*aerialPerspective(p,direction,extent,planet);

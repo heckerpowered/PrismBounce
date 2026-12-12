@@ -57,7 +57,7 @@ PathState loadRay(uint at,uint stream){
 #endif
     RayCone cone=RayCone(uintBitsToFloat(wave[at+19u]),uintBitsToFloat(wave[at+20u]));
     return PathState(readVector(at),readVector(at+4u),n,uintBitsToFloat(wave[at+3u]),
-                     cone,weight,readVector(at+RESULT),vec3(0),vec3(0));
+                     cone,weight,readVector(at+RESULT),vec3(0),vec3(0),uvec4(0),1.);
 }
 
 // Native mesh hits need only a primitive ID and barycentrics. Far-field hits
@@ -126,7 +126,8 @@ PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
         leg.normal=h.normal;
         leg.bary=h.bary;
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
-        leg.incident=reflectedIncident(leg.value,readVector(at+WAVE_PREFIX),readVector(at+WAVE_PREFIX+3u));
+        if(!opticalBoundary(h))
+            leg.incident=reflectedIncident(leg.value,readVector(at+WAVE_PREFIX),readVector(at+WAVE_PREFIX+3u));
 #endif
     }
     return leg;
@@ -144,7 +145,7 @@ uint directionBin(vec3 d){
 }
 uint materialBin(Hit h){
 #ifdef PRISM_SPECIALIZE
-    if(h.id!=0xffffffffu && PRISM_EMITTER_WORD(11u+4u*h.id)==0u)
+    if(h.id!=0xffffffffu && !opticalBoundary(h) && PRISM_EMITTER_WORD(11u+4u*h.id)==0u)
         return materialRoughness(h.id)==0.?1u:2u;
 #endif
     return 0u;
@@ -216,7 +217,7 @@ bool startPath(ivec2 p,uint job,out uint bucket){
     wave[at+WAVE_STRIDE-2u]=coordinates.y;
     wave[at+WAVE_STRIDE-1u]=floatBitsToUint(correction);
 #endif
-    if(!ray.hit)return false;
+    if(!ray.hit || independentReceiver(ray))return false;
     writeVector(at+RESULT,vec3(0));
     wave[at+FIRST_HIT]=0u;
     Hit h=ray.surface;
@@ -351,6 +352,17 @@ bool shadeJob(uint job,int depth,out uint nextBin){
     bool found=wave[hitAddress]!=0u;
     if(found)h=loadHit(hitAddress,state.origin,state.direction);
     CameraRay ray=CameraRay(p,state.direction,found,h,0.,state.origin);
+#if defined(PRISM_MEDIA) && defined(PASS_WAVE_GENERAL)
+    // Only air-side paths enter the compact queue. Keep the medium stack
+    // local for the entire suffix once a path encounters its first interface.
+    if(found && opticalBoundary(h)){
+        PathState tail=traceFrom(ray,false,seed,seed,0x86fa14b3u,depth,
+                                state.prevNormal,state.prevBsdf,state.cone,state.throughput);
+        writeVector(at+RESULT,state.radiance+tail.radiance);
+        nextBin=0u;
+        return false;
+    }
+#endif
     bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
     writeVector(at+RESULT,state.radiance);
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
@@ -383,7 +395,7 @@ void shadeWave(){
             job=wave[SORTED+i];
             again=shadeJob(job,depth,nextBin);
         }
-        if(depth==1)enqueue(job,nextBin,again);
+        if(depth<PRISM_MAX_BOUNCES)enqueue(job,nextBin,again);
     }
 }
 #endif
