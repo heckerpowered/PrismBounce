@@ -60,7 +60,7 @@ float scatterFraction(uint id){return uintBitsToFloat(material[surfaceTable(id)+
 vec3 scatteringPath(CameraRay ray,float radius,uint stream){
     Hit h=ray.surface;
     float d=distance(ray.origin,h.point);
-#ifndef PRISM_REFERENCE
+#ifndef PRISM_VOLUME_WALK
     uint fogRng=hash(hash(stream)^0x6e624eb7u);
     FogSegment fog=fogBetween(FogViewSegment(ray.origin,ray.direction,d),ray.frontierTau,ray.pixel,false,fogRng);
 #endif
@@ -69,7 +69,7 @@ vec3 scatteringPath(CameraRay ray,float radius,uint stream){
     vec3 scattered=diffuseExit(ray,radius,subsurfaceGroup(h.triangle),hash(stream^0xa2fd1967u));
     if(dot(h.geometricNormal,-ray.direction)>0.)
         scattered+=contribution(initialWeight(stream),prismEmittedRadiance(h.id,h.uv));
-#ifdef PRISM_REFERENCE
+#ifdef PRISM_VOLUME_WALK
     // The camera free flight already survived to the diffusion entry.
     return air+transmittance*scattered;
 #else

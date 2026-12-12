@@ -6,17 +6,19 @@ import java.util.regex.Pattern;
 
 /** Launch-time choices. A legacy launch retains the original standalone estimators. */
 final class TransportSettings {
-    enum Profile { LEGACY, UNIFIED, WAVEFRONT, REFERENCE }
+    enum Profile { LEGACY, UNIFIED, WAVEFRONT, REALTIME, REFERENCE }
     enum Grid { OFF, GRID, ONION }
 
     static final Profile PROFILE = Profile.valueOf(System.getProperty("prism.transport", "legacy").toUpperCase(java.util.Locale.ROOT));
     static final boolean UNIFIED = PROFILE != Profile.LEGACY;
     static final boolean WAVEFRONT = PROFILE == Profile.WAVEFRONT;
     static final boolean REFERENCE = PROFILE == Profile.REFERENCE;
+    static final boolean REALTIME = PROFILE == Profile.REALTIME;
+    static final boolean VOLUME_WALK = REALTIME || REFERENCE;
     // Combined GI and its conditional replays start at the first secondary hit.
     static final int MAX_BOUNCES = UNIFIED ? pathLimit("maxBounces", 6, 2) : 2;
-    static final int ROULETTE_START = UNIFIED ? depth("rouletteStart", 3, 2, 65) : 3;
-    static final boolean PATH_MEDIA = REFERENCE || option("pathMedia", UNIFIED);
+    static final int ROULETTE_START = UNIFIED ? depth("rouletteStart", REALTIME ? 2 : 3, 2, 65) : 3;
+    static final boolean PATH_MEDIA = VOLUME_WALK || option("pathMedia", UNIFIED);
     static final int MAX_INTERFACES = PATH_MEDIA ? pathLimit("maxInterfaces", 16, 1) : 0;
     static final Grid GRID = Grid.valueOf(System.getProperty("prism.regir", UNIFIED ? "grid" : "off").toUpperCase(java.util.Locale.ROOT));
     static final boolean CELESTIAL = option("celestial", true);
@@ -47,7 +49,7 @@ final class TransportSettings {
     static final boolean PERSIST = option("worldReservoirs", true);
     static final boolean SPATIAL = (DI || GI || PT) && option("spatial", true);
     static final boolean NEE_AT = option("neeAT", true);
-    static final boolean F2_VCM = !REFERENCE && option("f2Vcm", UNIFIED);
+    static final boolean F2_VCM = !VOLUME_WALK && option("f2Vcm", UNIFIED);
     static final boolean MCMC = option("mcmc", false);
 
     private static final Pattern INCLUDE = Pattern.compile("(?m)^\\h*#include\\h+\"(transport/[a-z0-9_-]+\\.glsl)\"\\h*$");
@@ -55,9 +57,9 @@ final class TransportSettings {
     private TransportSettings() {}
 
     private static int pathLimit(String name, int fallback, int min) {
-        // The reference integrator advances locally, without a CPU dispatch
+        // Both volume walks advance locally, without a CPU dispatch
         // budget. Leave both path lengths to roulette unless explicitly capped.
-        if (REFERENCE && System.getProperty("prism." + name) == null) return Integer.MAX_VALUE;
+        if (VOLUME_WALK && System.getProperty("prism." + name) == null) return Integer.MAX_VALUE;
         return depth(name, fallback, min, 64);
     }
 
@@ -90,6 +92,8 @@ final class TransportSettings {
         result.append("#define PRISM_MOON_CAP ").append((float)(1 - Math.cos(Math.toRadians(MOON_RADIUS)))).append('\n');
         define(result, "PRISM_UNIFIED", UNIFIED);
         define(result, "PRISM_REFERENCE", REFERENCE);
+        define(result, "PRISM_REALTIME", REALTIME);
+        define(result, "PRISM_VOLUME_WALK", VOLUME_WALK);
         result.append("#define PRISM_MAX_BOUNCES ").append(MAX_BOUNCES).append('\n')
             .append("#define PRISM_ROULETTE_START ").append(ROULETTE_START).append('\n');
         if (PATH_MEDIA) result.append("#define PRISM_MAX_INTERFACES ").append(MAX_INTERFACES).append('\n');

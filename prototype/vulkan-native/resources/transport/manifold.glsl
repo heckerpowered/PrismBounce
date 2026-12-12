@@ -68,8 +68,9 @@ bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,inout Optical
     if(!mirrorSegment(start,wi,id,sqrt(lengthSquared),bounce,wo,beam))return false;
     float cosLight=dot(nl,-wo),lastDistance=distance(bounce,end);
     if(cosLight<=0. || !openFogSegment(bounce,wo,lastDistance))return false;
-    beam.gain*=cosLight/lengthSquared*
-        airTransmittance(start,wi,distance(start,bounce))*airTransmittance(bounce,wo,lastDistance);
+    filterAir(beam,start,wi,distance(start,bounce));
+    filterAir(beam,bounce,wo,lastDistance);
+    beam.gain*=cosLight/lengthSquared;
     return true;
 }
 
@@ -100,7 +101,8 @@ bool connectSpecularEmitter(vec3 start,vec3 end,vec3 lightNormal,uvec2 ids,
             if(projectedArea<=1.e-12 || cosLight<=0.)return false;
             float lastDistance=distance(path.last.exitPoint,end);
             if(!visibleChain(start,chain,path,lastDistance,beam))return false;
-            beam.gain*=airTransmittance(path.last.exitPoint,path.last.wo,lastDistance)*cosLight/projectedArea;
+            filterAir(beam,path.last.exitPoint,path.last.wo,lastDistance);
+            beam.gain*=cosLight/projectedArea;
             return true;
         }
         mat2 jacobian=transpose(basis)*ray.dp;
@@ -139,7 +141,10 @@ bool connectSpecularSky(vec3 p,vec3 outside,uvec2 ids,out vec3 wi,out vec3 exitP
         if(!mirrorSegment(p,wi,ids.x,sceneRayLimit(p),exitPoint,wo,beam) ||
            !openFogSegment(exitPoint,wo,sceneRayLimit(exitPoint)))return false;
         float lengthToMirror=distance(exitPoint,p);
-        beam.gain*=airTransmittance(p,wi,lengthToMirror)*cloudTransmittance(p,wi,lengthToMirror);
+        filterAir(beam,p,wi,lengthToMirror);
+#ifndef PRISM_VOLUME_WALK
+        beam.gain*=cloudTransmittance(p,wi,lengthToMirror);
+#endif
         return true;
     }
 #endif
@@ -154,11 +159,14 @@ bool connectSpecularSky(vec3 p,vec3 outside,uvec2 ids,out vec3 wi,out vec3 exitP
        !visibleChain(p,chain,path,sceneRayLimit(path.last.exitPoint),beam))return false;
     float determinantOmega=abs(dot(cross(ray.dd[0],ray.dd[1]),ray.d));
     if(determinantOmega<=1.e-9)return false;
-    beam.gain*=cloudTransmittance(p,wi,distance(p,path.first.entry))/determinantOmega;
+    beam.gain/=determinantOmega;
+#ifndef PRISM_VOLUME_WALK
+    beam.gain*=cloudTransmittance(p,wi,distance(p,path.first.entry));
     if(chain.two){
         vec3 q=path.first.exitPoint;
         beam.gain*=cloudTransmittance(q,path.first.wo,distance(q,path.last.entry));
     }
+#endif
     exitPoint=path.last.exitPoint;
     return true;
 }

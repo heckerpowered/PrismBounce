@@ -1,0 +1,132 @@
+// Components are local emitters, the solar/lunar disks, and sky. The
+// reference samples all available families. The realtime profile reserves
+// a disk sample at the first vertex, then draws one of the remaining
+// families. All subsequent vertices have one draw in total.
+//
+// Rates depend only on the receiving vertex. The continuation can recover
+// its competing light density without storing another record on the path.
+vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth){
+    bool exterior=layers.y==0u && camera.skyScale>0.;
+#ifdef PRISM_REFERENCE
+    // There is no explicit exit strategy on the reference walk.
+    exterior=exterior && layers.x==0u;
+#endif
+    uint root=material[lightTable()];
+    vec3 enabled=vec3(0);
+    if(root!=0u)enabled.x=1.;
+    if(exterior){
+        if(any(greaterThan(diskProbabilities(),vec2(0))))enabled.y=1.;
+#ifdef PRISM_SKY
+        enabled.z=1.;
+#endif
+    }
+#ifdef PRISM_REALTIME
+    float fixedDisk=depth==0?enabled.y:0.;
+    enabled.y-=fixedDisk;
+    float count=dot(enabled,vec3(1));
+    if(count>1.){
+        // Flux and directions predict the relative importance only. Every
+        // available source retains support behind a portal or refractor.
+        vec3 score=vec3(0);
+        if(enabled.x>0.)score.x=lightImportance(root,p,n);
+        if(enabled.y>0.){
+            vec3 sun=sunDirection(),moon=moonDirection();
+            bool phase=dot(n,n)==0.;
+            float day=sun.y>0.?solarIrradiance.y*(phase?1.:max(0.,dot(sun,n))):0.;
+            float night=moon.y>0.?moonIrradiance().y*(phase?1.:max(0.,dot(moon,n))):0.;
+            score.y=camera.skyScale*(day+night);
+        }
+        if(enabled.z>0.)score.z=camera.skyScale*ambientTint().y*(.5+.5*n.y);
+        float total=dot(score,vec3(1));
+        vec3 uniformRates=enabled/count;
+        enabled=total>0.?mix(score/total,uniformRates,.25):uniformRates;
+    }
+    enabled.y+=fixedDisk;
+#endif
+    return enabled;
+}
+
+vec3 selectLights(vec3 rates,uint seed){
+#ifdef PRISM_REALTIME
+    uint rng=hash(seed^0x247b623du);
+    float u=sample01(rng);
+    vec3 selected=vec3(0);
+    for(int i=0;i<3;i++){
+        if(rates[i]==1.)selected[i]=1.;
+        else if(rates[i]>0.){
+            if(u>=0. && u<rates[i])selected[i]=rates[i];
+            u-=rates[i];
+        }
+    }
+    return selected;
+#else
+    return rates;
+#endif
+}
+
+bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
+                    uint rng,out DirectSample direct){
+    if(family==0){
+        EmitterPoint light;
+        if(!sampleEmitter(p,normal,draws,light))return false;
+        return connectEmitter(w,p,normal,light,rng,direct);
+    }
+    bool fromDisk=family==1;
+    float pdf;
+    vec3 outside;
+    if(fromDisk){
+        outside=sampleCelestialDisk(rng);
+        pdf=diskPdf(outside);
+    }else outside=sampleEnvironment(p,rng,pdf);
+    if(pdf<=0. || outside.y<=0.)return false;
+    uint count=material[glassTable()];
+    if(count==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
+    float pmf=1.;
+    uvec2 planes=uvec2(0);
+    if(count>0u)planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,count,rng,pmf);
+    if(planes.x==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
+    vec3 wi;
+    OpticalFilter beam=pathFilter(w);
+    vec3 incident=distantIncident(p,outside,fromDisk,planes,wi,beam);
+    if(!any(greaterThan(incident,vec3(0))))return false;
+    incident=filterIncident(w,beam,incident);
+    direct=DirectSample(wi,incident,1./(pmf*pdf),planes.x==0u?pdf:0.);
+    return true;
+}
+
+// Share all light proposals between phase and surface events. For a
+// straight path, compare rate * conditional PDF with the continuation
+// density. Delta chains use their own discrete partition, exactly once.
+vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth,
+                  vec3 draws,uint seed){
+    vec3 n=volume?vec3(0):b.n;
+    vec3 rates=selectLights(lightRates(p,n,state.layers,depth),seed);
+    vec3 result=vec3(0);
+    for(int i=0;i<3;i++){
+        float rate=rates[i];
+        if(rate<=0.)continue;
+        uint rng=hash(seed^(0x1fa29b35u+uint(i)*0xe951acfdu));
+        PathWeight w=state.throughput;
+        DirectSample direct;
+        if(state.layers.x!=0u){
+            InteriorSample inside;
+            if(!sampleInterior(p,n,state.layers,w.hero,i,draws,rng,inside))continue;
+            filterInterior(w,p,state.layers.x,inside);
+            direct=DirectSample(inside.wi,inside.radiance,inside.scale,inside.straightPdf);
+        }else if(!sampleAirLight(w,p,n,i,draws,rng,direct))continue;
+        float phase=volume?phaseHG(dot(state.direction,direct.wi),g):1.;
+        float weight=direct.scale/rate;
+        if(depth<PRISM_MAX_BOUNCES && direct.straightPdf>0.){
+            float competitor=volume?phase:continuationPdf(p,b,direct.wi);
+            weight*=prismEmitterPowerWeight(rate*direct.straightPdf,competitor);
+        }
+        if(!volume)scatterWeight(w,b,direct.wi);
+        result+=contribution(w,direct.radiance)*(phase*weight);
+    }
+    return result;
+}
+
+vec3 volumeLighting(PathState state,vec3 p,float g,int depth,uint seed){
+    Diffuse unused=Diffuse(vec3(0),vec3(0),vec3(0),0.);
+    return walkLighting(state,p,unused,true,g,depth,sobol(seed,0x4ed134b5u),seed);
+}

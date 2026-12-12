@@ -82,6 +82,7 @@ bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,o
 struct InteriorSample {
     vec3 wi,radiance;
     float span,scale,straightPdf;
+    vec3 planet;
 };
 
 bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,vec3 draws,
@@ -95,7 +96,7 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     float cosine=-dot(light.normal,direction);
     if(cosine>0. && !shadowBlocked(p,light.p,light.normal)){
         float pdf=light.areaPdf*span*span/cosine;
-        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf);
+        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf,vec3(1));
         return true;
     }
     if(!singleLayer)return false;
@@ -106,7 +107,11 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     ExitConnection edge;
     if(!exitDirection(p,light.p,plane,outside) ||
        !connectExit(p,plane,outside,light.p,light.normal,false,edge))return false;
-    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.);
+    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.,vec3(1));
+#ifdef PRISM_VOLUME_WALK
+    vec3 q=p+edge.span*edge.wi;
+    direct.planet=finiteAirTransmission(q,outside,distance(q,light.p));
+#endif
     return true;
 }
 
@@ -137,6 +142,7 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
     bool fromDisk=proposal==1;
     float pdf=1.;
     vec3 outside=fromDisk?sampleCelestialDisk(rng):sampleEnvironment(p,rng,pdf);
+    if(fromDisk)pdf=diskPdf(outside);
     if(pdf<=0. || outside.y<=0.)return false;
     ExitPlane plane;
     float pmf;
@@ -144,18 +150,26 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
     ExitConnection edge;
     if(!connectExit(p,plane,outside,vec3(0),vec3(0),true,edge))return false;
     vec3 q=p+edge.span*edge.wi;
-    vec3 incident=fromDisk?diskLight(q,outside,true):skyLight(q,outside,false);
-    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.);
+    vec3 incident=fromDisk?diskLight(q,outside,false):skyLight(q,outside,false);
+    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.,vec3(1));
     return true;
 }
 
-vec3 interiorContribution(PathWeight w,vec3 p,uint region,InteriorSample direct,float pdf){
-    float scale=direct.scale;
-    if(direct.straightPdf>0. && pdf>0.)scale*=prismEmitterPowerWeight(direct.straightPdf,pdf);
+void filterInterior(inout PathWeight w,vec3 p,uint region,InteriorSample direct){
+#ifdef PRISM_VOLUME_WALK
+    attenuate(w,direct.planet);
+#endif
 #ifdef PRISM_SPECTRAL
     if(direct.straightPdf==0. && mediumDispersion(region)>0.)isolateHero(w);
 #endif
     float span=densityLength(region,p,direct.wi,direct.span);
     absorbSegment(w,region,span);
-    return contribution(w,direct.radiance)*(scale*exp(-mediumScattering(region)*span));
+    w.beta*=exp(-mediumScattering(region)*span);
+}
+
+vec3 interiorContribution(PathWeight w,vec3 p,uint region,InteriorSample direct,float pdf){
+    float scale=direct.scale;
+    if(direct.straightPdf>0. && pdf>0.)scale*=prismEmitterPowerWeight(direct.straightPdf,pdf);
+    filterInterior(w,p,region,direct);
+    return contribution(w,direct.radiance)*scale;
 }

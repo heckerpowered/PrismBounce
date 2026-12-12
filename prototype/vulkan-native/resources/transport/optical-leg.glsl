@@ -101,7 +101,7 @@ bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,
         if(leg.manifold)leg.planes[leg.count]=glassPlaneId(h.triangle);
     }
     leg.count++;
-#ifdef PRISM_REFERENCE
+#ifdef PRISM_VOLUME_WALK
     // Even a lossless closed TIR orbit must be able to terminate.
     if(n1!=n2 && !surviveBounce(state.throughput,state.etaScale,leg.interfaces,hash(rng^uint(leg.count))))return false;
 #endif
@@ -146,6 +146,9 @@ bool scatterInVolume(inout PathState state,float span,int depth,uint seed){
     vec3 p=state.origin+span*state.direction;
     advanceCone(state.cone,span);
     bool continuation=depth<PRISM_MAX_BOUNCES;
+#ifdef PRISM_VOLUME_WALK
+    state.radiance+=volumeLighting(state,p,g,depth,seed);
+#else
     uint lighting=hash(seed^0xb73e4825u);
     vec3 draws=sobol(seed,0xd74825a3u);
     for(int i=0;i<interiorProposals(state.layers);i++){
@@ -154,6 +157,7 @@ bool scatterInVolume(inout PathState state,float span,int depth,uint seed){
         float phase=phaseHG(dot(state.direction,direct.wi),g);
         state.radiance+=phase*interiorContribution(state.throughput,p,region,direct,continuation?phase:0.);
     }
+#endif
     if(!continuation || !surviveBounce(state.throughput,state.etaScale,depth+1,seed))return false;
     uint rng=hash(seed^0xc926d31bu);
     scatterPhase(state,p,g,rng);
@@ -162,77 +166,59 @@ bool scatterInVolume(inout PathState state,float span,int depth,uint seed){
 
 const int endOfPath=0,surfaceOrSky=1,scatteredInVolume=2;
 
-#ifdef PRISM_REFERENCE
+#ifdef PRISM_VOLUME_WALK
+// Independent free flights in the exponential ground fog and the captured
+// voxel cloud field. Taking the first collision gives the product of the
+// two survival probabilities on every finite edge and on escape.
 const float fogAnisotropy=.37;
+const float cloudAnisotropy=.82;
+const float cloudSingleScatterAlbedo=1.;
 
-float airOpticalSample(uint seed){
-    uint rng=hash(seed^0x6592b74au);
-    return scatteringDistance(1.,rng);
-}
+struct AirFlight {
+    float extent;
+    bool scatter,cloud;
+};
 
-// The reference proposal always samples a straight, visible endpoint.
-// Its ordinary continuation has the same phase PDF on a hit or escape.
-vec3 fogDirect(PathWeight w,vec3 p,vec3 forward,bool continuation,uint seed){
-    uint rng=hash(seed^0x12e987bfu);
-    vec3 light=vec3(0);
-    if(camera.skyScale>0.){
-        vec3 wi;
-        vec3 disk=sampleCelestialDisk(rng);
-        vec3 diskValue=evaluateDistant(p,disk,true,uvec2(0),wi);
-        float diskPhase=phaseHG(dot(forward,disk),fogAnisotropy);
-        float diskMis=continuation?prismEmitterPowerWeight(1.,diskRelativePdf(disk,diskPhase)):1.;
-        light+=contribution(w,diskValue)*(diskPhase*diskMis);
-#ifdef PRISM_SKY
-        float pdf;
-        vec3 sky=sampleEnvironment(p,rng,pdf);
-        if(pdf>0.){
-            float phase=phaseHG(dot(forward,sky),fogAnisotropy);
-            float mis=continuation?prismEmitterPowerWeight(pdf,phase):1.;
-            vec3 radiance=evaluateDistant(p,sky,false,uvec2(0),wi);
-            light+=contribution(w,radiance)*(phase*mis/pdf);
+AirFlight sampleAirFlight(vec3 p,vec3 d,bool hit,float span,uint seed){
+    uint fogRng=hash(seed^0x6592b74au);
+    float tau=scatteringDistance(1.,fogRng);
+    float column=hit?fogOpticalDepth(p,d,span):airOpticalDepthToSky(p,d);
+    bool fog=tau<column;
+    float limit=hit?span:1.e30;
+    float extent=fog?interactionDistance(FogViewSegment(p,d,limit),tau):limit;
+    vec2 interval=cloudInterval(p,d,extent);
+    if(interval.x<interval.y){
+        uint cloudRng=hash(seed^0x1586f0efu);
+        float target=scatteringDistance(1.,cloudRng);
+        for(int i=0;i<208 && interval.x<interval.y;i++){
+            float start=interval.x;
+            float cellTau=cloudStep(p,d,interval);
+            if(target<cellTau)return AirFlight(mix(start,interval.x,target/cellTau),true,true);
+            target-=cellTau;
         }
-#endif
     }
-    EmitterPoint emitter;
-    if(!sampleEmitter(p,vec3(0),sobol(seed,0x4ed134b5u),emitter))return light;
-    vec3 d=emitter.p-p;
-    float span=length(d);
-    if(span<=1.e-6)return light;
-    vec3 wi=d/span;
-    float cosine=-dot(wi,emitter.normal);
-    if(cosine<=0. || shadowBlocked(p,emitter.p,emitter.normal))return light;
-    float pdf=emitter.areaPdf*span*span/cosine;
-    float phase=phaseHG(dot(forward,wi),fogAnisotropy);
-    float mis=continuation?prismEmitterPowerWeight(pdf,phase):1.;
-    vec3 planet;
-    aerialPerspective(p,wi,span,planet);
-    attenuate(w,planet);
-    return light+contribution(w,emitter.radiance)*(phase*mis*airTransmittance(p,wi,span)/pdf);
+    return AirFlight(extent,fog,false);
 }
 
-// Invert the integrated exponential height profile. Survival already
-// supplies Beer attenuation. Adding fogBetween() here would count both
-// extinction and single scattering twice. Planetary air stays separate.
+// Planetary air is integrated only up to the selected event or opaque
+// endpoint. SkyView already includes the full atmosphere on an escape.
 int sampleAir(inout PathState state,bool hit,float span,int depth,uint seed){
     vec3 origin=state.origin,direction=state.direction;
-    float tau=airOpticalSample(seed);
-    FogViewSegment view=FogViewSegment(origin,direction,hit?span:1.e12);
-    bool scatter=tau<fogOpticalDepth(origin,direction,view.extent);
-    if(!scatter && !hit)return surfaceOrSky;
-    float extent=scatter?interactionDistance(view,tau):span;
+    AirFlight flight=sampleAirFlight(origin,direction,hit,span,seed);
+    if(!flight.scatter && !hit)return surfaceOrSky;
     vec3 planet;
-    vec3 sky=aerialPerspective(origin,direction,extent,planet);
+    vec3 sky=aerialPerspective(origin,direction,flight.extent,planet);
     state.radiance+=contribution(state.throughput,sky);
     attenuate(state.throughput,planet);
-    if(!scatter)return surfaceOrSky;
-    vec3 p=origin+extent*direction;
-    state.throughput.beta*=fogSingleScatterAlbedo;
-    bool continuation=depth<PRISM_MAX_BOUNCES;
-    state.radiance+=fogDirect(state.throughput,p,direction,continuation,seed);
-    if(!continuation || !surviveBounce(state.throughput,state.etaScale,depth+1,seed))return endOfPath;
-    advanceCone(state.cone,extent);
+    if(!flight.scatter)return surfaceOrSky;
+    vec3 p=origin+flight.extent*direction;
+    float g=flight.cloud?cloudAnisotropy:fogAnisotropy;
+    state.throughput.beta*=flight.cloud?cloudSingleScatterAlbedo:fogSingleScatterAlbedo;
+    state.radiance+=volumeLighting(state,p,g,depth,seed);
+    if(depth>=PRISM_MAX_BOUNCES || !surviveBounce(state.throughput,state.etaScale,depth+1,seed))return endOfPath;
+    advanceCone(state.cone,flight.extent);
     uint rng=hash(seed^0x53718bf7u);
-    scatterPhase(state,p,fogAnisotropy,rng);
+    scatterPhase(state,p,g,rng);
     return scatteredInVolume;
 }
 #endif
@@ -256,7 +242,7 @@ int followInterfaces(inout PathState state,inout CameraRay ray,inout OpticalLeg 
                 return scatterInVolume(state,flight,depth,seed)?scatteredInVolume:endOfPath;
         }else{
             uint segmentSeed=i==0?seed:hash(seed^uint(i)*0x8d71c20bu);
-#ifdef PRISM_REFERENCE
+#ifdef PRISM_VOLUME_WALK
             int event=sampleAir(state,ray.hit,span,depth,segmentSeed);
             if(event!=surfaceOrSky)return event;
 #else
