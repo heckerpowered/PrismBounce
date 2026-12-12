@@ -1617,7 +1617,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 #ifdef SHARC_QUERY
     if(depth>0){
         vec3 cached;
-        if(prismSharcQuery(h,eye,rng,cached)){
+        if(prismSharcQuery(h,eye,cached)){
             state.radiance+=contribution(state.throughput,cached);
             return false;
         }

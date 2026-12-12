@@ -12,7 +12,7 @@ final class SharcCache implements AutoCloseable {
     private static final int SLOTS=1<<Math.clamp(Integer.getInteger("prism.sharc.log2",18),16,23);
     private record Buffer(long id,long mem,long address,long bytes) {}
     private final VkDevice device;
-    private final Buffer keys,accum,resolved,addresses,counters;
+    private final Buffer keys,accum,resolved,addresses;
     private final long update,resolve;
     private final ArrayList<Buffer> buffers=new ArrayList<>();
     @FunctionalInterface interface Compiler { long compile(String source,String name); }
@@ -25,7 +25,6 @@ final class SharcCache implements AutoCloseable {
             accum=allocate(s,SLOTS*16L,true,false);
             resolved=allocate(s,SLOTS*16L,true,false);
             addresses=allocate(s,32,false,true);
-            counters=allocate(s,800,false,true);
             var pointer=s.mallocPointer(1);
             PrimaryCompute.check(vkMapMemory(device,addresses.mem(),0,addresses.bytes(),0,pointer),"SHaRC address map");
             MemoryUtil.memByteBuffer(pointer.get(0),32).putLong(keys.address()).putLong(accum.address())
@@ -69,24 +68,17 @@ final class SharcCache implements AutoCloseable {
             throw failure;
         }
     }
-    void descriptors(MemoryStack s,VkWriteDescriptorSet.Buffer writes,long set, int offset) {
-        Buffer[] values={addresses,counters};
-        for(int i=0;i<2;i++){
-            var value=values[i];
-            var info=VkDescriptorBufferInfo.calloc(1,s);
-            info.get(0).buffer(value.id()).offset(0).range(value.bytes());
-            writes.get(offset+i).sType$Default().dstSet(set).dstBinding(i==0?SharcSources.ADDRESS_BINDING:SharcSources.COUNTER_BINDING)
-                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
-        }
+    void writeAddressDescriptor(MemoryStack s,VkWriteDescriptorSet write,long set) {
+        var info=VkDescriptorBufferInfo.calloc(1,s);
+        info.get(0).buffer(addresses.id()).offset(0).range(addresses.bytes());
+        write.sType$Default().dstSet(set).dstBinding(SharcSources.ADDRESS_BINDING)
+            .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
     }
     void record(VkCommandBuffer cmd,int width,int height,String resetReason,int consumers) {
         if(resetReason!=null){
             memory(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
             for(var buf:List.of(keys,accum,resolved))vkCmdFillBuffer(cmd,buf.id(),0,buf.bytes(),0);
-            if(frame==0){
-                vkCmdFillBuffer(cmd,counters.id(),0,counters.bytes(),0);
-            }
             System.out.printf("PRISM_SHARC_RESET frame=%d reason=%s%n",frame+1,resetReason);
         }
         memory(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

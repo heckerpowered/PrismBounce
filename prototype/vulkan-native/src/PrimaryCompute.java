@@ -139,11 +139,17 @@ final class PrimaryCompute implements AutoCloseable {
             transport = reservoirs.combined() ? new TransportPasses(device,width,height,reservoirs.tileSize(),map[emission+3],maxRange,this::storageBuffer) : null;
             var extra=photo!=null?photo.storage():transport!=null?transport.storage():java.util.List.<TransportPasses.Storage>of();
             int cacheIndex=historyIndex+1+extra.size();
-            int bindingCount=cacheIndex+(sdk==null?0:2);
-            int storageCount=bindingCount-(1+guide.length)-(hardware==null?0:1);
-            if(storageCount>deviceProps.limits().maxPerStageDescriptorStorageBuffers() ||
-                storageCount>deviceProps.limits().maxDescriptorSetStorageBuffers())
+            int storageCount=cacheIndex-(1+guide.length)-(hardware==null?0:1);
+            int storageLimit=Math.min(deviceProps.limits().maxPerStageDescriptorStorageBuffers(),
+                deviceProps.limits().maxDescriptorSetStorageBuffers());
+            if(storageCount>storageLimit)
                 throw new IllegalArgumentException("Too many storage buffers for the selected transport profile");
+            if(sdk!=null && storageCount==storageLimit){
+                System.out.println("PRISM_SHARC_DISABLED reason=descriptor-limit");
+                sdk=null;
+            }
+            int bindingCount=cacheIndex+(sdk==null?0:1);
+            if(sdk!=null)storageCount++;
             long historyBytes = reservoirs.bytes();
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
@@ -167,7 +173,7 @@ final class PrimaryCompute implements AutoCloseable {
                 .descriptorCount(1).stageFlags(shaderStage);
             for(int i=0;i<extra.size();i++)bindings.get(historyIndex+1+i).binding(extra.get(i).binding())
                 .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
-            if(sdk!=null)for(int i=0;i<2;i++)bindings.get(cacheIndex+i).binding(SharcSources.ADDRESS_BINDING+i)
+            if(sdk!=null)bindings.get(cacheIndex).binding(SharcSources.ADDRESS_BINDING)
                 .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).stageFlags(shaderStage);
             check(vkCreateDescriptorSetLayout(device,VkDescriptorSetLayoutCreateInfo.calloc(s).sType$Default().pBindings(bindings),null,out),"descriptor layout");
             layout=out.get(0);
@@ -180,7 +186,7 @@ final class PrimaryCompute implements AutoCloseable {
             handles.add(()->vkDestroyPipelineLayout(device,pipelineLayout,null));
             lightTree=!capturing && TransportSettings.GPU_LIGHT_TREE && map[emission+3]>0 ?
                 new GpuLightTree(map[emission+3],this::computePass) : null;
-            pipeline=compile(s,sdk);
+            pipeline=compileWithOptionalCache(s,sdk);
             if(rayGen!=null)handles.add(rayGen::close);
             else handles.add(()->vkDestroyPipeline(device,pipeline,null));
             var sizes=VkDescriptorPoolSize.calloc(hardware==null?2:3,s);
@@ -199,7 +205,7 @@ final class PrimaryCompute implements AutoCloseable {
             var buffer=VkDescriptorBufferInfo.calloc(1,s);
             buffer.get(0).buffer(voxels).offset(0).range(bytes);
             var probeInfo=VkDescriptorBufferInfo.calloc(1,s);probeInfo.get(0).buffer(probe).offset(0).range(PROBE_BYTES);
-            var writes=VkWriteDescriptorSet.calloc(bindingCount,s);
+            var writes=VkWriteDescriptorSet.calloc(cacheIndex+(sharc==null?0:1),s);
             writes.get(0).sType$Default().dstSet(set).dstBinding(0).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1).pImageInfo(texture);
             writes.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(buffer);
             writes.get(2).sType$Default().dstSet(set).dstBinding(2).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(probeInfo);
@@ -232,7 +238,7 @@ final class PrimaryCompute implements AutoCloseable {
                 writes.get(historyIndex+1+i).sType$Default().dstSet(set).dstBinding(storage.binding())
                     .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(info);
             }
-            if(sharc!=null)sharc.descriptors(s,writes,set,cacheIndex);
+            if(sharc!=null)sharc.writeAddressDescriptor(s,writes.get(cacheIndex),set);
             vkUpdateDescriptorSets(device,writes,null);
             if(!capturing)System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
         }catch(Exception | Error failure){
@@ -302,6 +308,28 @@ final class PrimaryCompute implements AutoCloseable {
             long handle=compileModule(s,source,name,true,false);
             handles.add(()->vkDestroyPipeline(device,handle,null));
             return handle;
+        }
+    }
+
+    private long compileWithOptionalCache(MemoryStack s,String sdk) throws Exception {
+        if(sdk==null)return compile(s,null);
+        // This attempt owns only the cache and pipelines created after the
+        // checkpoint. No commands have been submitted. The second set of
+        // shaders has no static reference to the reserved cache binding.
+        int checkpoint=handles.size();
+        try(var attempt=MemoryStack.stackPush()){
+            return compile(attempt,sdk);
+        }catch(Exception failure){
+            if(failure instanceof VulkanFailure vk && vk.result==VK_ERROR_DEVICE_LOST)throw failure;
+            releaseHandlesAfter(checkpoint);
+            sharc=null;
+            System.out.printf("PRISM_SHARC_DISABLED reason=pipeline-or-allocation detail=%s%n",failure.getMessage());
+            try {
+                return compile(s,null);
+            }catch(Exception retry){
+                retry.addSuppressed(failure);
+                throw retry;
+            }
         }
     }
 
@@ -481,9 +509,11 @@ final class PrimaryCompute implements AutoCloseable {
         return new Attachment(g.view(),g.image(),g.format());
     }
     void waitIdle(){check(vkDeviceWaitIdle(device),"wait for native renderer");}
+    private void releaseHandlesAfter(int checkpoint){
+        while(handles.size()>checkpoint)handles.removeLast().run();
+    }
     public void close(){
-        for(int i=handles.size()-1;i>=0;i--)handles.get(i).run();
-        handles.clear();
+        releaseHandlesAfter(0);
         for(long handle:memoryHandles)vkFreeMemory(device,handle,null);
         memoryHandles.clear();
     }

@@ -74,8 +74,6 @@ void main(){
             }
         }
         if(!SharcUpdateHit(params,state,SharcHitData(h.point,h.normal),light,0.))return;
-        if(depth==0 && camera.seed<=50u && ((camera.seed+rng)&63u)==0u)
-            atomicAdd(sharcStats.counts[prismSharcFrameSlot()].z,1u);
         if(!found)return;
         SharcSetThroughput(state,beta);
         scatterCone(cone,bsdf.roughness);

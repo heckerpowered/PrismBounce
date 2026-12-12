@@ -5,9 +5,6 @@ layout(std430, set=0, binding=15) readonly buffer PrismSharcAddresses {
     uint64_t resolved;
     uint capacity;
 } sharcCache;
-layout(std430, set=0, binding=16) buffer PrismSharcCounters {
-    uvec4 counts[];
-} sharcStats;
 
 SharcParameters prismSharcParameters() {
     SharcParameters p;
@@ -25,17 +22,10 @@ bool prismSharcEligible(SharcParameters p, Hit hit, vec3 incomingOrigin) {
     uint level = HashGridGetLevel(hit.point, p.hashGridParameters);
     return distance(incomingOrigin, hit.point) > 2. * HashGridGetVoxelSize(level, p.hashGridParameters);
 }
-uint prismSharcFrameSlot() {
-    return min(camera.seed - 1u, 49u);
-}
 #if SHARC_QUERY
-bool prismSharcQuery(Hit hit, vec3 incomingOrigin, uint rng, out vec3 radiance) {
+bool prismSharcQuery(Hit hit, vec3 incomingOrigin, out vec3 radiance) {
     SharcParameters p = prismSharcParameters();
     if (!prismSharcEligible(p, hit, incomingOrigin)) return false;
-    bool count = camera.seed <= 50u && ((camera.seed + rng) & 63u) == 0u;
-    if (count) atomicAdd(sharcStats.counts[prismSharcFrameSlot()].y, 1u);
-    if (!SharcGetCachedRadiance(p, SharcHitData(hit.point, hit.normal), radiance, false)) return false;
-    if (count) atomicAdd(sharcStats.counts[prismSharcFrameSlot()].x, 1u);
-    return true;
+    return SharcGetCachedRadiance(p, SharcHitData(hit.point, hit.normal), radiance, false);
 }
 #endif

@@ -13,7 +13,6 @@ import java.util.regex.Pattern;
 final class SharcSources {
     static final String SDK_REVISION = "4e21b585c33c83d723ca9a1e11bbb1090d145793";
     static final int ADDRESS_BINDING = 15;
-    static final int COUNTER_BINDING = 16;
     private static final Map<String, String> HEADER_HASHES = Map.of(
         "HashGridCommon.h", "74585a8af1eee32c90c9f56ef0db5d50ca8929ac4d1fbc093ea8664957b02334",
         "HashGridTypes.h", "f5a04ff7f7a511cb8ccd7150fdf39e689f10afa4c0c355982ef52f6859e9340f",

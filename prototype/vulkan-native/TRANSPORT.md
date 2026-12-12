@@ -172,7 +172,10 @@ For optional SHaRC, obtain the [pinned NVIDIA SDK](https://github.com/NVIDIA-RTX
 under its license. Launch with `-Dprism.sharc=true -Dprism.sharc.sdk=C:\SDK\SHARC`.
 The directory must contain `include\SharcCommon.h` and its companion headers.
 The loader checks the five header hashes after normalizing line endings. The SDK
-is external to the JAR. Missing SDK data or device support leaves ordinary paths active.
+is external to the JAR. Missing SDK data, device support or descriptor space
+leaves ordinary paths active. If cache allocation or a cache shader fails,
+the renderer frees the partial resources and retries the same traversal
+and dispatch without SHaRC. A lost Vulkan device still stops rendering.
 
 The renderer updates one independent path per 5×5 block, resolves entries, and
 queries the cache on sufficiently long, non-emitting opaque secondary hits.
