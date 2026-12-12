@@ -174,9 +174,14 @@ map, and releases them after the graphics fence for the final readback.
 
 Both `prism.rt.compact` and `prism.rt.opacity` select conventional KHR triangle BLAS/TLAS
 in place of the default CLAS/PTLAS request. Compaction waits for the renderer's build
-fence, copies only smaller BLAS, rebuilds TLAS and retires the old allocations on the
-copy frame's fence. Look for `PRISM_BLAS_COMPACT` after several frames. It uses
-synchronous RR. Peak allocation includes source and destination BLAS during the copy.
+fence, repacks pages with smaller total storage, rebuilds the TLAS and retires
+the old pages on the copy frame's fence. Adjacent BLAS share buffers with
+256-byte aligned offsets. Compaction copies at most one batch of pages per
+completed graphics fence. Set `-Dprism.rt.compactMiB=64` to bound destination
+storage per batch in MiB. An individual BLAS too large for this budget keeps
+its original storage. Look for `PRISM_BLAS_COMPACT` and `remaining=0`.
+This uses synchronous RR. Static build inputs are released after the build
+fence and scratch storage after the final copy fence.
 
 For OMM run `python prepare_ray_layout.py CAPTURE_DIR CLEAN_SCENE_DIR --opacity-level 5`
 using the original section packets and a scene copy without ray metadata. This generates
