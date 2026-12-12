@@ -1,4 +1,9 @@
 // Portsmouth, Kutz & Hill (JCGT 2025), energy compensation and fitted CLTC.
+#ifdef PASS_WAVE_LAMBERT
+// This pipeline only receives non-emitting, zero-roughness diffuse materials.
+#undef PRISM_EON
+#undef PRISM_CLTC
+#endif
 const float invPi=.3183098861837907;
 const float twoPi=6.283185307179586;
 struct Diffuse { vec3 n,wo,rho; float roughness; };

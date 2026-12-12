@@ -435,11 +435,11 @@ bool trace(vec3 origin,vec3 direction,float maxDistance,out Hit hit){
     float worldY;
     if(terrainHit(origin,direction,1.e-6,nativeHit?h.t:maxDistance,field,worldY)){
         hit=Hit(origin+direction*field.t,field.normal,PrismMaterialSample(farAlbedo(worldY),1.,0,0u,0u),
-            0xffffffffu,0xfffffffeu,vec2(0),field.normal,vec2(0));
+            0xffffffffu,0xfffffffeu,vec2(0),field.normal,vec2(worldY,0));
         return true;
     }
     if(!nativeHit)return false;
-#ifdef PASS_VISIBILITY
+#if defined(PASS_VISIBILITY) || defined(PASS_WAVE_TRACE)
     PrismMaterialSample nativeColor=PrismMaterialSample(vec3(0),1.,0,0u,0u);
 #else
     PrismMaterialSample nativeColor=prismSampleNativeMaterial(h.materialId,h.uv);
@@ -1531,90 +1531,117 @@ vec3 escapedLight(vec3 eye,vec3 direction,float bsdfPdf,bool primary){
 
 // PRISM_CACHE_DECLARATIONS
 
+struct PathState {
+    vec3 origin,direction,prevNormal;
+    float prevBsdf;
+    RayCone cone;
+    PathWeight throughput;
+    vec3 radiance;
+};
+
+// Both scheduling modes advance the same estimator by one segment. The hit
+// and its material are consumed here and are never part of the next ray.
+bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
+                  uint stream,uint index,uint scrambleSeed,int depth){
+    vec3 eye=state.origin,direction=state.direction;
+    Hit h=primary.surface;
+    bool hasHit=primary.hit;
+    float segmentLength=hasHit ? distance(eye,h.point) : sceneRayLimit(eye);
+    uint rng=hash(stream+uint(depth)*0x9e3779b9u);
+    uint fogRng=hash(rng^0x6e624eb7u);
+    FogSegment air=fogBetween(FogViewSegment(eye,direction,segmentLength),depth==0 ? primary.frontierTau : 0.,primary.pixel,firstSample && camera.restirMode<0 && depth==0,fogRng);
+    state.radiance+=contribution(state.throughput,air.addedRadiance);
+    state.throughput.beta*=air.transmittance;
+    if(hasHit){
+        vec3 transmittance;
+        state.radiance+=contribution(state.throughput,aerialPerspective(eye,direction,segmentLength,transmittance));
+        attenuate(state.throughput,transmittance);
+    }
+    if (!hasHit) {
+        state.radiance+=contribution(state.throughput,escapedLight(eye,direction,state.prevBsdf,depth==0));
+        return false;
+    }
+#ifdef PRISM_SER
+    // Preserve triangle and barycentrics only across the scheduling point.
+    // Position, material and differential geometry are recovered afterwards.
+    if(h.triangle<PRISM_MESH_WORD(2u))h=reorderSurface(h.triangle,h.bary,direction);
+#endif
+#ifdef SHARC_QUERY
+    if(depth>0){
+        vec3 cached;
+        if(prismSharcQuery(h,eye,rng,cached)){
+            state.radiance+=contribution(state.throughput,cached);
+            return false;
+        }
+    }
+#endif
+    uint dimension=scrambleSeed+uint(depth)*8u;
+    advanceCone(state.cone,segmentLength);
+#ifdef PASS_WAVE_LAMBERT
+    Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,state.cone),0.);
+#else
+    Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,state.cone),materialRoughness(h.id));
+#endif
+#if !defined(PASS_WAVE_LAMBERT) && !defined(PASS_WAVE_ROUGH)
+    float cosLight=max(0.,dot(h.geometricNormal,-direction));
+    if (cosLight>0. && h.triangle<PRISM_MESH_WORD(2u)) {
+        vec3 le=prismEmittedRadiance(h.id,h.uv);
+        // Camera traversal skips translucent panes. A straight BSDF hit
+        // through glass would duplicate the explicit refracted connection.
+        if (depth>0 && any(greaterThan(le,vec3(0))) && crossesGlass(eye,direction,segmentLength)) le=vec3(0);
+        vec3 segment=h.point-eye;
+        float pLight=0.;
+        if(depth>0 && any(greaterThan(le,vec3(0))))
+            pLight=lightAreaPdf(h.triangle,h.uv,h.point,eye,state.prevNormal)*dot(segment,segment)/cosLight;
+        state.radiance+=contribution(state.throughput,le)*(depth==0 ? 1. : prismEmitterPowerWeight(state.prevBsdf,pLight));
+    }
+#endif
+    {
+        uint skyRng=hash(rng^0x7cf88127u);
+        state.radiance+=contribution(state.throughput,skyEstimate(surfaceOrigin(h),bsdf,depth<2,skyRng));
+        uint solarRng=hash(rng^0x971d9c87u);
+        vec3 wi;
+        vec3 outside=sampleSun(solarRng);
+        if(dot(outside,h.normal)>0. || material[glassTable()]>=2u){
+            vec3 sun=distantLight(surfaceOrigin(h),outside,true,solarRng,wi);
+            PathWeight solarWeight=state.throughput;
+            attenuate(solarWeight,reflected(bsdf,wi));
+            state.radiance+=contribution(solarWeight,sun);
+        }
+    }
+    if (depth<2 && PRISM_EMITTER_WORD(3u)>0u) {
+        vec3 draws=sobol(index,dimension);
+        bool reuse=firstSample && depth==0 && camera.restirMode>2 && camera.restirMode<=4;
+        state.radiance+=contribution(state.throughput,directLighting(primary,h,bsdf,draws,rng,reuse));
+    }
+    if(depth==2)return false;
+    state.prevNormal=h.normal;
+    eye=surfaceOrigin(h);
+    direction=continuationSample(eye,bsdf,sobol(index,dimension+4u).xy);
+    state.prevBsdf=continuationPdf(eye,bsdf,direction);
+    if(state.prevBsdf<=0.)return false;
+    attenuate(state.throughput,reflected(bsdf,direction));
+    state.throughput.beta/=state.prevBsdf;
+    scatterCone(state.cone,bsdf.roughness);
+    state.origin=eye;
+    state.direction=direction;
+    return true;
+}
+
 // One primary-sample-space point drives all light proposals, medium points,
 // interface choices and bounce directions. Camera jitter stays at the receiver.
 vec3 traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
                int firstDepth,vec3 prevNormal,float prevBsdf,RayCone cone,PathWeight throughput) {
-    vec3 eye=primary.origin, direction=primary.direction;
-    vec3 radiance=vec3(0),prevPoint=eye;
-    Hit h=primary.surface;
-    bool hasHit=primary.hit;
-    for (int depth=firstDepth;depth<3;depth++) {
-        if (depth>firstDepth) hasHit=trace(eye,direction,sceneRayLimit(eye),h);
-        float segmentLength=hasHit ? distance(eye,h.point) : sceneRayLimit(eye);
-        uint rng=hash(stream+uint(depth)*0x9e3779b9u);
-        uint dimension=scrambleSeed+uint(depth)*8u;
-        uint fogRng=hash(rng^0x6e624eb7u);
-        FogSegment air=fogBetween(FogViewSegment(eye,direction,segmentLength),depth==0 ? primary.frontierTau : 0.,primary.pixel,firstSample && camera.restirMode<0 && depth==0,fogRng);
-        radiance+=contribution(throughput,air.addedRadiance);
-        throughput.beta*=air.transmittance;
-        if(hasHit){
-            vec3 transmittance;
-            radiance+=contribution(throughput,aerialPerspective(eye,direction,segmentLength,transmittance));
-            attenuate(throughput,transmittance);
+    PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,vec3(0));
+    for(int depth=firstDepth;depth<3;depth++){
+        if(depth>firstDepth){
+            primary.hit=trace(state.origin,state.direction,sceneRayLimit(state.origin),primary.surface);
+            primary.direction=state.direction;
+            primary.origin=state.origin;
         }
-        if (!hasHit) {
-            radiance+=contribution(throughput,escapedLight(eye,direction,prevBsdf,depth==0));
-            break;
-        }
-#ifdef PRISM_SER
-        // Preserve triangle and barycentrics only across the scheduling point.
-        // Position, material and differential geometry are recovered afterwards.
-        if(h.triangle<PRISM_MESH_WORD(2u))h=reorderSurface(h.triangle,h.bary,direction);
-#endif
-#ifdef SHARC_QUERY
-        if(depth>0){
-            vec3 cached;
-            if(prismSharcQuery(h,eye,rng,cached)){
-                radiance+=contribution(throughput,cached);
-                break;
-            }
-        }
-#endif
-        advanceCone(cone,segmentLength);
-        Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,cone),materialRoughness(h.id));
-        float cosLight=max(0.,dot(h.geometricNormal,-direction));
-        if (cosLight>0. && h.triangle<PRISM_MESH_WORD(2u)) {
-            vec3 le=prismEmittedRadiance(h.id,h.uv);
-            // Camera traversal skips translucent panes. A straight BSDF hit
-            // through glass would duplicate the explicit refracted connection.
-            if (depth>0 && any(greaterThan(le,vec3(0))) && crossesGlass(eye,direction,segmentLength)) le=vec3(0);
-            vec3 segment=h.point-prevPoint;
-            float pLight=0.;
-            if(depth>0 && any(greaterThan(le,vec3(0))))
-                pLight=lightAreaPdf(h.triangle,h.uv,h.point,prevPoint,prevNormal)*dot(segment,segment)/cosLight;
-            radiance+=contribution(throughput,le)*(depth==0 ? 1. : prismEmitterPowerWeight(prevBsdf,pLight));
-        }
-        {
-            uint skyRng=hash(rng^0x7cf88127u);
-            radiance+=contribution(throughput,skyEstimate(surfaceOrigin(h),bsdf,depth<2,skyRng));
-            uint solarRng=hash(rng^0x971d9c87u);
-            vec3 wi;
-            vec3 outside=sampleSun(solarRng);
-            if(dot(outside,h.normal)>0. || material[glassTable()]>=2u){
-                vec3 sun=distantLight(surfaceOrigin(h),outside,true,solarRng,wi);
-                PathWeight solarWeight=throughput;
-                attenuate(solarWeight,reflected(bsdf,wi));
-                radiance+=contribution(solarWeight,sun);
-            }
-        }
-        if (depth<2 && PRISM_EMITTER_WORD(3u)>0u) {
-            vec3 draws=sobol(index,dimension);
-            bool reuse=firstSample && depth==0 && camera.restirMode>2 && camera.restirMode<=4;
-            radiance+=contribution(throughput,directLighting(primary,h,bsdf,draws,rng,reuse));
-        }
-        if(depth==2)break;
-        prevNormal=h.normal;
-        prevPoint=surfaceOrigin(h);
-        eye=prevPoint;
-        direction=continuationSample(eye,bsdf,sobol(index,dimension+4u).xy);
-        prevBsdf=continuationPdf(eye,bsdf,direction);
-        if(prevBsdf<=0.)break;
-        attenuate(throughput,reflected(bsdf,direction));
-        throughput.beta/=prevBsdf;
-        scatterCone(cone,bsdf.roughness);
+        if(!shadeSegment(state,primary,firstSample,stream,index,scrambleSeed,depth))break;
     }
-    return radiance;
+    return state.radiance;
 }
 
 vec3 tracePath(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed){
@@ -1749,10 +1776,23 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #include "transport/direct.glsl"
 #include "transport/indirect.glsl"
 #include "transport/camera.glsl"
+#ifdef PRISM_WAVE
+#include "transport/wavefront.glsl"
+#endif
 #include "transport/combined.glsl"
 #endif
 
-#if defined(PASS_VISIBILITY)
+#if defined(PASS_WAVE_INITIAL)
+void main(){startWave();}
+#elif defined(PASS_WAVE_RAY_OFFSETS) || defined(PASS_WAVE_MATERIAL_OFFSETS)
+void main(){if(gl_LocalInvocationIndex==0u)waveOffsets();}
+#elif defined(PASS_WAVE_SCATTER)
+void main(){scatterWave();}
+#elif defined(PASS_WAVE_TRACE)
+void main(){traceWave();}
+#elif defined(PASS_WAVE_GENERAL) || defined(PASS_WAVE_LAMBERT) || defined(PASS_WAVE_ROUGH)
+void main(){shadeWave();}
+#elif defined(PASS_VISIBILITY)
 void main(){visibilityPass();}
 #elif defined(PASS_PREPARE)
 void main(){preparePass(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);}
@@ -1775,6 +1815,9 @@ void main(){
 #else
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
 #endif
+#endif
+#ifdef PRISM_WAVE
+    p.y+=int(wave[0]);
 #endif
     if(any(greaterThanEqual(p,size)))return;
     uint samples=camera.samplesAndWitness&255u;

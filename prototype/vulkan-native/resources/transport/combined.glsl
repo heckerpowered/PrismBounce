@@ -29,7 +29,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     local+=skyEstimate(p,b,true,sky);
     DirectReservoir direct;
     local+=resampleDirect(ray,b,sources,hash(stream^0x9f4dff5u),direct);
-    local+=indirectLight(ray,b,sources,hash(stream^0x194abd21u),direct);
+    local+=indirectLight(ray,b,sources,indirectSeed(stream),direct);
 #ifdef PRISM_SSS
     float radius=scatterRadius(h.id);
     if(radius>0.)local=mix(local,resampleSubsurface(ray,sources,hash(stream^0xb5d80d45u),radius),.5);
@@ -44,7 +44,12 @@ vec3 renderCombined(CameraRay pinhole,uint pixelSeed,uint samples){
         uint index=(camera.seed-1u)*samples;
         uint seed=hash(pixelSeed^hash(index));
         float correction;
-        CameraRay selected=resampleCamera(pinhole,hash(seed^0x6f323b4u),correction);
+#ifdef PRISM_WAVE
+        CameraRay selected=waveCamera(pinhole,correction);
+#else
+        uvec2 coordinates;
+        CameraRay selected=resampleCamera(pinhole,hash(seed^0x6f323b4u),correction,coordinates);
+#endif
         result=combinedLighting(selected,seed)*correction;
         for(uint i=1u;i<samples;i++){
             uint stream=hash(pixelSeed^hash(index+i));

@@ -22,6 +22,7 @@ final class TransportPasses {
     private final int width,height;
     private final List<Storage> storage = new ArrayList<>();
     private final String definitions;
+    private final Wavefront wave;
     private long visibility, prepare, train;
 
     TransportPasses(VkDevice device, int width, int height, long maxRange, Allocator allocator) {
@@ -32,7 +33,10 @@ final class TransportPasses {
         long worldWords = HEADER_WORDS + 2L*WORLD_CELLS*WORLD_WORDS + 4L*GRID_SAMPLES + 2L*DUPLICATION_SLOTS;
         add(12, 4L*worldWords, maxRange, allocator);
         add(13, (TransportSettings.ADAPTIVE || TransportSettings.NEURAL ? 64L : 32L)*pixels, maxRange, allocator);
+        wave=TransportSettings.WAVEFRONT ? new Wavefront(width,height,maxRange,subgroup,allocator) : null;
+        if(wave!=null)storage.add(wave.storage());
         definitions=TransportSettings.combinedDefinitions(subgroup)
+            +(wave==null?"":wave.definitions())
             +"#define WORLD_CELLS "+WORLD_CELLS+"u\n#define GRID_SAMPLES "+GRID_SAMPLES+"u\n"
             +"#define DUPLICATION_SLOTS "+DUPLICATION_SLOTS+"u\n#define HEADER_WORDS "+HEADER_WORDS+"u\n"
             +"#define WORLD_WORDS "+WORLD_WORDS+"u\n";
@@ -65,9 +69,18 @@ final class TransportPasses {
         return source.substring(0,start)+definitions+"#define "+pass+" 1\n"+source.substring(start);
     }
 
-    void compile(String source,Compiler compiler) {
+    int stripHeight() {return wave==null?height:wave.rows();}
+    void traceStrip(VkCommandBuffer cmd,int y,int count,int stages) {
+        if(wave!=null)wave.record(cmd,y,count,stages);
+    }
+
+    void compile(String source,String sdk,Compiler compiler) throws java.io.IOException {
         visibility=compiler.create(specialize(source,"PASS_VISIBILITY"),"visibility.comp");
         prepare=compiler.create(specialize(source,"PASS_PREPARE"),"prepare-lighting.comp");
+        if(wave!=null){
+            String shading=sdk==null ? source : SharcSources.query(source,sdk);
+            wave.compile(source,shading,this,compiler);
+        }
         if(TransportSettings.NEURAL)
             train=compiler.create(specialize(source,"PASS_TRAIN"),"train-budget.comp");
     }

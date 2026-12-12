@@ -21,6 +21,24 @@ uvec4 packedPath(IndirectReservoir r){
 }
 uint lineage(uvec2 seeds){return hash(seeds.x^hash(seeds.y));}
 
+uvec2 legSeeds(uint seed){
+    return uvec2(hash(seed^0xe51cba97u),hash(seed^0x843fabd1u));
+}
+uint indirectSeed(uint stream){return hash(stream^0x194abd21u);}
+
+PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
+    vec3 p=surfaceOrigin(ray.surface);
+    RayCone cone=cameraCone();
+    advanceCone(cone,length(p-ray.origin));
+    scatterCone(cone,b.roughness);
+    PathWeight weight=initialWeight(seeds.y);
+    attenuate(weight,reflected(b,wi));
+    weight.beta/=pdf;
+    return PathState(p,wi,b.n,pdf,cone,weight,vec3(0));
+}
+#ifdef PRISM_WAVE
+Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
+#endif
 Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
     vec3 p=surfaceOrigin(ray.surface);
     float pdf=continuationPdf(p,b,wi);
@@ -28,19 +46,14 @@ Indirect sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return leg;
     Hit next;
     bool hit=trace(p,wi,sceneRayLimit(p),next);
-    RayCone cone=cameraCone();
-    advanceCone(cone,length(p-ray.origin));
-    scatterCone(cone,b.roughness);
     if(hit){
         leg.endpoint=next.point;
         leg.normal=next.normal;
         leg.triangle=next.triangle+1u;
     }
-    PathWeight weight=initialWeight(seeds.y);
-    attenuate(weight,reflected(b,wi));
-    weight.beta/=pdf;
+    PathState state=initialPath(ray,b,seeds,wi,pdf);
     CameraRay continuation=CameraRay(ray.pixel,wi,hit,next,0.,p);
-    leg.value=traceFrom(continuation,false,seeds.y,seeds.y,0x86fa14b3u,1,b.n,pdf,cone,weight);
+    leg.value=traceFrom(continuation,false,seeds.y,seeds.y,0x86fa14b3u,1,b.n,pdf,state.cone,state.throughput);
     return leg;
 }
 Indirect replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
@@ -181,9 +194,13 @@ vec3 twoLevelCorrection(CameraRay ray,Diffuse b,Indirect fresh,uint seed){
 
 vec3 indirectLight(CameraRay ray,Diffuse b,ivec2 sources,uint seed,DirectReservoir direct){
     uint rng=hash(seed^0x71422536u);
-    uvec2 seeds=uvec2(hash(seed^0xe51cba97u),hash(seed^0x843fabd1u));
+    uvec2 seeds=legSeeds(seed);
     vec3 p=surfaceOrigin(ray.surface);
+#ifdef PRISM_WAVE
+    Indirect fresh=queuedLeg(ray,b,seeds);
+#else
     Indirect fresh=replayLeg(ray,b,seeds);
+#endif
     IndirectReservoir pt=initialLeg(fresh);
 #ifdef PRISM_PT
     for(int i=0;i<2;i++){

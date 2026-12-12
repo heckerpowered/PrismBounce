@@ -281,7 +281,7 @@ final class PrimaryCompute implements AutoCloseable {
             active=SharcSources.query(active,sdk);
         }
         if(transport!=null){
-            transport.compile(compute,this::computePass);
+            transport.compile(compute,sdk,this::computePass);
             active=transport.specialize(active,"PASS_SHADE");
         }
         String name=dispatch.isRayGen()?"prism-primary.rgen":"prism-primary.comp";
@@ -367,10 +367,15 @@ final class PrimaryCompute implements AutoCloseable {
                 }
                 if(transport!=null)transport.beforeTrace(cmd,historyState<2,pipelineStage);
             }
-            vkCmdBindPipeline(cmd,bindPoint,pipeline);
-            vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-            if(rayGen==null)vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
-            else rayGen.record(cmd,s,width,height);
+            int stripHeight=transport==null?height:transport.stripHeight();
+            for(int firstRow=0;firstRow<height;firstRow+=stripHeight){
+                int rows=Math.min(stripHeight,height-firstRow);
+                if(transport!=null)transport.traceStrip(cmd,firstRow,rows,pipelineStage);
+                vkCmdBindPipeline(cmd,bindPoint,pipeline);
+                vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
+                if(rayGen==null)vkCmdDispatch(cmd,(width+7)/8,(rows+7)/8,1);
+                else rayGen.record(cmd,s,width,rows);
+            }
             if(transport!=null)transport.afterTrace(cmd,pipelineStage);
             if(index>=0 && index<3)barrier(cmd,s,pipelineStage,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);

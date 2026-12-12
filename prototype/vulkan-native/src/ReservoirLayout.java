@@ -18,6 +18,8 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes) {
             case "fog" -> Mode.FOG;
             default -> throw new IllegalArgumentException("prism.restir must be combined, di, scene, independent or fog");
         };
+        if (TransportSettings.WAVEFRONT && mode != Mode.COMBINED)
+            throw new IllegalArgumentException("prism.transport=wavefront requires prism.restir=combined");
         if (mode == Mode.COMBINED) {
             int budgetMiB = Integer.getInteger("prism.historyMiB", 272);
             if (budgetMiB <= 0) throw new IllegalArgumentException("historyMiB must be positive");

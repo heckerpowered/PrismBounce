@@ -24,7 +24,6 @@ final class TransportSettings {
     static final boolean ADAPTIVE = option("adaptive", false);
     static final boolean NEURAL = option("neural", ADAPTIVE);
     static final boolean TWO_LEVEL = option("twoLevel", false);
-    static final boolean VCM = option("vcm", false);
     static final boolean AREA = option("area", false);
     static final boolean SSS = option("sss", true);
     static final boolean MCMC = option("mcmc", false);
@@ -78,7 +77,6 @@ final class TransportSettings {
         define(result, "PRISM_NEURAL", NEURAL);
         define(result, "PRISM_TWO_LEVEL", TWO_LEVEL);
         define(result, "PRISM_SSS", SSS);
-        define(result, "PRISM_VCM", VCM);
         define(result, "PRISM_COLLABORATIVE", COLLABORATIVE && subgroup);
         define(result, "PRISM_SUBGROUP", subgroup);
         return result.toString();

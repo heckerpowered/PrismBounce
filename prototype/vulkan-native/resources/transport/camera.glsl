@@ -10,7 +10,8 @@ CameraRay lensRay(ivec2 pixel,vec2 film,vec2 lens){
     return cameraSegment(pixel,camera.eyeFov.xyz+offset,normalize(target-offset));
 }
 
-CameraRay resampleCamera(CameraRay pinhole,uint stream,out float correction){
+CameraRay resampleCamera(CameraRay pinhole,uint stream,out float correction,out uvec2 coordinates){
+    coordinates=uvec2(0);
     correction=1.;
 #ifdef PRISM_AREA
     ivec2 sources=sourceTiles(pinhole);
@@ -55,6 +56,7 @@ CameraRay resampleCamera(CameraRay pinhole,uint stream,out float correction){
         }
     }
     correction=sum/(groups*selected);
+    coordinates=saved.xy;
     saved.z=floatBitsToUint(correction);
     if(tileLeader(pinhole.pixel))historyRecords[destination(pinhole.pixel)+AREA_SLOT]=saved;
     return choice;

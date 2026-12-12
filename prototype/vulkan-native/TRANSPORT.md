@@ -88,6 +88,29 @@ traversals per pixel. Sparse reconstruction, temporal feedback, bounded reuse,
 diffusion and cache truncation are approximations. A lower shading rate does
 not guarantee lower frame times.
 
+## Wavefront scheduling
+
+`-Dprism.transport=wavefront -Dprism.restir=combined` keeps the same visibility,
+camera proposal, random streams and reuse passes. The new indirect sample at
+each shaded pixel advances by one segment at a time on compute. The two bounces
+compact survivors, sort 24 directional bins and classify shading work. Replays,
+additional independent camera samples and the final combination stay in the
+consumer shader. It can use SER with `-Dprism.rt.clustered=false
+-Dprism.rt.partitioned=false -Dprism.rt.dispatch=ser` on supported devices.
+
+`PRISM_WAVEFRONT` reports the actual strip height, slot capacity and worker limit.
+A strip is finished before reusing its storage. Commands use GPU-written indirect
+dispatch sizes, including zero for empty queues. No CPU readback is needed.
+
+| JVM property after `-Dprism.` | Default | Effect |
+| --- | --- | --- |
+| `waveMiB` | 64 | Maximum temporary queue and state storage per renderer. Must fit at least eight scanlines or the entire image for shorter targets. |
+| `waveGroups` | 1024 | Upper bound on workgroups per indirect dispatch. Workers consume a finite strided portion of the queue. |
+| `halfState` | true | Pack throughput in FP16 and the previous normal into two signed 16-bit coordinates. Positions, directions, PDFs, footprint and accumulated radiance stay FP32. |
+| `subgroupQueue` | true | One reservation per participating subgroup. Unsupported devices use per-path atomics. |
+| `raySort` | true | Sort by octant and dominant axis before intersection. |
+| `materialShaders` | true | Launch separate Lambert, rough diffuse and general shaders. The general queue also handles emissive hits, misses and far terrain. Set false to use a single general shader. |
+
 ## Spatially hashed radiance cache
 
 For optional SHaRC, obtain the [pinned NVIDIA SDK](https://github.com/NVIDIA-RTX/SHARC/tree/4e21b585c33c83d723ca9a1e11bbb1090d145793)

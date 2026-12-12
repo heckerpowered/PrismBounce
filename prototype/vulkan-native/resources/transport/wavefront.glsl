@@ -1,0 +1,256 @@
+// A job ID is its pixel in the current strip. At most one continuation is
+// produced per job. Sorting moves IDs, never the path or its random stream.
+layout(std430,set=0,binding=14) buffer WavefrontStorage { uint wave[]; };
+// Header words: first row, pending count, sorted count, bounce, dispatches,
+// material boundaries, bucket histogram and scattering cursors.
+const uint ALL_DISPATCH=4u, MATERIAL_DISPATCH=8u, RANGE=20u;
+const uint HISTOGRAM=32u, CURSOR=64u;
+const uint PENDING=WAVE_HEADER, SORTED=PENDING+WAVE_CAPACITY;
+const uint STATES=SORTED+WAVE_CAPACITY;
+const uint RESULT=8u, FIRST_HIT=11u, SECOND_HIT=15u;
+uint waveAddress(uint job){return STATES+job*WAVE_STRIDE;}
+uint waveJob(ivec2 p){
+    return uint(p.x)+(uint(p.y)-wave[0])*uint(imageSize(outputImage).x);
+}
+ivec2 wavePixel(uint job){
+    uint width=uint(imageSize(outputImage).x);
+    return ivec2(job%width,job/width+wave[0]);
+}
+uint waveStream(ivec2 pixel){
+    uint index=(camera.seed-1u)*(camera.samplesAndWitness&255u);
+    return hash(hash(frameAddress(pixel)+1u)^hash(index));
+}
+
+vec3 readVector(uint at){
+    return uintBitsToFloat(uvec3(wave[at],wave[at+1u],wave[at+2u]));
+}
+void writeVector(uint at,vec3 value){
+    uvec3 v=floatBitsToUint(value);
+    wave[at]=v.x;wave[at+1u]=v.y;wave[at+2u]=v.z;
+}
+
+void saveRay(uint at,PathState state){
+    writeVector(at,state.origin);
+    wave[at+3u]=floatBitsToUint(state.prevBsdf);
+    writeVector(at+4u,state.direction);
+    wave[at+19u]=floatBitsToUint(state.cone.diameter);
+    wave[at+20u]=floatBitsToUint(state.cone.spread);
+#ifdef PRISM_HALF
+    // Geometric coordinates, PDFs, cone and the accumulated estimate stay FP32.
+    wave[at+7u]=encodeNormal(state.prevNormal);
+    vec4 beta=clamp(state.throughput.beta,vec4(0),vec4(65504));
+    wave[at+21u]=packHalf2x16(beta.xy);
+    wave[at+22u]=packHalf2x16(beta.zw);
+#else
+    wave[at+7u]=floatBitsToUint(state.prevNormal.x);
+    for(uint k=0u;k<4u;k++)wave[at+21u+k]=floatBitsToUint(state.throughput.beta[k]);
+    wave[at+25u]=floatBitsToUint(state.prevNormal.y);
+    wave[at+26u]=floatBitsToUint(state.prevNormal.z);
+#endif
+}
+PathState loadRay(uint at,uint stream){
+    PathWeight weight=initialWeight(stream);
+#ifdef PRISM_HALF
+    vec3 n=decodeNormal(wave[at+7u]);
+    weight.beta=vec4(unpackHalf2x16(wave[at+21u]),unpackHalf2x16(wave[at+22u]));
+#else
+    vec3 n=uintBitsToFloat(uvec3(wave[at+7u],wave[at+25u],wave[at+26u]));
+    for(uint k=0u;k<4u;k++)weight.beta[k]=uintBitsToFloat(wave[at+21u+k]);
+#endif
+    RayCone cone=RayCone(uintBitsToFloat(wave[at+19u]),uintBitsToFloat(wave[at+20u]));
+    return PathState(readVector(at),readVector(at+4u),n,uintBitsToFloat(wave[at+3u]),
+                     cone,weight,readVector(at+RESULT));
+}
+
+// Native mesh hits need only a primitive ID and barycentrics. Far-field hits
+// have no primitive, so store their normal, local height and distance.
+void saveHit(uint at,vec3 origin,Hit h){
+    wave[at]=h.triangle+1u;
+    if(h.id==0xffffffffu){
+        wave[at+1u]=encodeNormal(h.normal);
+        wave[at+2u]=floatBitsToUint(h.bary.x);
+        wave[at+3u]=floatBitsToUint(distance(origin,h.point));
+    }else{
+        wave[at+1u]=floatBitsToUint(h.bary.x);
+        wave[at+2u]=floatBitsToUint(h.bary.y);
+    }
+}
+Hit loadHit(uint at,vec3 origin,vec3 direction){
+    uint key=wave[at];
+    if(key!=0xffffffffu)
+        return decodeTriangle(key-1u,uintBitsToFloat(uvec2(wave[at+1u],wave[at+2u])),direction);
+    vec3 point=origin+direction*uintBitsToFloat(wave[at+3u]);
+    vec3 n=decodeNormal(wave[at+1u]);
+    vec3 albedo=farAlbedo(uintBitsToFloat(wave[at+2u]));
+    return Hit(point,n,PrismMaterialSample(albedo,1.,0,0u,0u),0xffffffffu,0xfffffffeu,vec2(0),n,vec2(0));
+}
+
+CameraRay waveCamera(CameraRay pinhole,out float correction){
+#ifdef PRISM_AREA
+    uint at=waveAddress(waveJob(pinhole.pixel))+WAVE_STRIDE-3u;
+    correction=uintBitsToFloat(wave[at+2u]);
+    return lensRay(pinhole.pixel,unpackUnorm2x16(wave[at]),unpackUnorm2x16(wave[at+1u]));
+#else
+    correction=1.;
+    return pinhole;
+#endif
+}
+Indirect queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
+    vec3 p=surfaceOrigin(ray.surface);
+    vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
+    uint at=waveAddress(waveJob(ray.pixel));
+    Indirect leg=Indirect(seeds,readVector(at+RESULT),wi,vec3(0),vec3(0),
+                          continuationPdf(p,b,wi),wave[at+FIRST_HIT]);
+    if(leg.triangle!=0u){
+        Hit h=loadHit(at+FIRST_HIT,p,wi);
+        leg.endpoint=h.point;
+        leg.normal=h.normal;
+    }
+    return leg;
+}
+
+#ifndef PRISM_SER
+uint directionBin(vec3 d){
+#ifdef PRISM_RAY_SORT
+    vec3 v=abs(d);
+    uint major=v.x>=max(v.y,v.z)?0u:v.y>=v.z?1u:2u;
+    return 8u*major+uint(d.x<0.)+2u*uint(d.y<0.)+4u*uint(d.z<0.);
+#else
+    return 0u;
+#endif
+}
+uint materialBin(Hit h){
+#ifdef PRISM_SPECIALIZE
+    if(h.id!=0xffffffffu && PRISM_EMITTER_WORD(11u+4u*h.id)==0u)
+        return materialRoughness(h.id)==0.?1u:2u;
+#endif
+    return 0u;
+}
+
+void enqueue(uint job,uint bucket){
+#ifdef PRISM_SUBGROUP_QUEUE
+    uvec4 lanes=subgroupBallot(true);
+    uint base=0u;
+    if(gl_SubgroupInvocationID==subgroupBallotFindLSB(lanes))
+        base=atomicAdd(wave[1],subgroupBallotBitCount(lanes));
+    uint slot=subgroupBroadcastFirst(base)+subgroupBallotExclusiveBitCount(lanes);
+#else
+    uint slot=atomicAdd(wave[1],1u);
+#endif
+    wave[PENDING+slot]=job|(bucket<<27u);
+    atomicAdd(wave[HISTOGRAM+bucket],1u);
+}
+
+void startWave(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,wave[0]);
+    if(any(greaterThanEqual(p,imageSize(outputImage))))return;
+    CameraRay pinhole=visibleRay(p);
+    if(!pixelBudget(pinhole).shade)return;
+    uint job=waveJob(p),at=waveAddress(job),stream=waveStream(p);
+    float correction;
+    uvec2 coordinates;
+    CameraRay ray=resampleCamera(pinhole,hash(stream^0x6f323b4u),correction,coordinates);
+#ifdef PRISM_AREA
+    wave[at+WAVE_STRIDE-3u]=coordinates.x;
+    wave[at+WAVE_STRIDE-2u]=coordinates.y;
+    wave[at+WAVE_STRIDE-1u]=floatBitsToUint(correction);
+#endif
+    if(!ray.hit)return;
+    writeVector(at+RESULT,vec3(0));
+    wave[at+FIRST_HIT]=0u;
+    Hit h=ray.surface;
+    vec3 origin=surfaceOrigin(h);
+    RayCone cone=cameraCone();
+    advanceCone(cone,distance(h.point,ray.origin));
+    Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
+    uvec2 seeds=legSeeds(indirectSeed(stream));
+    vec3 wi=continuationSample(origin,b,prefixDraw(seeds.x));
+    float pdf=continuationPdf(origin,b,wi);
+    if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return;
+    saveRay(at,initialPath(ray,b,seeds,wi,pdf));
+    enqueue(job,directionBin(wi));
+}
+
+void writeDispatch(uint at,uint count){
+    wave[at]=min(WAVE_GROUPS,(count+63u)/64u);
+    wave[at+1u]=1u;
+    wave[at+2u]=1u;
+}
+void waveOffsets(){
+    wave[2]=wave[1];
+    wave[1]=0u;
+    writeDispatch(ALL_DISPATCH,wave[2]);
+    uint start=0u;
+#ifdef PASS_WAVE_RAY_OFFSETS
+    wave[3]++;
+    const uint buckets=24u;
+#else
+    const uint buckets=3u;
+#endif
+    for(uint i=0u;i<buckets;i++){
+        uint size=wave[HISTOGRAM+i];
+        wave[CURSOR+i]=start;
+        wave[HISTOGRAM+i]=0u;
+#ifdef PASS_WAVE_MATERIAL_OFFSETS
+        wave[RANGE+i]=start;
+        writeDispatch(MATERIAL_DISPATCH+3u*i,size);
+#endif
+        start+=size;
+    }
+#ifdef PASS_WAVE_MATERIAL_OFFSETS
+    wave[RANGE+3u]=start;
+#endif
+}
+
+// Dispatches are limited by the configured worker count. Each lane owns a
+// finite strided subset of the immutable source queue, with no polling.
+uint worker(){return gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;}
+uint workerCount(){return gl_NumWorkGroups.x*64u;}
+void scatterWave(){
+    for(uint i=worker();i<wave[2];i+=workerCount()){
+        uint item=wave[PENDING+i];
+        uint destinationIndex=atomicAdd(wave[CURSOR+(item>>27u)],1u);
+        wave[SORTED+destinationIndex]=item&0x07ffffffu;
+    }
+}
+void traceWave(){
+    for(uint i=worker();i<wave[2];i+=workerCount()){
+        uint job=wave[SORTED+i],at=waveAddress(job);
+        vec3 origin=readVector(at),direction=readVector(at+4u);
+        uint hitAddress=at+(wave[3]==1u?FIRST_HIT:SECOND_HIT);
+        Hit h;
+        bool found=trace(origin,direction,sceneRayLimit(origin),h);
+        if(found)saveHit(hitAddress,origin,h);
+        else wave[hitAddress]=0u;
+        enqueue(job,found?materialBin(h):0u);
+    }
+}
+void shadeWave(){
+#ifdef PASS_WAVE_LAMBERT
+    const uint bucket=1u;
+#elif defined(PASS_WAVE_ROUGH)
+    const uint bucket=2u;
+#else
+    const uint bucket=0u;
+#endif
+    int depth=int(wave[3]);
+    uint end=wave[RANGE+bucket+1u];
+    for(uint i=wave[RANGE+bucket]+worker();i<end;i+=workerCount()){
+        uint job=wave[SORTED+i],at=waveAddress(job);
+        ivec2 p=wavePixel(job);
+        uint seed=legSeeds(indirectSeed(waveStream(p))).y;
+        PathState state=loadRay(at,seed);
+        uint hitAddress=at+(depth==1?FIRST_HIT:SECOND_HIT);
+        Hit h;
+        bool found=wave[hitAddress]!=0u;
+        if(found)h=loadHit(hitAddress,state.origin,state.direction);
+        CameraRay ray=CameraRay(p,state.direction,found,h,0.,state.origin);
+        bool again=shadeSegment(state,ray,false,seed,seed,0x86fa14b3u,depth);
+        writeVector(at+RESULT,state.radiance);
+        if(again){
+            saveRay(at,state);
+            enqueue(job,directionBin(state.direction));
+        }
+    }
+}
+#endif
