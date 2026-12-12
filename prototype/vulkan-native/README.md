@@ -6,7 +6,8 @@ and stock rendering then continues. Requires a Java 25 toolchain, the named 26.3
 runtime classpath and compatible patched mc-dlss/Streamline bindings as in the PrismBounce QA
 fixture. The fork consumes these dependencies; it does not distribute them. To build, set
 PRISM_CLASSPATH to the host classpath, including mc-dlss and its nested Streamline JAR,
-and run bash build.sh. On Windows use the host separator (semicolon) in PRISM_CLASSPATH.
+and run `bash build.sh`. On Windows use `.\build.ps1` with a semicolon-separated
+PRISM_CLASSPATH. See [Windows 构建、启动与功能开关](WINDOWS.md).
 
 Place the following files in one scene directory. No sample private world or SDK is bundled:
 - geometry.pbm: native-section PBM1 geometry
@@ -59,8 +60,8 @@ cutout candidates still apply the identical sampled alpha test, and primary, sec
 and shadow/occlusion rays share traversal. The software path for older scenes
 does not require supplemental data.
 
-Each owner section has up to two BLAS instances, separating opaque solids
-from cutouts and optical materials. Both share a TLAS. Glass-only queries skip
+Each owner section has up to three BLAS instances, separating opaque solids,
+cutouts and optical materials. They share a TLAS. Glass-only queries skip
 the opaque group. Boolean shadow queries stop at the first accepted blocker.
 Camera motion and target-size changes keep these acceleration structures;
 scene or Vulkan-device replacement retires them. Upload, initialization and

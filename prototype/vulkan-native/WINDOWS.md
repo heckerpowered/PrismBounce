@@ -1,0 +1,94 @@
+# PrismBounce 原生 Vulkan 版
+
+这套功能接在 Fabric 26.3 的静态场景渲染器里。游戏相机可以移动，场景几何、发光材质和光照参数在加载时读取。修改 JVM 参数后需要重启。主分支的体素版和这个原生版单独使用。
+
+## Windows 构建
+
+使用 JDK 25 和与项目匹配的命名版客户端依赖。`PRISM_CLASSPATH` 用分号分隔，需包含 Minecraft 26.3、Fabric Loader、Fabric Command API v2、Mixin、LWJGL、JOML 以及项目使用的补丁版 mc-dlss 和嵌套的 Streamline JAR。依赖与私有场景均不随源码包分发。
+
+在 `prototype\vulkan-native` 下运行 PowerShell。也可直接把类路径传给 `.\build.ps1 -ClassPath $cp`。
+
+```powershell
+.\build.ps1
+```
+
+生成的 `build\prismbounce-native.jar` 放到该游戏实例的 `mods` 目录。保留源码包中的 `prototype\native-emission` 与 `prototype\native-section` 同级目录。前者提供构建源码，后者用于生成硬件射线元数据。
+
+## 启动
+
+将以下内容作为 JVM 参数传给启动器，替换场景路径。`scene.properties` 的目录需要有 `geometry.pbm`、`materials.mtl`、`emission.pbe`。文件示例见 [README](README.md)。首个样本使用复用管线，`samples=1` 时每个像素最多分配一个主要着色样本，辅助候选仍会发射射线。
+
+```text
+-Dprism.native.scene=D:\Prism\scene\scene.properties
+-Dprism.transport=wavefront
+-Dprism.restir=combined
+-Dprism.rt.clustered=false
+-Dprism.rt.partitioned=false
+-Dprism.rt.dispatch=ser
+```
+
+| 选择 | 生效方式 |
+| --- | --- |
+| 原有渲染模式 | 只给场景路径，默认 `legacy`。无需移除新 JAR。 |
+| 合并采样 | `-Dprism.transport=unified`，默认 `combined`。用 `-Dprism.restir=independent` 单独运行材质、光源和大气采样。 |
+| 波前调度 | `wavefront` 需要 `combined`。初始间接路径按反弹分阶段处理，复用和额外样本留在最终着色器。 |
+| 严格硬件 | `-Dprism.native.rays=hardware` 要求匹配的场景元数据和设备。默认 `auto` 在不可用时允许软件 BVH。 |
+| SER | 关闭 CLAS、PTLAS 后选择 `ser`。不支持时改走 compute。直接指定 `-Dprism.rt.dispatch=compute` 可固定计算路径。 |
+
+## 功能开关索引
+
+下表采用合并采样预设。布尔开关用 `-Dprism.名称=true` 或 `false`。所有名称区分大小写。完整的算法范围和默认值见 [TRANSPORT](TRANSPORT.md)。
+
+| 清单 | 功能 | 开关或条件 |
+| --- | --- | --- |
+| 01–02 | 稳健原点偏移、Hashed Alpha | 偏移共用。`hashedAlpha`、`coverageMips` 默认开。 |
+| 03–05 | 发光纹理、三角形立体角、Warp Product | 纹理分布由 PBE1 数据生成。`solidAngle`、`warpProduct` 默认开。 |
+| 06–07 | 天空、独立太阳、Portal | `skySampling` 默认开。门户从 `transport.properties` 读取。 |
+| 08 | ReGIR | `regir=grid`、`onion` 或 `off`。 |
+| 09 | CLTC、EON BRDF | `cltc`、`eon` 默认开，粗糙度由场景控制。 |
+| 10–16 | 材质专用着色器、SER 活跃状态精简、半精度、活跃路径压缩、子组队列、射线排序、有界工作组 | `wavefront` 下使用 `materialShaders`、`halfState`、`subgroupQueue`、`raySort`、`waveGroups=1024`、`waveMiB=64`。SER 独立选择。 |
+| 17–18 | PT 压缩、时域梯度 | PT 每条 16 字节，`temporalGradient` 默认开。 |
+| 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。 |
+| 22–24 | 世界空间持久储存、神经稀疏采样、ReSTIR-MCMC | `worldReservoirs` 默认开。`adaptive=true` 同时启用 `neural`，可单独关闭网络。`mcmc` 默认关。 |
+| 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要材质散射半径大于零。`collaborative` 需要支持子组 shuffle 和 ballot。 |
+| ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT` 默认开。`jointPT` 依赖 DI 和 PT。 |
+| ReSTIR PG、NEE-AT | 路径引导、全局和局部光源反馈 | `guiding`、`neeAT` 默认开。 |
+| Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、太阳复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
+| ReSTIR SMS / MNEE | 光滑平面的反射和至多两段折射玻璃 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。 |
+| SHaRC | 训练、解析和查询世界空间辐射缓存 | `-Dprism.sharc=true -Dprism.sharc.sdk=D:\SDK\SHARC`。需要[指定 SDK 版本](TRANSPORT.md#spatially-hashed-radiance-cache)和对应设备特性。 |
+| Hero Wavelength / RGB2Spec | 四波长材质与照明 | `spectral=true`。可放入 `srgb.coeff`，缺省使用内置拟合。 |
+| Adaptive Sub-1 SPP、V-Buffer | 动态刷新着色，保持全分辨率可见性及引导图 | `adaptive=true`。V-Buffer 在 `combined` 中常开。 |
+| GPU Light Tree、Ray Cone | GPU 建树和材质纹理足迹 | `gpuLightTree`、`rayCone` 默认开。 |
+| BLAS 压缩、Opacity Micromap | 常规 KHR 三角形加速结构 | `rt.compact=true`、`rt.opacity=true`。两者均会关闭 CLAS 和 PTLAS。 |
+
+## 场景参数
+
+以下示例保存在 `scene.properties` 同目录的 `transport.properties`，按场景实际坐标、材质编号调整。门户由捕获空间中的一个角和两条边定义，只引导采样。`material.7` 中的编号从 0 起。距离单位为方块。
+
+```properties
+roughness=0.6
+material.7.roughness=0.85
+material.7.scatterRadius=0.06
+apertureRadius=0.02
+focusDistance=8
+portals=1
+portal.0=4 1 5, 2 0 0, 0 3 0
+```
+
+从原始区块捕获包生成硬件元数据和微映射需要 Python 3.10+ 和 NumPy。目标目录应已有上述场景文件，且没有旧的射线元数据。程序会对照三角形顺序和材质指纹，拒绝覆盖。
+
+```powershell
+python .\prepare_ray_layout.py D:\Prism\captures D:\Prism\scene --opacity-level 5
+```
+
+启用 OMM 后使用基础层透明度，部分透明的微三角形由着色器决定。`-Dprism.rt.compactMiB=64` 限制每一批压缩目标的存储量。`-Dprism.historyMiB=272` 控制每个渲染器的两份历史缓冲总预算。它不包含可见性缓冲、光源反馈、波前队列和其他 GPU 资源。
+
+## 仅普通 F2 截图使用 VCM
+
+`unified` 和 `wavefront` 默认开启 `f2Vcm`。按普通截图键后锁定相机，后续每个渲染帧累积一次。`f2Samples=16`、`f2LightLog2=17` 和 `f2Radius=0.125` 分别控制迭代次数、每轮发光路径数量的以 2 为底的指数、初始合并半径。保存沿用游戏截图目录、命名和通知。
+
+截图仅含原生场景，不含 HUD、DLSS 和显示后处理。离开场景或改变渲染目标会取消未完成的截图。常规帧、全景和其他调用者的截图不运行 VCM。`-Dprism.f2Vcm=false` 可恢复普通截图。
+
+## 启动日志
+
+`PRISM_TRANSPORT`、`PRISM_PASSES`、`PRISM_WAVEFRONT` 和 `PRISM_RESTIR` 记录生效的变体、采样及存储。`PRISM_NATIVE_RAYS` 表示实际射线后端。`PRISM_RT_OPACITY_MICROMAP`、`PRISM_OMM_DISABLED` 和 `PRISM_BLAS_COMPACT` 分别记录微映射启用、回退和压缩进度。`PRISM_SHARC_INIT` 或 `PRISM_SHARC_DISABLED` 表示外部缓存状态。
