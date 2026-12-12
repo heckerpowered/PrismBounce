@@ -17,10 +17,12 @@ struct TransportReservoir {
 };
 float indirectTarget(vec3 c){return max(1.e-6,pathTarget(abs(c)));}
 const uint DIRECT_PATH=0x80000000u;
-const uint TILE_MASK=0x00ffffffu;
+const uint ORIGIN_MASK=0x00ffffffu;
+const uint NO_ORIGIN=0xffffffffu;
 uvec4 packedPath(TransportReservoir r,uint tile){
     uint mass=uint(clamp(round(2.*r.mass),1.,15.));
-    uint meta=(r.selected.direct?DIRECT_PATH:0u)|(r.age<<28u)|(mass<<24u)|(r.age==0u?tile:r.ancestor);
+    uint origin=r.ancestor==NO_ORIGIN?tile:r.ancestor;
+    uint meta=(r.selected.direct?DIRECT_PATH:0u)|(r.age<<28u)|(mass<<24u)|origin;
     return uvec4(r.selected.seeds,floatBitsToUint(r.total/(r.mass*r.target)),meta);
 }
 
@@ -127,7 +129,7 @@ PathCandidate replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
 }
 TransportReservoir initialLeg(PathCandidate leg){
     float target=indirectTarget(leg.value);
-    return TransportReservoir(leg,target,target,1.,0u,0u);
+    return TransportReservoir(leg,target,target,1.,0u,NO_ORIGIN);
 }
 bool mergeLeg(inout TransportReservoir r,PathCandidate candidate,float correction,float mass,uint age,inout uint rng){
     float target=indirectTarget(candidate.value);
@@ -159,17 +161,22 @@ PathCandidate replayTransport(CameraRay ray,Diffuse b,uvec2 seeds,bool direct){
 }
 
 void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 record,
-                    bool suffixOnly,PathCandidate prefix,bool newLineage,inout uint rng){
-    uint age=(record.w>>28u)&7u,ancestor=record.w&TILE_MASK;
-    if(record.z==0u || age>=7u || ancestor>=DUPLICATION_SLOTS)return;
-    // Current-frame samples and dormant world cells have no lineage
-    // in the preceding duplication bank.
-    uint copies=suffixOnly || newLineage ? 1u : copiesOfPath(ancestor,age);
+                    bool suffixOnly,PathCandidate prefix,uint newOrigin,inout uint rng){
+    uint age=(record.w>>28u)&7u,ancestor=record.w&ORIGIN_MASK;
+    if(record.z==0u || age>=7u)return;
+    bool direct=(record.w&DIRECT_PATH)!=0u;
+    bool previous=newOrigin==NO_ORIGIN;
+    uint origin=previous?ancestor:newOrigin;
+    if(!suffixOnly && origin>=ORIGINS)return;
+    // A spatial sample can win at both ends of a pair while it still has
+    // age zero. Keep its original tile until it leaves the duplication map.
+    uint copies=1u;
+    if(!suffixOnly && previous)copies=copiesOfPath(ancestor,direct,age);
     float mass=min(4.,.5*float((record.w>>24u)&15u))/float(copies);
     PathCandidate candidate=suffixOnly?replaySuffix(ray,b,prefix,record.y)
-        :replayTransport(ray,b,record.xy,(record.w&DIRECT_PATH)!=0u);
-    if(mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,newLineage?0u:age+1u,rng))
-        r.ancestor=ancestor;
+        :replayTransport(ray,b,record.xy,direct);
+    if(mergeLeg(r,candidate,uintBitsToFloat(record.z),mass,previous?age+1u:0u,rng))
+        r.ancestor=origin;
 }
 
 void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,inout uint rng){
@@ -188,12 +195,15 @@ void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,in
         uvec2 uv=(uvec2(proposal.x,proposal.x>>16u)+uvec2(stepSize))&65535u;
         proposal.x=uv.x|(uv.y<<16u);
     }else proposal.y=hash(rng^0xc08712adu);
+    if(direct==r.selected.direct && all(equal(proposal,r.selected.seeds)))return;
     PathCandidate next=replayTransport(ray,b,proposal,direct);
     float target=indirectTarget(next.value);
     if(sample01(rng)*r.target<target){
         r.selected=next;
         r.target=target;
         r.age=0u;
+        // A mutation and the original sample can survive on different tiles.
+        r.ancestor=ORIGINS-screenTiles()+birthTile(ray.pixel);
     }
 #endif
 }
@@ -373,16 +383,22 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
 #ifdef PRISM_SPATIAL
         if(surfaceSources[i]>=historyBase(2)){
             uvec4 record=historyRecords[surfaceSources[i]+CURRENT_PT];
-            mergeReplayLeg(pt,ray,b,record,false,fresh,true,rng);
+            mergeReplayLeg(pt,ray,b,record,false,fresh,record.w&ORIGIN_MASK,rng);
             continue;
         }
 #endif
         uvec4 record=historyRecords[surfaceSources[i]+PT_SLOT];
-        mergeReplayLeg(pt,ray,b,record,false,fresh,false,rng);
+        mergeReplayLeg(pt,ray,b,record,false,fresh,NO_ORIGIN,rng);
     }
 #ifdef PRISM_PERSIST
     uint at=previousCell(p,b.n);
-    if(at!=0u)mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,spatial[at]==0u,rng);
+    if(at!=0u){
+        // A cell that was merely carried last frame is absent from that
+        // frame's duplication map. All receivers reactivating it share an ID.
+        uint cell=((at-WORLD_START)/WORLD_WORDS)%WORLD_CELLS;
+        uint origin=spatial[at]==0u?screenTiles()+cell:NO_ORIGIN;
+        mergeReplayLeg(pt,ray,b,loadSpatial(at+12u),false,fresh,origin,rng);
+    }
 #endif
     mutatePath(pt,ray,b,joint,rng);
 #endif
@@ -394,7 +410,7 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
     // Integrate suffixes conditionally on the *current* first scattering draw.
     TransportReservoir suffix=initialLeg(fresh);
     for(int i=0;i<2;i++)if(sources[i]>=0)
-        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,fresh,false,rng);
+        mergeReplayLeg(suffix,ray,b,historyRecords[sources[i]+SUFFIX_SLOT],true,fresh,NO_ORIGIN,rng);
     if(tileLeader(ray.pixel))historyRecords[destination(ray.pixel)+SUFFIX_SLOT]=packedPath(suffix,tile);
     result+=di+finishLeg(suffix);
     estimators+=1.;
@@ -415,7 +431,7 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
         historyRecords[dst]=packed;
         historyRecords[dst+1]=floatBitsToUint(vec4(p,cameraCone().spread*distance(p,ray.origin)));
 #ifdef PRISM_PT
-        countPath(packed.w&TILE_MASK,pt.age);
+        countPath(packed.w&ORIGIN_MASK,pt.selected.direct,pt.age);
 #endif
 #if defined(PRISM_PERSIST) || defined(PRISM_PG)
         // Direct-light proposals already drive NEE-AT. Feed only true BSDF

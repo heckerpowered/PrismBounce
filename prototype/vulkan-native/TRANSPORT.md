@@ -123,9 +123,11 @@ cheap directional estimate to choose its tag and replays the selected
 sample at full fidelity on the receiving path.
 
 The PT record holds two 32-bit seeds, a float weight and one word for the
-direct/indirect tag, age, effective count and original tile. Each tile has
-one saturating counter per age in a separate 4-byte duplication map per
-bank. Joint PT shares its first light draw with DI. GI and conditional
+direct/indirect tag, age, effective count and sample origin. Each origin
+has eight saturating age counters in a 4-byte word per bank and stratum.
+Same-frame reuse keeps the original tile ID. Reactivated world cells and
+accepted mutations use separate ranges so they cannot collide with fresh
+tile samples. Joint PT shares its first light draw with DI. GI and conditional
 suffix estimates are paired with DI before averaging complete estimates
 so the direct term is counted once. A light draw never trains the BSDF guide.
 

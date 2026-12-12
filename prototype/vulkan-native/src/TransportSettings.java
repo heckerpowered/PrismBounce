@@ -34,6 +34,8 @@ final class TransportSettings {
     static final boolean DI = option("di", true);
     static final boolean GI = option("gi", true);
     static final boolean PT = option("pt", true);
+    static final boolean JOINT_PT = DI && PT && option("jointPT", true);
+    static final boolean PERSIST = option("worldReservoirs", true);
     static final boolean SPATIAL = (DI || GI || PT) && option("spatial", true);
     static final boolean NEE_AT = option("neeAT", true);
     static final boolean F2_VCM = option("f2Vcm", UNIFIED);
@@ -79,11 +81,11 @@ final class TransportSettings {
         if (SPATIAL) result.append("#define PRISM_SPATIAL 1\n#define SPATIAL_STRIDE ")
             .append(ReservoirLayout.SPATIAL_RECORDS).append('\n');
         define(result, "PRISM_GRADIENT", option("temporalGradient", true));
-        define(result, "PRISM_PERSIST", option("worldReservoirs", true));
+        define(result, "PRISM_PERSIST", PERSIST);
         define(result, "PRISM_PG", option("guiding", true));
         define(result, "PRISM_GI", GI);
         define(result, "PRISM_PT", PT);
-        define(result, "PRISM_JOINT_PT", DI && PT && option("jointPT",true));
+        define(result, "PRISM_JOINT_PT", JOINT_PT);
         define(result, "PRISM_CONDITIONAL", option("conditional", true));
         define(result, "PRISM_VOLUME", option("volumeReuse", true));
         define(result, "PRISM_SMS", option("sms", true));

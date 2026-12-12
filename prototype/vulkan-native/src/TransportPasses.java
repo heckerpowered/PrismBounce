@@ -32,10 +32,14 @@ final class TransportPasses {
         this.tileSize=tileSize;
         boolean subgroup = subgroupAvailable(device);
         long pixels = (long)width*height;
-        // One uint per birth tile. Each of its eight 4-bit counters is
-        // dedicated to one path age, so unrelated draws cannot collide.
-        long lineageSlots = (long)Math.ceilDiv(width,tileSize)*Math.ceilDiv(height,tileSize);
-        if (lineageSlots > (1L<<24)) throw new IllegalArgumentException("PT birth tile exceeds 24 bits");
+        // The 24-bit origin field names a fresh tile, a reactivated world
+        // cell or a mutation. Direct and continuation seeds are separate.
+        long tilesOnScreen = (long)Math.ceilDiv(width,tileSize)*Math.ceilDiv(height,tileSize);
+        long origins = tilesOnScreen * (TransportSettings.MCMC ? 2 : 1)
+            + (TransportSettings.PERSIST ? WORLD_CELLS : 0);
+        if (TransportSettings.PT && origins > (1L<<24))
+            throw new IllegalArgumentException("PT sample origin exceeds 24 bits");
+        long lineageSlots = TransportSettings.PT ? origins * (TransportSettings.JOINT_PT ? 2 : 1) : 0;
         long worldWords = HEADER_WORDS + 2L*WORLD_CELLS*WORLD_WORDS + 4L*GRID_SAMPLES + 2L*lineageSlots;
         feedbackEnabled = TransportSettings.NEE_AT && emitters>0;
         long nodes=feedbackEnabled ? 2L*emitters-1 : 0;

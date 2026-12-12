@@ -109,12 +109,24 @@ uint birthTile(ivec2 pixel){
     ivec2 tile=pixel/tileWidth();
     return uint(tile.y*tileCount().x+tile.x);
 }
-uint copiesOfPath(uint tile,uint age){
-    uint at=DUPLICATE_START+uint(1-writeBank())*DUPLICATION_SLOTS+tile;
+#ifdef PRISM_JOINT_PT
+const uint ORIGINS=DUPLICATION_SLOTS/2u;
+#else
+const uint ORIGINS=DUPLICATION_SLOTS;
+#endif
+uint screenTiles(){
+    ivec2 count=tileCount();
+    return uint(count.x*count.y);
+}
+uint lineage(uint origin,bool direct){
+    return direct?origin+ORIGINS:origin;
+}
+uint copiesOfPath(uint origin,bool direct,uint age){
+    uint at=DUPLICATE_START+uint(1-writeBank())*DUPLICATION_SLOTS+lineage(origin,direct);
     return max(1u,(spatial[at]>>(4u*age))&15u);
 }
-void countPath(uint tile,uint age){
-    uint at=DUPLICATE_START+uint(writeBank())*DUPLICATION_SLOTS+tile;
+void countPath(uint origin,bool direct,uint age){
+    uint at=DUPLICATE_START+uint(writeBank())*DUPLICATION_SLOTS+lineage(origin,direct);
     uint shift=4u*age;
     uint old=atomicAdd(spatial[at],0u);
     // Each successful change increments one of eight saturating counters.
