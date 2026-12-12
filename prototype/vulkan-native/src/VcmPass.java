@@ -9,7 +9,7 @@ import static org.lwjgl.vulkan.VK10.*;
 /** One F2 capture. All strips of one iteration share the same photon map.
  * The photo renderer owns the allocations and pipelines. */
 final class VcmPass {
-    private static final int VERTEX_WORDS = 27;
+    private static final int VERTEX_WORDS = 28;
     // Two levels of exclusive scan, each lane handles eight consecutive entries.
     private static final int BLOCK_SIZE = 64 * 8;
     private static final int HASH_SIZE = BLOCK_SIZE * BLOCK_SIZE;

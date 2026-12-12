@@ -57,7 +57,7 @@ void main(){
                 light+=beta*air.addedRadiance;
                 beta*=air.transmittance;
                 if(!found){
-                    light+=beta*escapedLight(p,direction,pdf,false);
+                    light+=beta*escapedLight(initialWeight(rng),p,direction,pdf,false);
                 }else{
                     vec3 planet;
                     light+=beta*aerialPerspective(p,direction,extent,planet);

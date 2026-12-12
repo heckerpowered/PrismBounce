@@ -9,7 +9,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
 #endif
     FogSegment fog=fogBetween(FogViewSegment(ray.origin,ray.direction,distanceToSurface),ray.frontierTau,
         ray.pixel,reuseFog,fogRng);
-    if(!ray.hit)return fog.addedRadiance+fog.transmittance*contribution(weight,escapedLight(ray.origin,ray.direction,0.,true));
+    if(!ray.hit)return fog.addedRadiance+fog.transmittance*escapedLight(weight,ray.origin,ray.direction,0.,true);
     vec3 transmission;
     vec3 atmosphereLight=aerialPerspective(ray.origin,ray.direction,distanceToSurface,transmission);
     Hit h=ray.surface;

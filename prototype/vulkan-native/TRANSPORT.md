@@ -230,15 +230,26 @@ scene, changing renderer or resizing cancels pending captures with a message.
 | `f2Radius` | 0.125 | Initial merging radius in blocks, from 0.001 through 4. The radius shrinks with the iteration number. |
 | `f2MergeLimit` | 32 | Maximum photon draws per neighboring hash bucket, from 1 through 1024. |
 
-Each PBE1 light path stores a diffuse vertex for connection and a second hit
-for merging. Camera vertices can use both. The power heuristic also accounts
-for ordinary direct lighting and emitter hits where the strategies overlap.
+Light paths start at PBE1 emitters, the solar disk or the sky. With both
+local and distant lights, each group receives half the paths in expectation.
+The distant group uses the sun alone when sky sampling is disabled. A uniform
+disk perpendicular to the sampled direction launches parallel rays toward
+a sphere of radius 64 blocks centered at the frozen camera. Visibility at
+the first vertex includes occluders beyond the launch disk. Distant vertices
+outside the sphere stay with the eye estimator. Sky launches use the dome
+CDF, while the eye proposal still includes the portals.
+
+Each path stores a diffuse vertex for connection and a second hit for merging.
+The camera path supplies the texture footprint and, in spectral mode, the
+wavelengths at both vertices. The power heuristic accounts for ordinary
+direct lighting, emitter hits and sky escapes where the strategies overlap.
 A count, two-level prefix sum and scatter pass build a compact list of
 all photon arrivals. Small buckets are evaluated in full. Larger buckets use
 a stratified subset weighted by the inverse sampling fraction. Merging checks
 actual cell coordinates after hashing, uses a finite disk and rejects mismatched
-normals and layers. The approximation can blur thin edges. Sky, sun, fog and
-smooth refractive connections stay on the eye paths. Scattering materials sample a fresh surface or diffusion path per iteration.
+normals and layers. The approximation can blur thin edges. In-scattered fog
+and specular connections stay on the eye paths. Scattering materials sample
+a fresh surface or diffusion path per iteration.
 The screenshot renderer borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
 map, and releases them after the graphics fence for the final readback.
 
