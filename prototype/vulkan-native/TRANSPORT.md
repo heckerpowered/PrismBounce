@@ -93,10 +93,20 @@ the requested byte count. Async RR uses two renderers.
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
 | `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. Probes sample three projection axes and stay on same-material triangles connected by matching edges. Temporal and spatial reservoirs replay the probe. `scatterWeight` ranges from 0 to 1 and defaults to 0.5. |
 | `mcmc` | false | Applies a Metropolis step to the full PT selection, including on the first frame. Joint PT also permits a move between direct and continued paths. |
-| `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
+| `twoLevel` | false | Uses eight cheap evaluations of cached incident radiance and a paired correction from the traced path. Adds 4 MiB per renderer. |
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate when RR is installed. Standalone keeps the full V-buffer. |
 | `maxReuseFrames` | 8 | Maximum consecutive skipped dispatches per reprojected pixel, from 0 to 255. Zero forces fresh shading. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
+
+[Two-level Monte Carlo](https://doi.org/10.1111/cgf.70050) uses a directional
+RGB approximation of incoming light. Each half-block cell maintains six
+signed-axis averages and estimates the correlation between the prediction
+and the full transport estimate. The shader uses the preceding bank for
+both the eight cosine samples and the paired prediction on the actual
+BSDF or guided ray. Proposal densities are evaluated separately. The
+current sample trains the next bank. Empty cells and nonpositive estimated
+covariance leave the full estimate unchanged. This model works independently
+of the sparse sampling network, world reservoir reuse and SHaRC.
 
 Area ReSTIR transports a sample between frames using the depth of the
 pinhole hit. At each sampled aperture position the thin-lens projection

@@ -57,7 +57,7 @@
 | 09 | CLTC、EON BRDF | `cltc`、`eon` 默认开，粗糙度由场景控制。 |
 | 10–16 | 材质专用着色器、SER 活跃状态精简、半精度、活跃路径压缩、子组队列、射线排序、有界工作组 | `wavefront` 下使用 `materialShaders`、`halfState`、`subgroupQueue`、`raySort`、`persistentThreads`、`waveGroups=1024`、`waveMiB=64`。SER 独立选择。 |
 | 17–18 | PT 压缩、时域梯度 | PT 每条 16 字节，`temporalGradient` 默认开。 |
-| 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。 |
+| 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。`twoLevel` 使用六方向入射光缓存，每个渲染器增加 4 MiB。 |
 | 22–24 | 世界空间持久储存、神经稀疏采样、ReSTIR-MCMC | `worldReservoirs` 默认开。`adaptive=true` 同时启用 `neural`，可单独关闭网络。`mcmc` 默认关。 |
 | 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要散射半径大于零，散射比例为 0 到 1，同材质三角形必须有共边连接。`collaborative` 需要子组 shuffle 和 ballot，关闭后仍做双线性过滤。`bilinear=false` 使用最近邻。 |
 | ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT`、`spatial` 默认开。`spatial` 允许第一帧就使用当前帧的配对候选。`jointPT` 依赖 DI 和 PT。 |

@@ -332,27 +332,6 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
 
 #endif
 
-// Cheap control variate. Evaluate exactly the same direction for the paired
-// residual and estimate its mean with a separate set of lower-cost draws.
-vec3 coarseIncident(vec3 p,Diffuse b,vec3 wi){
-    float pdf=continuationPdf(p,b,wi);
-    if(pdf<=0. || wi.y<=0.)return vec3(0);
-    return reflected(b,wi)*airSky(wi)*(camera.skyScale/pdf);
-}
-vec3 twoLevelCorrection(CameraRay ray,Diffuse b,PathCandidate fresh,uint seed){
-#ifdef PRISM_TWO_LEVEL
-    vec3 p=surfaceOrigin(ray.surface);
-    vec3 mean=vec3(0);
-    for(uint i=0u;i<8u;i++){
-        vec3 wi=continuationSample(p,b,sobol(i,seed).xy);
-        mean+=coarseIncident(p,b,wi);
-    }
-    return mean*.125-coarseIncident(p,b,fresh.direction);
-#else
-    return vec3(0);
-#endif
-}
-
 vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
     uint seed=indirectSeed(stream),rng=hash(seed^0x71422536u);
     uvec2 seeds=legSeeds(seed),lightSeeds=uvec2(hash(stream^0x9f4dff5u),stream);
@@ -429,19 +408,25 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
         estimators+=1.;
     }
 #endif
+    uint newCell=0u;
     if(tileLeader(ray.pixel)){
         uvec4 packed=packedPath(pt,tile);
 #ifdef PRISM_PT
         historyRecords[destination(ray.pixel)+PT_SLOT]=packed;
         countPath(packed.w&ORIGIN_MASK,pt.selected.direct,pt.age);
 #endif
-#if defined(PRISM_PERSIST) || defined(PRISM_PG)
+#if defined(PRISM_PERSIST) || defined(PRISM_PG) || defined(PRISM_TWO_LEVEL)
         // Direct-light proposals already drive NEE-AT. Feed only true BSDF
         // continuations into the directional guide.
         vec3 direction=pt.selected.direct?fresh.direction:pt.selected.direction;
         vec3 guided=pt.selected.direct?fresh.value:transport;
-        publishWorld(p,b.n,direct,packed,direction,pathTarget(abs(guided)));
+        newCell=publishWorld(p,b.n,direct,packed,direction,pathTarget(abs(guided)));
 #endif
     }
-    return result/estimators+twoLevelCorrection(ray,b,fresh,hash(seed^0x76d14623u));
+    result/=estimators;
+#ifdef PRISM_TWO_LEVEL
+    result+=twoLevelCorrection(previousCell(p,b.n),newCell,b,fresh.direction,fresh.pdf,
+                               fresh.value,result,hash(seed^0x76d14623u));
+#endif
+    return result;
 }

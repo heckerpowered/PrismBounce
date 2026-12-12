@@ -18,7 +18,9 @@ final class TransportPasses {
     private static final int GRID_SAMPLES = 16*16*16*4;
     private static final int PREPARE_GROUPS = 1024;
     private static final int HEADER_WORDS = 4096;
-    private static final int WORLD_WORDS = 22;
+    private static final int WORLD_CORE_WORDS = 22;
+    // Six FP16 RGB/weight pairs of words and four FP32 regression moments.
+    private static final int WORLD_WORDS = WORLD_CORE_WORDS + (TransportSettings.TWO_LEVEL ? 16 : 0);
     private final int width,height,tileSize;
     private final List<Storage> storage = new ArrayList<>();
     private final String definitions;
@@ -54,7 +56,7 @@ final class TransportPasses {
             +(feedbackEnabled?"#define PRISM_NEE_AT 1\n#define FEEDBACK_NODES "+nodes+"u\n":"")
             +"#define WORLD_CELLS "+WORLD_CELLS+"u\n#define GRID_SAMPLES "+GRID_SAMPLES+"u\n"
             +"#define DUPLICATION_SLOTS "+lineageSlots+"u\n#define HEADER_WORDS "+HEADER_WORDS+"u\n"
-            +"#define WORLD_WORDS "+WORLD_WORDS+"u\n";
+            +"#define WORLD_WORDS "+WORLD_WORDS+"u\n#define RADIANCE_SLOT "+WORLD_CORE_WORDS+"u\n";
         System.out.printf("PRISM_PASSES storageMiB=%.2f subgroup=%s features=%s%n",
             storage.stream().mapToLong(Storage::bytes).sum()/1048576.,subgroup,definitions.replace('\n',' '));
     }

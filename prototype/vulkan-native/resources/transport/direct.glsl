@@ -159,11 +159,11 @@ vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uvec2 seeds,out Direct
     return result;
 }
 
-void publishWorld(vec3 p,vec3 n,DirectReservoir direct,uvec4 path,vec3 direction,float energy){
+uint publishWorld(vec3 p,vec3 n,DirectReservoir direct,uvec4 path,vec3 direction,float energy){
     uint key=worldKey(p,n),at=worldAddress(key,writeBank());
     // Readers only touch the other bank. The first writer to claim a cell
     // owns all of its words until the dispatch has completed.
-    if(atomicCompSwap(spatial[at],0u,1u)!=0u)return;
+    if(atomicCompSwap(spatial[at],0u,1u)!=0u)return 0u;
     spatial[at+1u]=key;
     spatial[at+2u]=camera.seed;
     spatial[at+3u]=encodeNormal(n);
@@ -173,4 +173,5 @@ void publishWorld(vec3 p,vec3 n,DirectReservoir direct,uvec4 path,vec3 direction
 #ifdef PRISM_PG
     fitGuide(at,previousCell(p,n),n,direction,energy);
 #endif
+    return at;
 }

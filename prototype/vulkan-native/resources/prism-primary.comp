@@ -1891,6 +1891,9 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #ifdef PRISM_SMS
 #include "transport/distant.glsl"
 #endif
+#ifdef PRISM_TWO_LEVEL
+#include "transport/two-level.glsl"
+#endif
 #include "transport/indirect.glsl"
 #ifdef PASS_SPATIAL
 #include "transport/spatial.glsl"
