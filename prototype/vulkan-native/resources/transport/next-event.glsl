@@ -2,10 +2,7 @@
 // reference samples all available families. The realtime profile reserves
 // a disk sample at the first vertex, then draws one of the remaining
 // families. All subsequent vertices have one draw in total.
-//
-// Rates depend only on the receiving vertex. The continuation can recover
-// its competing light density without storing another record on the path.
-vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth){
+vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth,uvec4 prior){
     bool exterior=layers.y==0u && camera.skyScale>0.;
 #ifdef PRISM_REFERENCE
     // There is no explicit exit strategy on the reference walk.
@@ -43,8 +40,7 @@ vec3 lightRates(vec3 p,vec3 n,uvec4 layers,int depth){
 #ifdef PRISM_GUIDE_CELLS
         // At the primary vertex disk sampling has a separate stratum.
         // Learn the relative payoff of local lights versus the sky only.
-        if(depth==0 && enabled.x>0. && enabled.z>0. && dot(n,n)>0.){
-            uvec4 prior=previousGuide(directionKey(p,n,layers.x));
+        if(prior.y>0u && enabled.x>0. && enabled.z>0.){
             vec3 learned=vec3(float(prior.z),0.,float(prior.w));
             float mass=learned.x+learned.z;
             if(mass>0.)prediction=mix(prediction,learned/mass,guideConfidence(prior.y));
@@ -112,10 +108,17 @@ bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
 // straight path, compare rate * conditional PDF with the continuation
 // density. A delta chain also accounts for the optical Jacobian and
 // the probability of continuing through its exact Fresnel events.
-vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth,
-                  vec3 draws,uint seed){
+void sampleDirectLighting(inout PathState state,vec3 p,Diffuse b,bool volume,float g,int depth,
+                          vec3 draws,uint seed){
     vec3 n=volume?vec3(0):b.n;
-    vec3 rates=selectLights(lightRates(p,n,state.layers,depth),seed);
+    uvec4 prior=uvec4(0);
+#ifdef PRISM_GUIDE_CELLS
+    if(!volume)prior=selectGuide(p,n,state.layers.x,depth);
+#endif
+    // Preserve every family's marginal probability before drawing a subset.
+    // The continued ray can hit a source we did not explicitly sample.
+    state.prevLightRates=lightRates(p,n,state.layers,depth,prior);
+    vec3 rates=selectLights(state.prevLightRates,seed);
     vec3 result=vec3(0);
     for(int i=0;i<3;i++){
         float rate=rates[i];
@@ -145,10 +148,10 @@ vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth
 #endif
         result+=estimate;
     }
-    return result;
+    state.radiance+=result;
 }
 
-vec3 volumeLighting(PathState state,vec3 p,float g,int depth,uint seed){
+void sampleVolumeLighting(inout PathState state,vec3 p,float g,int depth,uint seed){
     Diffuse unused=Diffuse(vec3(0),vec3(0),vec3(0),0.);
     // Volume events already have a path-specific random seed. They have
     // no shared progressive Sobol index across pixels.
@@ -157,5 +160,32 @@ vec3 volumeLighting(PathState state,vec3 p,float g,int depth,uint seed){
     draws.x=sample01(rng);
     draws.y=sample01(rng);
     draws.z=sample01(rng);
-    return walkLighting(state,p,unused,true,g,depth,draws,seed);
+    sampleDirectLighting(state,p,unused,true,g,depth,draws,seed);
+}
+
+// The two distant components have different conditional densities. Keep
+// them separate through spectral conversion as well as MIS. A camera ray
+// or a chain with no light-side strategy has zero competing density.
+vec3 escapedWalk(PathState state,vec3 receiver,float connectionDensity){
+    vec3 d=state.direction;
+    if(camera.skyScale<=0. || d.y<=0.)return vec3(0);
+    float skyWeight=1.;
+#ifdef PRISM_SKY
+    if(connectionDensity>0. && state.prevLightRates.z>0.){
+        float pdf=state.prevLightRates.z*environmentPdf(receiver,d);
+        if(pdf>0.)skyWeight=prismEmitterPowerWeight(state.prevBsdf,connectionDensity*pdf);
+    }
+#endif
+    vec3 result=skyWeight*contribution(state.throughput,skyLight(state.origin,d,false));
+    bool solar=insideDisk(d,sunDirection(),solarCap),lunar=litMoon(d);
+    if(solar || lunar){
+        float diskWeight=1.;
+        if(connectionDensity>0. && state.prevLightRates.y>0.){
+            float pdf=state.prevLightRates.y*diskPdf(solar,lunar);
+            if(pdf>0.)diskWeight=prismEmitterPowerWeight(state.prevBsdf,connectionDensity*pdf);
+        }
+        vec3 disk=diskEmission(solar,lunar)*clearBeam(state.origin,d);
+        result+=diskWeight*contribution(state.throughput,disk);
+    }
+    return camera.skyScale*result;
 }

@@ -66,18 +66,20 @@ float guideConfidence(uint observations){
 struct DirectionalGuide {vec4 inner,outer;float share;};
 DirectionalGuide directionGuide;
 
-void selectGuide(vec3 p,vec3 n,uint region,int depth){
+// Return the same header for light selection, even when only the direct
+// scores have observations and the continuation histogram is still empty.
+uvec4 selectGuide(vec3 p,vec3 n,uint region,int depth){
     directionGuide.share=0.;
-    if(depth!=0)return;
+    if(depth!=0)return uvec4(0);
     directMass=uvec2(0);
     uint key=directionKey(p,n,region);
     uvec4 prior=previousGuide(key);
-    if(prior.y==0u)return;
+    if(prior.y==0u)return prior;
     uint at=directionCell(key,true);
     vec4 inner=vec4(historyRecords[at+1u]),outer=vec4(historyRecords[at+2u]);
     float total=dot(inner+outer,vec4(1));
-    if(total<=0.)return;
-    directionGuide=DirectionalGuide(inner/total,outer/total,guideConfidence(prior.y));
+    if(total>0.)directionGuide=DirectionalGuide(inner/total,outer/total,guideConfidence(prior.y));
+    return prior;
 }
 
 float continuationPdf(vec3 p,Diffuse b,vec3 wi){

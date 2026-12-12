@@ -128,7 +128,7 @@ bool scatterInVolume(inout PathState state,float span,int depth,uint seed){
     advanceCone(state.cone,span);
     bool continuation=depth<PRISM_MAX_BOUNCES;
 #ifdef PRISM_VOLUME_WALK
-    state.radiance+=volumeLighting(state,p,g,depth,seed);
+    sampleVolumeLighting(state,p,g,depth,seed);
 #else
     uint lighting=hash(seed^0xb73e4825u);
     vec3 draws=sobol(seed,0xd74825a3u);

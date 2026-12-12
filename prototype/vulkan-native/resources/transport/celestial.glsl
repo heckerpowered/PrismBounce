@@ -106,12 +106,17 @@ float diskPdf(vec3 d){
     return d.y>0.?diskPdf(insideDisk(d,sunDirection(),solarCap),litMoon(d)):0.;
 }
 
-vec3 diskRadiance(vec3 d,bool sampled){
-    if(d.y<=0.)return vec3(0);
-    bool solar=insideDisk(d,sunDirection(),solarCap),lunar=litMoon(d);
+vec3 diskEmission(bool solar,bool lunar){
     vec3 L=vec3(0);
     if(solar)L+=solarIrradiance/(skyTurn*solarCap);
     if(lunar)L+=fullMoonIrradiance/(skyTurn*moonCap);
+    return L;
+}
+
+vec3 diskRadiance(vec3 d,bool sampled){
+    if(d.y<=0.)return vec3(0);
+    bool solar=insideDisk(d,sunDirection(),solarCap),lunar=litMoon(d);
+    vec3 L=diskEmission(solar,lunar);
     if(!sampled)return L;
     float pdf=diskPdf(solar,lunar);
     return pdf>0.?L/pdf:vec3(0);

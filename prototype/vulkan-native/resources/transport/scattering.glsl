@@ -80,7 +80,7 @@ int sampleAir(inout PathState state,bool hit,float span,int depth,uint seed){
     vec3 p=origin+flight.extent*direction;
     float g=flight.cloud?cloudAnisotropy:fogAnisotropy;
     state.throughput.beta*=flight.cloud?cloudSingleScatterAlbedo:fogSingleScatterAlbedo;
-    state.radiance+=volumeLighting(state,p,g,depth,seed);
+    sampleVolumeLighting(state,p,g,depth,seed);
     if(depth>=PRISM_MAX_BOUNCES || !surviveBounce(state.throughput,state.etaScale,depth+1,seed))return endOfPath;
     advanceCone(state.cone,flight.extent);
     uint rng=hash(seed^0x53718bf7u);

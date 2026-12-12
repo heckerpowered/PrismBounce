@@ -1858,17 +1858,11 @@ vec3 escapedLight(PathWeight w,vec3 eye,vec3 direction,float bsdfPdf,bool primar
         weight=prismEmitterPowerWeight(bsdfPdf,environmentPdf(eye,direction));
     }
 #endif
-#ifdef PRISM_VOLUME_WALK
-    vec3 radiance=contribution(w,skyLight(eye,direction,false))*weight;
-    if(primary)radiance+=contribution(w,diskLight(eye,direction,false));
-    return radiance*camera.skyScale;
-#else
     vec3 incident=skyLight(eye,direction,primary)*camera.skyScale;
 #if SHARC_UPDATE
     return incident*weight;
 #else
     return contribution(w,incident)*weight;
-#endif
 #endif
 }
 
@@ -1884,7 +1878,11 @@ struct PathState {
     RayCone cone;
     PathWeight throughput;
     vec3 radiance;
+#ifdef PRISM_VOLUME_WALK
+    vec3 prevLightRates;
+#else
     vec3 segmentRadiance,segmentWeight;
+#endif
     uvec4 layers;
     float etaScale;
 };
@@ -1909,6 +1907,7 @@ bool surviveBounce(inout PathWeight weight,float etaScale,int bounce,uint stream
     return true;
 }
 
+#ifndef PRISM_VOLUME_WALK
 // Keep only the reflected light at the secondary vertex in GI history.
 // Fog, aerial perspective and the first BSDF belong to the receiving eye.
 void integrateSegment(inout PathState state,CameraRay primary,float segmentLength,bool firstSample,int depth,uint rng){
@@ -1930,6 +1929,7 @@ void integrateSegment(inout PathState state,CameraRay primary,float segmentLengt
     }
 #endif
 }
+#endif
 
 #ifdef PRISM_MEDIA
 #include "transport/interior.glsl"
@@ -1947,15 +1947,13 @@ void integrateSegment(inout PathState state,CameraRay primary,float segmentLengt
 #include "transport/optical-leg.glsl"
 #endif
 
+#ifndef PRISM_VOLUME_WALK
 vec3 surfaceLighting(PathState state,CameraRay ray,vec3 p,Diffuse bsdf,int depth,uvec3 point,
                      uint dimension,uint rng,bool reuse
 #ifdef PRISM_PHOTO
                      ,CameraLink link
 #endif
                      ){
-#ifdef PRISM_VOLUME_WALK
-    return walkLighting(state,p,bsdf,false,0.,depth,sobol(point,dimension),rng);
-#else
     bool continuation=depth<PRISM_MAX_BOUNCES;
     vec3 result=vec3(0);
 #ifdef PRISM_MEDIA
@@ -1994,8 +1992,8 @@ vec3 surfaceLighting(PathState state,CameraRay ray,vec3 p,Diffuse bsdf,int depth
     if(link.areaPdf>0.)return result+photoDirect(state.throughput,p,bsdf,link,draws,rng,continuation);
 #endif
     return result+directLighting(state.throughput,ray,bsdf,draws,rng,reuse,continuation);
-#endif
 }
+#endif
 
 // Both scheduling modes advance the same estimator by one leg. The hit
 // and its material are consumed here and are never part of the next ray.
@@ -2028,43 +2026,39 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 #elif !defined(PRISM_MEDIA)
     integrateSegment(state,primary,segmentLength,firstSample,depth,rng);
 #endif
-    if (!hasHit) {
+    if(!hasHit){
+#ifdef PRISM_VOLUME_WALK
+        vec3 receiver=eye;
+        float density=1.;
+#ifdef PRISM_MEDIA
+        if(throughInterface || state.layers.x!=0u){
+            receiver=leg.origin;
+            density=0.;
+#ifdef PRISM_REALTIME
+            if(state.layers.x==0u)manifoldDensity(leg,state,h,true,density);
+#endif
+        }
+#ifdef PRISM_REALTIME
+        else density=1.-mirrorShare();
+#endif
+#endif
+        state.radiance+=escapedWalk(state,receiver,density);
+#else
 #ifdef PRISM_MEDIA
         if(throughInterface || state.layers.x!=0u){
             float density;
             bool covered=state.layers.x==0u && manifoldDensity(leg,state,h,true,density);
-            float skyWeight=1.,diskWeight=1.;
-#ifdef PRISM_REALTIME
-            if(covered){
-                vec3 rates=lightRates(leg.origin,state.prevNormal,uvec4(leg.initialRegion,0,0,0),depth-1);
-#ifdef PRISM_SKY
-                float skyPdf=rates.z*environmentPdf(leg.origin,direction);
-                if(skyPdf>0.)skyWeight=prismEmitterPowerWeight(state.prevBsdf,density*skyPdf);
-#endif
-                float diskDensity=rates.y*diskPdf(direction);
-                if(diskDensity>0.)diskWeight=prismEmitterPowerWeight(state.prevBsdf,density*diskDensity);
-            }
-#else
 #ifdef PRISM_SKY
             if(covered && environmentPdf(leg.origin,direction)>0.)return false;
 #endif
-            if(covered)diskWeight=0.;
-#endif
-            vec3 incident=skyWeight*contribution(state.throughput,skyLight(eye,direction,false));
-            if(diskWeight>0.)incident+=diskWeight*contribution(state.throughput,diskLight(eye,direction,false));
+            vec3 incident=contribution(state.throughput,skyLight(eye,direction,false));
+            if(!covered)incident+=contribution(state.throughput,diskLight(eye,direction,false));
             state.radiance+=camera.skyScale*incident;
             return false;
         }
 #endif
-        vec3 rates=vec3(1);
-#ifdef PRISM_REALTIME
-        if(depth>0)rates=lightRates(eye,state.prevNormal,state.layers,depth-1)*(1.-mirrorShare());
-#endif
-        // Divide the continuation PDF by the family probability so the
-        // existing power heuristic compares it with the conditional PDF.
-        float skyPdf=rates.z>0.?state.prevBsdf/rates.z:state.prevBsdf;
-        vec3 environment=escapedLight(state.throughput,eye,direction,skyPdf,depth==0);
-        vec3 disk=depth>0 && rates.y>0.?escapedDisk(state.throughput,eye,direction,state.prevBsdf/rates.y):vec3(0);
+        vec3 environment=escapedLight(state.throughput,eye,direction,state.prevBsdf,depth==0);
+        vec3 disk=depth>0?escapedDisk(state.throughput,eye,direction,state.prevBsdf):vec3(0);
 #if defined(PRISM_PHOTO) && defined(PRISM_SKY)
         if(depth>=2 && link.areaPdf>0. && direction.y>0.)
             environment*=skyConnectionWeights(link,eye,state.prevNormal,direction,false,depth-1).x;
@@ -2074,6 +2068,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
             disk*=skyConnectionWeights(link,eye,state.prevNormal,direction,true,depth-1).x;
 #endif
         state.radiance+=environment+disk;
+#endif
         return false;
     }
 #ifdef PRISM_SER
@@ -2109,7 +2104,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         if(throughInterface && state.layers.x==0u && any(greaterThan(le,vec3(0))) &&
            manifoldDensity(leg,state,h,false,pLight)){
 #ifdef PRISM_REALTIME
-            pLight*=lightRates(leg.origin,state.prevNormal,uvec4(leg.initialRegion,0,0,0),depth-1).x;
+            pLight*=state.prevLightRates.x;
 #else
             le=vec3(0);
 #endif
@@ -2122,7 +2117,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         if(depth>0 && !throughInterface && any(greaterThan(le,vec3(0)))){
             pLight=lightAreaPdf(h.triangle,h.uv,h.point,eye,state.prevNormal)*dot(segment,segment)/cosLight;
 #ifdef PRISM_REALTIME
-            pLight*=lightRates(eye,state.prevNormal,state.layers,depth-1).x;
+            pLight*=state.prevLightRates.x;
             if(state.layers.x==0u)pLight*=1.-mirrorShare();
 #endif
         }
@@ -2142,15 +2137,16 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     else link=CameraLink(vec3(0),0.,0.,0.);
 #endif
     eye=surfaceOrigin(h);
-#ifdef PRISM_GUIDE_CELLS
-    selectGuide(eye,bsdf.n,state.layers.x,depth);
-#endif
+#ifdef PRISM_VOLUME_WALK
+    sampleDirectLighting(state,eye,bsdf,false,0.,depth,sobol(point,dimension),rng);
+#else
     bool reuse=firstSample && depth==0 && !throughInterface && camera.restirMode>2 && camera.restirMode<=4;
     state.radiance+=surfaceLighting(state,primary,eye,bsdf,depth,point,dimension,rng,reuse
 #ifdef PRISM_PHOTO
                                     ,link
 #endif
                                     );
+#endif
     if(depth==PRISM_MAX_BOUNCES)return false;
     state.prevNormal=h.normal;
     vec2 bounceDraw;
@@ -2181,7 +2177,11 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 PathState traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
                int firstDepth,vec3 prevNormal,float prevBsdf,RayCone cone,PathWeight throughput) {
     PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,
-                              vec3(0),vec3(0),vec3(0),uvec4(0),1.);
+                              vec3(0),vec3(0),
+#ifndef PRISM_VOLUME_WALK
+                              vec3(0),
+#endif
+                              uvec4(0),1.);
 #ifdef PRISM_MEDIA
     if(firstDepth==0)state.layers=cameraLayers(primary.origin);
 #endif
