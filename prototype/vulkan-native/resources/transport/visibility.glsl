@@ -124,8 +124,8 @@ float pilot(CameraRay ray,uint seed){
     Hit h=ray.surface;
     vec3 p=surfaceOrigin(h);
     Diffuse b=Diffuse(h.normal,-ray.direction,h.surface.albedo*.86,materialRoughness(h.id));
-    vec3 wi,sun=sampleSun(seed);
-    vec3 incident=distantLight(p,sun,true,seed,wi);
+    vec3 wi,diskDir=sampleCelestialDisk(seed);
+    vec3 incident=distantLight(p,diskDir,true,seed,wi);
     vec3 estimate=reflected(b,wi)*incident;
     if(h.id!=0xffffffffu && dot(h.geometricNormal,-ray.direction)>0.)estimate+=prismEmittedRadiance(h.id,h.uv);
     EmitterPoint l;

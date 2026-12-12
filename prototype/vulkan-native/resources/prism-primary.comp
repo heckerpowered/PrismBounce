@@ -36,8 +36,9 @@ layout(push_constant) uniform CameraData {
     vec4 right;
     vec4 up;
     vec4 prevEyeFov;
-    vec4 prevForwardAspect;
-    uint samplesAndWitness;
+    vec3 prevForward;
+    uint orbitAngles; // unsigned 16-bit turns, sun low and moon high
+    uint samplesAndWitness; // samples in bits 0..7, signed witness in 8..15, sky code in 16..31
 #ifdef PRISM_PHOTO
     uint photoFirstRow;
 #else
@@ -54,7 +55,6 @@ uint lightTable(){return material[material.length()-3];}
 uint rankTable(){return material[material.length()-2];}
 uint farTable(){return material[material.length()-1];}
 vec3 scenePoint(uint at){return uintBitsToFloat(uvec3(material[at],material[at+1u],material[at+2u]));}
-const vec3 lightDirection=vec3(-0.5667,0.7556,0.3274);
 #define PRISM_MESH_WORD(i) material[2u+(i)]
 #define PRISM_MATERIAL_WORD(i) material[2u+material[0]+(i)]// MTL1 words produced by native_materials.py; source texels remain RGBA8.
 #ifndef PRISM_MATERIAL_WORD
@@ -516,73 +516,82 @@ float cellEnd(vec2 at,vec2 dir){
     dt=mix(dt,vec2(1e10),lessThan(abs(dir),vec2(1e-8)));
     return min(dt.x,dt.y);
 }
-vec2 cloudInterval(vec3 p,vec3 d){
-    return vec2(max(0.,(cloudBase()-p.y)/d.y),min((cloudBase()+4.-p.y)/d.y,1728.));
+const float cloudRange=1728.;
+// Visibility and visible-sky scattering follow the same cells. Limit a
+// finite segment at its glass interface before starting the next segment.
+vec2 cloudInterval(vec3 p,vec3 wi,float extent){
+    float bottom=cloudBase(),top=bottom+4.;
+    vec2 span=vec2(0,min(extent,cloudRange));
+    if(abs(wi.y)<1.e-8)return p.y<bottom || p.y>=top?vec2(0):span;
+    float a=(bottom-p.y)/wi.y,b=(top-p.y)/wi.y;
+    return vec2(max(0.,min(a,b)),min(span.y,max(a,b)));
 }
-float cloudTransmittance(vec3 p,vec3 wi,float extent) {
-    float start=0., end=min(extent,1728.);
-    float bottom=cloudBase(), top=bottom+4.;
-    if (abs(wi.y)<1.e-8) {
-        if (p.y<bottom || p.y>=top) return 1.;
-    } else {
-        float a=(bottom-p.y)/wi.y, b=(top-p.y)/wi.y;
-        start=max(start,min(a,b));
-        end=min(end,max(a,b));
-    }
+float cloudStep(vec3 p,vec3 wi,inout vec2 span){
+    float probe=min(span.x+.0001,span.y);
+    vec2 at=grid(p+wi*probe);
+    float next=min(probe+max(.0001,cellEnd(at,wi.xz)),span.y);
+    float lengthInCell=next-span.x;
+    span.x=next;
+    return extinction*lengthInCell*cellDensity(ivec2(floor(at)));
+}
+float cloudTransmittance(vec3 p,vec3 wi,float extent){
+    vec2 span=cloudInterval(p,wi,extent);
     float tau=0.;
     // In 1728 blocks a unit ray crosses at most 206 cells of the 12-block XZ grid.
-    for (int i=0;i<208 && start<end;i++) {
-        float probe=min(start+.0001,end);
-        vec2 at=grid(p+wi*probe);
-        float next=min(probe+max(.0001,cellEnd(at,wi.xz)),end);
-        tau+=extinction*(next-start)*cellDensity(ivec2(floor(at)));
-        start=next;
-    }
+    for(int i=0;i<208 && span.x<span.y;i++)tau+=cloudStep(p,wi,span);
     return exp(-tau);
 }
-float solarT(vec3 p) {
-    return cloudTransmittance(p,normalize(lightDirection),1728.);
-}
+#include "transport/celestial.glsl"
 #include "transport/atmosphere.glsl"
+
 vec3 airSky(vec3 dir) {
 #ifdef PRISM_ATMOSPHERE
     return skyView(camera.eyeFov.xyz,dir);
 #else
     float altitude=sqrt(clamp(dir.y,0.,1.));
-    return mix(vec3(.43,.62,.91),vec3(.16,.40,1.05),altitude)*.71;
+    return mix(vec3(.43,.62,.91),vec3(.16,.40,1.05),altitude)*(.71*ambientTint());
 #endif
 }
 float phaseHG(float cosTheta,float g) {
     return (1.-g*g)/(12.5663706*pow(max(1.+g*g-2.*g*cosTheta,.001),1.5));
 }
+vec3 cloudBeam(vec3 p,vec3 view,vec3 axis,vec3 irradiance){
+    if(axis.y<=0. || irradiance.y<=0.)return vec3(0);
+    float phase=.27+1.75*phaseHG(dot(view,axis),.58);
+    return phase*irradiance*clearBeam(p,axis);
+}
 vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
-    if(dir.y<=0.)return firstRay?vec3(.25,.34,.46):vec3(.045,.048,.055);
+    if(dir.y<=0.)return ambientTint()*(firstRay?vec3(.25,.34,.46):vec3(.045,.048,.055));
 #ifdef PRISM_ATMOSPHERE
     vec3 clear=skyView(p,dir);
 #else
     vec3 clear=airSky(dir);
 #endif
-    if(firstRay && dot(dir,normalize(lightDirection))>=1.-solarCap)
-        clear+=sunlightAt(p,dir)/(6.28318530718*solarCap);
-    if(p.y>=cloudBase()+4.||dir.y<.004)return clear;
-    vec2 span=cloudInterval(p,dir);
-    float forward=phaseHG(dot(dir,lightDirection),.58);
+    // The whole clear sky, including the visible disk, is transmitted once
+    // through the view ray. Clouds do not change the lunar phase or its PDF.
+    if(firstRay)clear+=diskRadiance(dir,false)*clearBeam(p,dir);
+    if(p.y>=cloudBase()+4.)return clear;
+    vec2 span=cloudInterval(p,dir,cloudRange);
+    if(span.x>=span.y)return clear;
+    vec3 sun=sunDirection(),moon=moonDirection();
+    vec3 middle=vec3(p.x,cloudBase()+2.,p.z);
+    vec3 daylight=cloudBeam(middle,dir,sun,solarIrradiance);
+    vec3 moonlight=cloudBeam(middle,dir,moon,moonIrradiance());
+    vec3 ambient=vec3(.38,.42,.49)*ambientTint();
     float trans=1.;
     vec3 scatter=vec3(0.);
-    for(int i=0;i<128&&span.x<span.y;i++){
-        float probe=min(span.x+.001,span.y);
-        vec2 at=grid(p+dir*probe);
-        float end=min(probe+max(.0001,cellEnd(at,dir.xz)),span.y);
-        float cloud=cellDensity(ivec2(floor(at)));
-        if(cloud>0.){
-            float stepT=exp(-extinction*cloud*(end-span.x));
-            float sun=solarT(p+dir*(.5*(end+span.x)));
-            vec3 source=vec3(1.34,1.13,.91)*sun*(.27+1.75*forward)+vec3(.38,.42,.49);
-            scatter+=trans*(1.-stepT)*source;
-            trans*=stepT;
-            if(trans<.008)break;
-        }
-        span.x=end;
+    for(int i=0;i<208 && span.x<span.y;i++){
+        float start=span.x;
+        float tau=cloudStep(p,dir,span);
+        if(tau<=0.)continue;
+        float stepT=exp(-tau);
+        vec3 point=p+dir*(.5*(start+span.x));
+        vec3 source=ambient;
+        if(daylight.y>0.)source+=daylight*cloudTransmittance(point,sun,cloudRange);
+        if(moonlight.y>0.)source+=moonlight*cloudTransmittance(point,moon,cloudRange);
+        scatter+=trans*(1.-stepT)*source;
+        trans*=stepT;
+        if(trans==0.)break;
     }
     return clear*trans+scatter;
 }
@@ -858,11 +867,11 @@ float sceneRayLimit(vec3 p) {
 
 uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf);
 
-// Evaluate a distant direction at the receiver. A window can change the local
-// direction used by the phase function or BSDF. The outgoing direction samples
-// the cloud layer once, either in skyLight or in the solar shadow calculation.
+// A window can change the receiver's phase-function or BSDF direction.
+// Trace the exterior cloud segment once from the last interface, either
+// in skyLight or in the direct disk estimator.
 #include "transport/sky.glsl"
-vec3 evaluateDistant(vec3 p,vec3 outside,bool solar,uvec2 planes,out vec3 wi){
+vec3 evaluateDistant(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi){
     wi=outside;
     if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
     vec3 exitPoint=p,transmission=vec3(1.);
@@ -874,37 +883,32 @@ vec3 evaluateDistant(vec3 p,vec3 outside,bool solar,uvec2 planes,out vec3 wi){
         if(!connectSpecularSky(p,outside,planes,incoming,exitPoint,transmission))return vec3(0);
         wi=incoming;
     }
-    vec3 incident=solar?sunlightAt(exitPoint,outside)*cloudTransmittance(exitPoint,outside,1728.)
-                       :skyLight(exitPoint,outside,false);
+    vec3 incident;
+    if(fromDisk){
+        incident=diskRadiance(outside,true)*clearBeam(exitPoint,outside);
+        incident*=cloudTransmittance(exitPoint,outside,cloudRange);
+    }else incident=skyLight(exitPoint,outside,false);
     return camera.skyScale*incident*transmission*airToSky(exitPoint,outside);
 }
-vec3 distantConnection(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi,out bool refracted){
+vec3 distantConnection(vec3 p,vec3 outside,bool fromDisk,inout uint rng,out vec3 wi,out bool refracted){
     refracted=false;
     wi=outside;
     if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
     float pmf;
     uvec2 planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,material[glassTable()],rng,pmf);
     refracted=planes.x!=0u;
-    return evaluateDistant(p,outside,solar,planes,wi)/pmf;
+    return evaluateDistant(p,outside,fromDisk,planes,wi)/pmf;
 }
 
-vec3 distantLight(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi){
+vec3 distantLight(vec3 p,vec3 outside,bool fromDisk,inout uint rng,out vec3 wi){
     bool refracted;
-    return distantConnection(p,outside,solar,rng,wi,refracted);
+    return distantConnection(p,outside,fromDisk,rng,wi,refracted);
 }
 
-// Uniform solar disk. RGB is integrated irradiance on a perpendicular plane.
-vec3 sampleSun(inout uint rng){
-    vec3 axis=normalize(lightDirection);
-    float phi=6.2831853*sample01(rng);
-    float cosTheta=1.-solarCap*sample01(rng);
-    return axis*cosTheta+tangentFrame(axis)*vec2(cos(phi),sin(phi))*sqrt(max(0.,1.-cosTheta*cosTheta));
-}
-
-vec3 fogSunlight(vec3 p,vec3 viewDirection,inout uint rng) {
+vec3 fogDiskLighting(vec3 p,vec3 viewDirection,inout uint rng) {
     vec3 wi;
-    vec3 sun=sampleSun(rng);
-    vec3 incident=distantLight(p,sun,true,rng,wi);
+    vec3 disk=sampleCelestialDisk(rng);
+    vec3 incident=distantLight(p,disk,true,rng,wi);
     return incident*phaseHG(dot(viewDirection,wi),.37);
 }
 
@@ -1404,10 +1408,10 @@ FogSegment fogBetween(FogViewSegment view,float frontierTau,ivec2 pixel,bool reu
             float skyVisibility=1.;
             if(fogSceneVisibility && traceOccluded(probe,vec3(0,1,0),connectionEpsilon,sceneRayLimit(probe),cameraRay))
                 skyVisibility=.20;
-            sky=camera.skyScale*mix(vec3(.045,.055,.075),airSky(vec3(0,.22,0)),skyVisibility);
+            sky=camera.skyScale*mix(ambientTint()*vec3(.045,.055,.075),airSky(vec3(0,.22,0)),skyVisibility);
             horizon=sky;
         }else sky=fogSkylight(probe,view.direction,rng);
-        environment=sky+fogSunlight(probe,view.direction,rng);
+        environment=sky+fogDiskLighting(probe,view.direction,rng);
     }
     vec3 scatter=fogSingleScatterAlbedo*interaction*environment;
     if(PRISM_EMITTER_WORD(3u)>0u)scatter+=localFogLighting(view,pixel,reuse,sources,rng);
@@ -1692,12 +1696,12 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     {
         uint skyRng=hash(rng^0x7cf88127u);
         state.radiance+=skyEstimate(state.throughput,surfaceOrigin(h),bsdf,depth<2,skyRng);
-        uint solarRng=hash(rng^0x971d9c87u);
+        uint diskRng=hash(rng^0x971d9c87u);
         vec3 wi;
-        vec3 outside=sampleSun(solarRng);
+        vec3 outside=sampleCelestialDisk(diskRng);
         if(dot(outside,h.normal)>0. || material[glassTable()]>0u){
-            vec3 sun=distantLight(surfaceOrigin(h),outside,true,solarRng,wi);
-            state.radiance+=illuminate(state.throughput,bsdf,wi,sun);
+            vec3 diskLight=distantLight(surfaceOrigin(h),outside,true,diskRng,wi);
+            state.radiance+=illuminate(state.throughput,bsdf,wi,diskLight);
         }
     }
 #endif
@@ -1956,7 +1960,7 @@ void main(){
     vec3 sum=index==0u?vec3(0):photoSamples[address].rgb;
     sum+=value;
     photoSamples[address]=vec4(sum,0);
-    if(camera.seed==camera.samplesAndWitness)storeDisplay(p,clamp(sum/float(camera.seed),vec3(0),vec3(65504)));
+    if(camera.seed==(camera.samplesAndWitness&65535u))storeDisplay(p,clamp(sum/float(camera.seed),vec3(0),vec3(65504)));
 }
 #elif defined(PASS_WAVE_INITIAL)
 void main(){startWave();}
@@ -2007,7 +2011,7 @@ void main(){
     reorderThreadEXT(hash(materialKey)&31u,5u);
 #endif
     uint samples=camera.samplesAndWitness&255u;
-    int witnessIndex=int(camera.samplesAndWitness)>>8;
+    int witnessIndex=bitfieldExtract(int(camera.samplesAndWitness),8,8);
     vec2 offset=(vec2(camera.jitter&65535u,camera.jitter>>16u)+.5)/65536.;
     vec2 center=(vec2(p)+offset)/vec2(size);
     vec2 uv0=2*center-1;
@@ -2038,13 +2042,13 @@ void main(){
         // Keep distant surfaces distinct from sky even beyond the host clip plane.
         reversed=clamp(nearZ*(farZ/viewDepth-1.)/(farZ-nearZ),1.e-8,1.);
         vec3 prevDelta=h.point-camera.prevEyeFov.xyz;
-        vec3 side=cross(camera.prevForwardAspect.xyz,vec3(0,1,0));
+        vec3 side=cross(camera.prevForward,vec3(0,1,0));
         vec3 prevRight=dot(side,side)>.0000001?normalize(side):camera.right.xyz;
-        vec3 prevUp=cross(prevRight,camera.prevForwardAspect.xyz);
-        float prevZ=dot(prevDelta,camera.prevForwardAspect.xyz);
+        vec3 prevUp=cross(prevRight,camera.prevForward);
+        float prevZ=dot(prevDelta,camera.prevForward);
         valid=prevZ>0.;
         if(valid){
-            vec2 prevUV=.5+.5*vec2(dot(prevDelta,prevRight)/camera.prevForwardAspect.w,dot(prevDelta,prevUp))/(prevZ*camera.prevEyeFov.w);
+            vec2 prevUV=.5+.5*vec2(dot(prevDelta,prevRight)/camera.forwardAspect.w,dot(prevDelta,prevUp))/(prevZ*camera.prevEyeFov.w);
             motion=(prevUV-center)*size;
         }
     }

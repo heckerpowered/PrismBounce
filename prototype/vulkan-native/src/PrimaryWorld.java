@@ -358,7 +358,9 @@ public final class PrimaryWorld implements ClientModInitializer {
             width=target.width;height=target.height;
             displayedThisFrame=false;
             var cam=renderer.mainCamera();
-            var state=renderer.gameRenderState().levelRenderState.cameraRenderState;
+            var levelState=renderer.gameRenderState().levelRenderState;
+            var state=levelState.cameraRenderState;
+            var celestial=CelestialLighting.capture(levelState,cam,mc.level.dimensionType(),options.skyScale());
             var forward=new Vector3f(cam.forwardVector());
             var right=new Vector3f(cam.leftVector()).negate();
             var up=new Vector3f(cam.upVector());
@@ -377,16 +379,17 @@ public final class PrimaryWorld implements ClientModInitializer {
             var cmd=vk.allocateAndBeginTransientCommandBuffer();
             ++frame;
             var trace=program;
+            boolean historyReset;
             if(async==null){
-                trace.record(cmd,texture.vkImage(),x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
-                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+                historyReset=trace.record(cmd,texture.vkImage(),x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
+                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale(),celestial);
                 photos.trace(cmd);
             }else{
                 long sequence=async.nextFrame();
                 if(AsyncRrPlan.slot(sequence)==1)trace=alternate;
                 var prefix=async.begin();
-                trace.recordTrace(prefix,x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
-                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale());
+                historyReset=trace.recordTrace(prefix,x,y,z,fov,forward,right,up,prevX,prevY,prevZ,prevFov,
+                    prevForward,-1,near,far,cloudBase,0f,frame,options.samples(),options.skyScale(),celestial);
                 photos.trace(prefix);
                 async.enqueue(vk,prefix,sequence);
                 trace.copyToMain(cmd,texture.vkImage());
@@ -398,7 +401,7 @@ public final class PrimaryWorld implements ClientModInitializer {
             lastView=trace;
             photos.publish(disposers);
             if(acceleration!=null)acceleration.afterSubmission(disposers);
-            if(reconstruction!=null)reconstruction.publish(trace,frame,reset);
+            if(reconstruction!=null)reconstruction.publish(trace,frame,reset || historyReset);
         }catch(Exception e){throw new IllegalStateException("Native PrismBounce render failed",e);}
     }
 

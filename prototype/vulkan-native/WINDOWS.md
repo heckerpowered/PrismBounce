@@ -1,6 +1,6 @@
 # PrismBounce 原生 Vulkan 版
 
-这套功能接在 Fabric 26.3 的静态场景渲染器里。游戏相机可以移动，场景几何、发光材质和光照参数在加载时读取。修改 JVM 参数后需要重启。主分支的体素版和这个原生版单独使用。
+这套功能接在 Fabric 26.3 的静态场景渲染器里。游戏相机可以移动，场景几何和发光材质在加载时读取，日月位置与月相跟随游戏。修改 JVM 参数后需要重启。主分支的体素版和这个原生版单独使用。
 
 ## 选择 JAR
 
@@ -44,6 +44,29 @@
 | 严格硬件 | `-Dprism.native.rays=hardware` 要求匹配的场景元数据和设备。默认 `auto` 在不可用时允许软件 BVH。 |
 | SER | 关闭 CLAS、PTLAS 后选择 `ser`。不支持时改走 compute。直接指定 `-Dprism.rt.dispatch=compute` 可固定计算路径。 |
 
+## 日月与云层
+
+主世界天空默认使用 `-Dprism.celestial=true -Dprism.moonPhase=auto`。日月位置和月相取自当前帧，支持自定义时间线。固定月相只影响渲染，月亮仍会升落。例如在夜间用 `-Dprism.moonPhase=first_quarter` 预览上弦月。启动和换月相时可在 `PRISM_CELESTIAL` 日志中查看读到的月相与角度。
+
+| 月相 | `prism.moonPhase` | 月面亮区占比 |
+| --- | --- | --- |
+| 满月 | `full_moon` | 100% |
+| 亏凸月 | `waning_gibbous` | 85.4% |
+| 下弦月 | `third_quarter` | 50% |
+| 残月 | `waning_crescent` | 14.6% |
+| 新月（朔） | `new_moon` | 0% |
+| 蛾眉月 | `waxing_crescent` | 14.6% |
+| 上弦月 | `first_quarter` | 50% |
+| 盈凸月 | `waxing_gibbous` | 85.4% |
+
+相同高度、晴空下的直射月光按亮区面积变化。盈和亏的亮面方向相反。新月没有直射月光，仍保留微弱的夜空底光和场景自发光。月相会影响月面、物体照明与软阴影、间接光、天空散射和体积雾。月相切换、日月中心跨越地平线或大幅跳时会重置光照历史。
+
+云层与月相独立。看向月亮的视线和从地面射向月亮的光线分别穿过云图，因此一个位置看到的遮挡不会套用到整片场景。云图沿用捕获版的固定图案，不模拟实时风雨。
+
+`-Dprism.moonStrength=0.015` 设置满月的光照系数（0 到 1），`-Dprism.moonRadiusDegrees=1.25` 设置月面角半径（0.1° 到 10°）。增大半径会加宽半影，同一月相下的总光照强度保持不变。默认值用于画面表现，未按实测照度标定。
+
+`-Dprism.celestial=false` 恢复固定太阳。没有主世界天空的维度也会保留固定光源。`scene.properties` 中的 `skyScale` 同时缩放日、月和天空，设为 0 时只保留场景光源。
+
 ## 功能开关索引
 
 下表采用合并采样预设。布尔开关用 `-Dprism.名称=true` 或 `false`。所有名称区分大小写。完整的算法范围和默认值见 [TRANSPORT](TRANSPORT.md)。
@@ -52,7 +75,7 @@
 | --- | --- | --- |
 | 01–02 | 稳健原点偏移、Hashed Alpha | 偏移共用。`hashedAlpha`、`coverageMips` 默认开。 |
 | 03–05 | 发光纹理、三角形立体角、Warp Product | 纹理分布由 PBE1 数据生成。`solidAngle`、`warpProduct` 默认开。 |
-| 06–07 | 天空、独立太阳、Portal | `skySampling` 默认开。门户从 `transport.properties` 读取。 |
+| 06–07 | 天空、日月独立采样、Portal | `skySampling` 默认开。门户从 `transport.properties` 读取。 |
 | 08 | ReGIR | `regir=grid`、`onion` 或 `off`。 |
 | 09 | CLTC、EON BRDF | `cltc`、`eon` 默认开，粗糙度由场景控制。 |
 | 10–16 | 材质专用着色器、SER 活跃状态精简、半精度、活跃路径压缩、子组队列、射线排序、有界工作组 | `wavefront` 下使用 `materialShaders`、`halfState`、`subgroupQueue`、`raySort`、`persistentThreads`、`waveGroups=1024`、`waveMiB=64`。SER 独立选择。 |
@@ -62,8 +85,8 @@
 | 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要散射半径大于零，散射比例为 0 到 1，同材质三角形必须有共边连接。`collaborative` 需要子组 shuffle 和 ballot，关闭后仍做双线性过滤。`bilinear=false` 使用最近邻。 |
 | ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT`、`spatial` 默认开。`spatial` 允许第一帧就使用当前帧的配对候选。`jointPT` 依赖 DI 和 PT。`disocclusion` 在历史失效后补选当前帧邻居，`colorTarget` 按 RGB 均方根选择候选。 |
 | ReSTIR PG、NEE-AT | 路径引导、全局和局部光源反馈 | `guiding`、`neeAT` 默认开。 |
-| Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、太阳复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
-| ReSTIR SMS / MNEE | 光滑平面反射及至多两段玻璃折射，复用本地光、太阳和天空的界面序列 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。没有本地光源也可以用太阳和天空。关掉 `sms` 仍保留 DI 的发光点复用。 |
+| Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、日月光复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
+| ReSTIR SMS / MNEE | 光滑平面反射及至多两段玻璃折射，复用本地光、日月和天空的界面序列 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。没有本地光源也可以用日月和天空。关掉 `sms` 仍保留 DI 的发光点复用。 |
 | SHaRC | 训练、解析和查询世界空间辐射缓存 | `-Dprism.sharc=true -Dprism.sharc.sdk=D:\SDK\SHARC`。需要[指定 SDK 版本](TRANSPORT.md#spatially-hashed-radiance-cache)和对应设备特性。 |
 | Hero Wavelength / RGB2Spec | 四波长材质与照明 | `spectral=true`。可放入 `srgb.coeff`，缺省使用内置拟合。 |
 | Adaptive Sub-1 SPP、V-Buffer | 动态刷新着色，保持全分辨率可见性及引导图 | `adaptive=true`。`maxReuseFrames=8` 限制每个像素连续跳过的次数，设为 0 会全量刷新。V-Buffer 在 `combined` 中常开。 |
@@ -95,9 +118,9 @@ python .\prepare_ray_layout.py D:\Prism\captures D:\Prism\scene --opacity-level 
 
 ## 仅普通 F2 截图使用 VCM
 
-`unified` 和 `wavefront` 默认开启 `f2Vcm`。按截图键（支持改键）后锁定相机，默认每个渲染帧累积一次。`f2Samples=16`、`f2LightLog2=17` 和 `f2Radius=0.125` 分别控制迭代次数、每轮发光路径数量的以 2 为底的指数、初始合并半径。`f2MergeLimit=32` 限制每个邻近哈希桶的采样量，支持 1 到 1024。保存沿用游戏截图目录、命名和通知。
+`unified` 和 `wavefront` 默认开启 `f2Vcm`。按截图键（支持改键）后锁定相机、日月位置、月相和云层参数，默认每个渲染帧累积一次。`f2Samples=16`、`f2LightLog2=17` 和 `f2Radius=0.125` 分别控制迭代次数、每轮发光路径数量的以 2 为底的指数、初始合并半径。`f2MergeLimit=32` 限制每个邻近哈希桶的采样量，支持 1 到 1024。保存沿用游戏截图目录、命名和通知。
 
-光源路径可从发光方块、太阳和天空出发。即使没有发光方块也可使用白天的光子图。太阳和天空的首个连接顶点限于相机周围 64 格，范围外由相机路径估计。
+光源路径可从发光方块、太阳、月面亮区和天空出发。日月和天空的首个连接顶点限于相机周围 64 格，范围外由相机路径估计。
 
 高分辨率截图可设 `-Dprism.f2Rows=256`，每帧只处理 256 行，减轻单帧工作量。每轮只构建一次光子图。例如 2160 行、16 轮需要 144 个渲染帧。默认 0 表示整幅图一起算。
 

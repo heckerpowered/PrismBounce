@@ -1,20 +1,21 @@
 package prism.primary;
 
 /**
- * Hillaire-style clear-atmosphere lookup tables for a static capture. Distances
- * in the integrator are km. Solar irradiance is applied once, outside the tables.
+ * Clear-air response to unit irradiance, indexed by source elevation and
+ * relative azimuth. Both celestial bodies share the same tables. Distances
+ * in the integrator are km. Cloud extinction is local to the actual ray.
  */
 final class AtmosphereTables {
     private static final double R = 6360, TOP = 6460;
     private static final double[] RAYLEIGH = {.005802, .013558, .033100};
     private static final double[] OZONE = {.000650, .001881, .000085};
-    private static final int TW = 128, TH = 48, MW = 32, MH = 24, W = 128, H = 64;
+    private static final int TW = 128, TH = 48, MW = 32, MH = 24, W = 64, H = 64;
     private static final double[] ALTITUDES = {0, .5, 4, 16, 50, 100};
     private static final double SUN_Y = .7556 / Math.sqrt(.5667*.5667+.7556*.7556+.3274*.3274);
-    private static final double SUN_AZIMUTH = Math.atan2(.3274,-.5667);
+    private static final int BELOW_HORIZON = 6, ABOVE_HORIZON = 12;
+    private static final int SKY_TEXELS = W * H;
     private final double[] transmittance = new double[3*TW*TH];
     private final double[] multiple = new double[3*MW*MH];
-    private final double[] sky = new double[3*W*H*ALTITUDES.length];
 
     static int append(TransportTables table, boolean physical) {
         var model = new AtmosphereTables();
@@ -22,18 +23,36 @@ final class AtmosphereTables {
             model.buildTransmittance();
             model.buildMultiple();
         }
-        model.buildSky(physical);
-        int header = table.reserve(10);
+        boolean moving = physical && TransportSettings.CELESTIAL;
+        int horizon = moving ? BELOW_HORIZON : 0;
+        int steps = moving ? ABOVE_HORIZON : 0;
+        int slices = horizon + steps + 1;
+        int header = table.reserve(13);
         table.put(header, store(table, model.transmittance));
         table.put(header+1, store(table, model.multiple));
-        table.put(header+2, store(table, model.sky));
-        table.put(header+3, store(table, model.distribution()));
+        int sky = table.reserve(3 * SKY_TEXELS * ALTITUDES.length * slices);
+        int cdf = table.reserve((1 + SKY_TEXELS) * slices);
+        int energy = table.reserve(slices);
+        table.put(header+2, sky);
+        table.put(header+3, cdf);
         table.put(header+4, W);
         table.put(header+5, H);
         table.put(header+6, TW);
         table.put(header+7, TH);
         table.put(header+8, MW);
         table.put(header+9, MH);
+        table.put(header+10, horizon);
+        table.put(header+11, steps);
+        table.put(header+12, energy);
+        for (int i = 0; i < slices; i++) {
+            // Concentrate samples around sunrise and sunset, where the
+            // response changes fastest. The shader inverts this mapping.
+            double t = moving ? (double)(i - horizon) / steps : 0;
+            double sourceY = moving ? t * Math.abs(t) : SUN_Y;
+            model.buildSky(table, physical, sourceY, sky, cdf, energy+i);
+            sky += 3 * SKY_TEXELS * ALTITUDES.length;
+            cdf += 1 + SKY_TEXELS;
+        }
         return header;
     }
 
@@ -133,31 +152,38 @@ final class AtmosphereTables {
         }
     }
 
-    private void buildSky(boolean physical) {
-        for (int level = 0; level < ALTITUDES.length; level++)
+    private void buildSky(TransportTables table, boolean physical, double sourceY,
+                          int sky, int cdf, int energy) {
+        double[] cumulative = new double[1 + SKY_TEXELS];
+        double[] rgb = new double[3];
+        for (int level = 0; level < ALTITUDES.length; level++) {
             for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-                double mu = (y+.5)/H, azimuth = 2*Math.PI*(x+.5)/W-SUN_AZIMUTH;
-                double cosSun = mu*SUN_Y+Math.sqrt((1-mu*mu)*(1-SUN_Y*SUN_Y))*Math.cos(azimuth);
-                double[] rgb = new double[3];
-                if (physical) integrate(R+ALTITUDES[level],mu,SUN_Y,cosSun,32,false,rgb);
-                else {
+                // Mirror symmetry about the source meridian saves half the
+                // storage while retaining the original angular resolution.
+                double mu = (y + .5) / H, azimuth = Math.PI * (x + .5) / W;
+                double cosSource = mu*sourceY + Math.sqrt((1-mu*mu)*(1-sourceY*sourceY))*Math.cos(azimuth);
+                if (physical) {
+                    java.util.Arrays.fill(rgb, 0);
+                    integrate(R+ALTITUDES[level], mu, sourceY, cosSource, 32, false, rgb);
+                } else {
                     rgb[0] = .43-.27*Math.sqrt(mu);
                     rgb[1] = .62-.22*Math.sqrt(mu);
                     rgb[2] = .91+.14*Math.sqrt(mu);
                 }
-                System.arraycopy(rgb,0,sky,3*((level*H+y)*W+x),3);
+                for (double channel : rgb) table.putFloat(sky++, channel);
+                if (level == 0) {
+                    int i = y*W+x;
+                    cumulative[i+1] = cumulative[i]+.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+                }
             }
-    }
-
-    private double[] distribution() {
-        // Equal solid-angle bins. Retain support for clouds and elevated cameras.
-        double[] cumulative = new double[1+W*H];
-        for (int i = 0; i < W*H; i++) {
-            double power = .2126*sky[3*i]+.7152*sky[3*i+1]+.0722*sky[3*i+2];
-            cumulative[i+1] = cumulative[i]+power+.0001;
         }
-        for (int i = 1; i <= W*H; i++)
-            cumulative[i] = .95*cumulative[i]/cumulative[W*H]+.05*i/(W*H);
-        return cumulative;
+        double total = cumulative[SKY_TEXELS];
+        table.putFloat(energy, total / SKY_TEXELS);
+        // Equal solid angle. Preserve support for clouds and high-altitude
+        // views even when the ground-level reference receives no direct sun.
+        for (int i = 0; i <= SKY_TEXELS; i++) {
+            double uniform = (double)i / SKY_TEXELS;
+            table.putFloat(cdf+i, total > 0 ? .95*cumulative[i]/total+.05*uniform : uniform);
+        }
     }
 }

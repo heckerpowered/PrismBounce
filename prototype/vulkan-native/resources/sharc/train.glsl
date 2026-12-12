@@ -30,9 +30,9 @@ void main(){
         advanceCone(cone,distance(p,h.point));
         Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,cone),materialRoughness(h.id));
         p=surfaceOrigin(h);
-        vec3 wi,solar=sampleSun(rng);
-        vec3 sun=distantLight(p,solar,true,rng,wi);
-        vec3 light=reflected(bsdf,wi)*sun+skyEstimate(initialWeight(rng),p,bsdf,continuation,rng);
+        vec3 wi,diskDir=sampleCelestialDisk(rng);
+        vec3 diskLight=distantLight(p,diskDir,true,rng,wi);
+        vec3 light=reflected(bsdf,wi)*diskLight+skyEstimate(initialWeight(rng),p,bsdf,continuation,rng);
         EmitterPoint emitter;
         if(sampleEmitter(p,h.normal,sobol(rng,0x1bd5fc9au),emitter))
             light+=estimateEmitter(initialWeight(rng),p,bsdf,emitter,hash(rng^0x466ffb9u),continuation,1.);

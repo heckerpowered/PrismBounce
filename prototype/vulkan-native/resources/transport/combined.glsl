@@ -24,10 +24,10 @@ vec3 combinedLighting(CameraRay ray,uint stream){
 #ifdef PRISM_SMS
     vec3 local=resampleDistantSurface(ray,b,weight,sources,stream);
 #else
-    uint solar=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
-    vec3 direction=sampleSun(solar),wi;
-    vec3 sun=distantLight(p,direction,true,solar,wi);
-    vec3 local=illuminate(weight,b,wi,sun);
+    uint diskRng=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
+    vec3 direction=sampleCelestialDisk(diskRng),wi;
+    vec3 diskLight=distantLight(p,direction,true,diskRng,wi);
+    vec3 local=illuminate(weight,b,wi,diskLight);
     local+=skyEstimate(weight,p,b,true,sky);
 #endif
     local+=resampledLighting(ray,b,sources,stream);

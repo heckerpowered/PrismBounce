@@ -27,14 +27,14 @@ final class PrimaryCompute implements AutoCloseable {
     // Async RR alternates two renderers. Each bank must compare against
     // its own preceding dispatch, which can precede the last display frame.
     private record HistoryView(float x,float y,float z,float fov,float fx,float fy,float fz,
-                               float cloud,float drift,float sky) {
+                               float cloud,float drift,float sky,CelestialLighting celestial) {
         String resetReason(HistoryView old){
             if(old==null)return "initial";
             float dx=x-old.x,dy=y-old.y,dz=z-old.z;
             if(dx*dx+dy*dy+dz*dz>256 || fx*old.fx+fy*old.fy+fz*old.fz<.5f ||
                     fov>2*old.fov || old.fov>2*fov)return "camera-cut";
             if(Math.abs(cloud-old.cloud)>.125f || Math.abs(drift-old.drift)>8 || sky!=old.sky)return "sky-change";
-            return null;
+            return celestial.resetReason(old.celestial);
         }
     }
     private final ReservoirLayout reservoirs;
@@ -400,14 +400,16 @@ final class PrimaryCompute implements AutoCloseable {
         } finally {if(result!=0)shaderc_result_release(result);if(options!=0)shaderc_compile_options_release(options);shaderc_compiler_release(compiler);}
     }
 
-    void record(VkCommandBuffer cmd,long destination,float x,float y,float z,float halfFov,
-                Vector3fc forward,Vector3fc right,Vector3fc up,float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale) {
-        recordTrace(cmd,x,y,z,halfFov,forward,right,up,px,py,pz,prevFov,prevForward,index,near,far,cloudBase,drift,seed,samples,skyScale);
+    boolean record(VkCommandBuffer cmd,long destination,float x,float y,float z,float halfFov,
+                Vector3fc forward,Vector3fc right,Vector3fc up,float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale,CelestialLighting celestial) {
+        boolean reset=recordTrace(cmd,x,y,z,halfFov,forward,right,up,px,py,pz,prevFov,prevForward,index,near,far,
+            cloudBase,drift,seed,samples,skyScale,celestial);
         copyToMain(cmd,destination);
+        return reset;
     }
 
-    void recordTrace(VkCommandBuffer cmd,float x,float y,float z,float halfFov,Vector3fc forward,Vector3fc right,Vector3fc up,
-        float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale){
+    boolean recordTrace(VkCommandBuffer cmd,float x,float y,float z,float halfFov,Vector3fc forward,Vector3fc right,Vector3fc up,
+        float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale,CelestialLighting celestial){
         try(var s=MemoryStack.stackPush()){
             if(hardware!=null)hardware.recordScene(cmd);
             if(first && lightTree!=null)lightTree.record(cmd,set,pipelineLayout,shaderStage,pipelineStage);
@@ -421,8 +423,12 @@ final class PrimaryCompute implements AutoCloseable {
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 pipelineStage,0,null,null,start);
             // Banks belong to this dispatch stream, including in alternating async slots.
-            var current=new HistoryView(x,y,z,halfFov,forward.x(),forward.y(),forward.z(),cloudBase,drift,skyScale);
+            var current=new HistoryView(x,y,z,halfFov,forward.x(),forward.y(),forward.z(),cloudBase,drift,skyScale,celestial);
             String reset=current.resetReason(historyView);
+            if(reset!=null && (historyView==null || celestial.phase()!=historyView.celestial.phase()))
+                System.out.printf("PRISM_CELESTIAL mode=%s phase=%s sunRadians=%.4f moonRadians=%.4f%n",
+                    celestial.phase()==null?"fixed":"world",celestial.phase()==null?"none":celestial.phase().getSerializedName(),
+                    celestial.sunRadians(),celestial.moonRadians());
             historyView=current;
             int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (reset==null ? 2 : 0);
             if(!first && historyState>=0){
@@ -437,9 +443,11 @@ final class PrimaryCompute implements AutoCloseable {
             pc.putFloat(x).putFloat(y).putFloat(z).putFloat(halfFov);
             vector(pc,forward,(float)width/height); vector(pc,right,near); vector(pc,up,far);
             pc.putFloat(px).putFloat(py).putFloat(pz).putFloat(prevFov);
-            vector(pc,prevForward,(float)width/height);
-            // The sample count occupies eight bits, leaving a signed witness index above it.
-            pc.putInt(samples | (index << 8)).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
+            // A resize replaces the renderer. Both views therefore use the same
+            // aspect ratio, leaving one word for the two orbit angles.
+            pc.putFloat(prevForward.x()).putFloat(prevForward.y()).putFloat(prevForward.z()).putInt(celestial.packedAngles());
+            int sampleWord=samples | ((index & 255) << 8) | (celestial.phaseCode() << 16);
+            pc.putInt(sampleWord).putInt(SamplePattern.jitter(seed)).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             if(TransportSettings.F2_VCM)pc.get(0,cameraSnapshot);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
@@ -460,6 +468,7 @@ final class PrimaryCompute implements AutoCloseable {
             if(transport!=null)transport.afterTrace(cmd,pipelineStage);
             if(index>=0 && index<3)barrier(cmd,s,pipelineStage,VK_PIPELINE_STAGE_HOST_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT,VK_ACCESS_HOST_READ_BIT);
+            return reset!=null;
         }
     }
 

@@ -13,6 +13,9 @@ final class TransportSettings {
     static final boolean UNIFIED = PROFILE != Profile.LEGACY;
     static final boolean WAVEFRONT = PROFILE == Profile.WAVEFRONT;
     static final Grid GRID = Grid.valueOf(System.getProperty("prism.regir", UNIFIED ? "grid" : "off").toUpperCase(java.util.Locale.ROOT));
+    static final boolean CELESTIAL = option("celestial", true);
+    private static final float MOON_STRENGTH = number("moonStrength", .015f, 0, 1);
+    private static final float MOON_RADIUS = number("moonRadiusDegrees", 1.25f, .1f, 10);
     static final boolean ATMOSPHERE = option("atmosphere", UNIFIED);
     static final boolean SPECTRAL = option("spectral", false);
     static final boolean MIPMAPS = option("rayCone", UNIFIED);
@@ -53,8 +56,17 @@ final class TransportSettings {
         throw new IllegalArgumentException("prism." + name + " must be true or false");
     }
 
+    private static float number(String name, float fallback, float min, float max) {
+        float value = Float.parseFloat(System.getProperty("prism." + name, Float.toString(fallback)));
+        if (!(value >= min && value <= max))
+            throw new IllegalArgumentException("prism." + name + " must be in [" + min + ", " + max + "]");
+        return value;
+    }
+
     static String definitions() {
         var result = new StringBuilder();
+        result.append("#define PRISM_MOON_STRENGTH ").append(MOON_STRENGTH).append('\n');
+        result.append("#define PRISM_MOON_CAP ").append((float)(1 - Math.cos(Math.toRadians(MOON_RADIUS)))).append('\n');
         define(result, "PRISM_UNIFIED", UNIFIED);
         define(result, "PRISM_EXTENDED_GLASS", option("extendedGlass", UNIFIED));
         define(result, "PRISM_HASH_ALPHA", HASH_ALPHA);

@@ -16,13 +16,46 @@ float portalDensity(Portal a,vec3 point,vec3 d){
     if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1))))return 0.;
     return distanceToPortal*distanceToPortal/abs(det);
 }
+#ifdef PRISM_SKY
+// Choose a unit sky according to its integrated clear-sky brightness.
+// Local portal and cloud visibility are independent of this distribution.
+float skyEnergy(vec3 axis,vec3 irradiance){
+    if(axis.y<-.25 || irradiance.y<=0.)return 0.;
+    SkyLayers layers=skyLayers(axis.y);
+    uint start=material[atmosphere()+12u];
+    float mean=mix(uintBitsToFloat(material[start+layers.lo]),
+                   uintBitsToFloat(material[start+layers.hi]),layers.fraction);
+    return mean*dot(irradiance,vec3(.2126,.7152,.0722));
+}
+float solarSkyProbability(){
+    float sun=skyEnergy(sunDirection(),solarIrradiance);
+    float moon=skyEnergy(moonDirection(),moonIrradiance());
+    return sun+moon<=1.e-9?-1.:sun/(sun+moon);
+}
+float skyCdf(uint data,uint stride,SkyLayers layers,uint index){
+    float a=uintBitsToFloat(material[data+stride*layers.lo+index]);
+    float b=uintBitsToFloat(material[data+stride*layers.hi+index]);
+    return mix(a,b,layers.fraction);
+}
+float sourceSkyPdf(vec3 axis,vec3 d){
+    uint base=atmosphere(),w=material[base+4u],h=material[base+5u],data=material[base+3u];
+    uvec2 size=uvec2(w,h);
+    uvec2 cell=min(size-1u,uvec2(skyCoordinates(axis,d)*vec2(size)));
+    uint i=cell.y*w+cell.x,stride=1u+w*h;
+    SkyLayers layers=skyLayers(axis.y);
+    float probability=skyCdf(data,stride,layers,i+1u)-skyCdf(data,stride,layers,i);
+    return max(0.,probability)*float(w*h)/twoPi;
+}
+#endif
 float skyDomePdf(vec3 d){
     if(d.y<=0.)return 0.;
 #ifdef PRISM_SKY
-    uint base=atmosphere(),w=material[base+4u],h=material[base+5u];
-    uint index=min(h-1u,uint(d.y*float(h)))*w+min(w-1u,uint(skyLongitude(d)*float(w)));
-    uint at=material[base+3u]+index;
-    return (uintBitsToFloat(material[at+1u])-uintBitsToFloat(material[at]))*float(w*h)/twoPi;
+    float p=solarSkyProbability();
+    if(p<0.)return 1./twoPi;
+    float result=0.;
+    if(p>0.)result+=p*sourceSkyPdf(sunDirection(),d);
+    if(p<1.)result+=(1.-p)*sourceSkyPdf(moonDirection(),d);
+    return result;
 #else
     return 1./twoPi;
 #endif
@@ -43,20 +76,28 @@ float environmentPdf(vec3 p,vec3 d){
 // Emission from infinity is independent of any one receiver's portals.
 vec3 sampleSkyDome(float u,float v,inout uint rng){
 #ifdef PRISM_SKY
-    uint base=atmosphere(),w=material[base+4u],h=material[base+5u],table=material[base+3u];
-    float pick=sample01(rng);
-    uint lo=0u,hi=w*h;
-    while(lo+1u<hi){
-        uint mid=(lo+hi)/2u;
-        if(uintBitsToFloat(material[table+mid])<=pick)lo=mid;
-        else hi=mid;
+    float p=solarSkyProbability();
+    if(p>=0.){
+        vec3 axis=sample01(rng)<p?sunDirection():moonDirection();
+        SkyLayers layers=skyLayers(axis.y);
+        uint base=atmosphere(),w=material[base+4u],h=material[base+5u],data=material[base+3u];
+        float pick=sample01(rng);
+        uint lo=0u,hi=w*h,stride=1u+hi;
+        while(lo+1u<hi){
+            uint mid=(lo+hi)/2u;
+            if(skyCdf(data,stride,layers,mid)<=pick)lo=mid;
+            else hi=mid;
+        }
+        // Each CDF bin represents two equal solid angles across the meridian.
+        float side=u<.5?1.:-1.;
+        float phi=.5*twoPi*(float(lo%w)+fract(2.*u))/float(w);
+        float y=(float(lo/w)+v)/float(h);
+        vec2 xz=skyBasis(axis)*vec2(cos(phi),side*sin(phi))*sqrt(max(0.,1.-y*y));
+        return vec3(xz.x,y,xz.y);
     }
-    u=(float(lo%w)+u)/float(w);
-    v=(float(lo/w)+v)/float(h);
 #endif
     float phi=twoPi*u,r=sqrt(max(0.,1.-v*v));
-    vec3 d=vec3(r*cos(phi),v,r*sin(phi));
-    return d;
+    return vec3(r*cos(phi),v,r*sin(phi));
 }
 vec3 sampleEnvironment(vec3 p,inout uint rng,out float pdf){
     float u=sample01(rng),v=sample01(rng);
