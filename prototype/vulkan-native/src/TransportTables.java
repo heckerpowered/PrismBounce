@@ -136,7 +136,7 @@ final class TransportTables {
         for (int level = 0; level < levels; level++) {
             int nextW = (w+1)/2, nextH = (h+1)/2;
             int data = reserve(nextW*nextH);
-            boolean coverage = cutout && TransportSettings.COVERAGE_MIPS;
+            boolean coverage = cutout && (TransportSettings.COVERAGE_MIPS || TransportSettings.BILINEAR);
             int alpha = coverage ? reserve(Math.ceilDiv(nextW*nextH, 4)) : 0;
             long step = 1L << (level+1);
             put(descriptors+3*level, data);

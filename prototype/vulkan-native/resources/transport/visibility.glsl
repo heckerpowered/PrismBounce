@@ -31,7 +31,7 @@ CameraRay visibleRay(ivec2 p){
             vec2 uv=prismReadMeshVec2(at+9u);
             h.uv=uv+uvEdges(at,uv)*h.bary;
             uint m=4u+8u*h.id;
-            h.surface=PrismMaterialSample(attributes.rgb,1.,int(PRISM_MATERIAL_WORD(m+3u)),
+            h.surface=PrismMaterialSample(attributes.rgb,uintBitsToFloat(v.w),int(PRISM_MATERIAL_WORD(m+3u)),
                 PRISM_MATERIAL_WORD(m+5u),PRISM_MATERIAL_WORD(m+6u));
         }
     }
@@ -92,45 +92,6 @@ ivec2 sourceTiles(CameraRay ray){
     return ivec2(compatibleTile(ray,tile,z),compatibleTile(ray,pairedTile(tile),z));
 }
 
-#ifdef PASS_VISIBILITY
-vec3 texelAt(uint id,ivec2 texel,ivec2 size){
-    vec2 uv=(vec2(clamp(texel,ivec2(0),size-1))+.5)/vec2(size);
-    return prismSampleNativeMaterial(id,uv).albedo;
-}
-vec3 collaborativeColor(bool valid,Hit h){
-    uint id=valid?h.id:0xffffffffu;
-    if(id==0xffffffffu)return valid?h.surface.albedo:vec3(0);
-#if defined(PRISM_COLLABORATIVE)
-    uint m=4u+8u*id;
-    ivec2 size=ivec2(PRISM_MATERIAL_WORD(m),PRISM_MATERIAL_WORD(m+1u));
-    vec2 pos=clamp(h.uv,vec2(0),vec2(1))*vec2(size)-.5;
-    ivec2 base=ivec2(floor(pos));
-    vec2 f=fract(pos);
-    uint lane=gl_SubgroupInvocationID,first=lane&~3u;
-    uvec4 live=subgroupBallot(true);
-    // Assign the four taps to four cooperating lanes. Only use fetched
-    // results when all four lanes address the same material and footprint.
-    bool full=((live[first>>5u]>>(first&31u))&15u)==15u;
-    if(full){
-        uint leaderId=subgroupShuffle(id,first);
-        ivec2 leaderBase=subgroupShuffle(base,first);
-        uvec4 matching=subgroupBallot(id==leaderId && all(equal(base,leaderBase)));
-        if(((matching[first>>5u]>>(first&31u))&15u)==15u){
-            ivec2 tap=ivec2(lane&1u,(lane>>1u)&1u);
-            vec3 value=texelAt(id,base+tap,size);
-            return mix(mix(subgroupShuffle(value,first),subgroupShuffle(value,first+1u),f.x),
-                       mix(subgroupShuffle(value,first+2u),subgroupShuffle(value,first+3u),f.x),f.y);
-        }
-    }
-    return mix(mix(texelAt(id,base,size),texelAt(id,base+ivec2(1,0),size),f.x),
-               mix(texelAt(id,base+ivec2(0,1),size),texelAt(id,base+1,size),f.x),f.y);
-#else
-    return prismSampleNativeMaterial(id,h.uv).albedo;
-#endif
-}
-
-#endif
-
 // Re-shade a sparse set of receivers with the *previous* random numbers.
 // Changing Monte Carlo noise should not, on its own, force dense sampling.
 float pilot(CameraRay ray,uint seed){
@@ -151,17 +112,20 @@ void visibilityPass(){
     ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
     if(any(greaterThanEqual(pixel,imageSize(outputImage))))return;
     CameraRay ray=cameraSegment(pixel,cameraDirection(pixel,jitter()));
-    vec3 color=collaborativeColor(ray.hit,ray.surface);
+    vec3 color=vec3(0);
     uvec4 v=uvec4(0);
     float z=0.;
     uint normal=0u;
     if(ray.hit){
-        ray.surface.surface.albedo=color;
+        if(ray.surface.id!=0xffffffffu)
+            ray.surface.surface=prismSampleNativeMaterial(ray.surface.id,ray.surface.uv);
+        color=ray.surface.surface.albedo;
         vec3 delta=ray.surface.point-ray.origin;
         z=dot(delta,camera.forwardAspect.xyz);
         normal=encodeNormal(ray.surface.normal);
         v=uvec4(surfaceKey(ray),floatBitsToUint(ray.surface.bary),floatBitsToUint(length(delta)));
         if(ray.surface.id==0xffffffffu)v.y=normal;
+        else v.w=floatBitsToUint(ray.surface.surface.alpha);
     }
     pixels[frameAddress(pixel)]=v;
     pixels[pixelPlane(1,pixel)]=floatBitsToUint(vec4(color,ray.frontierTau));

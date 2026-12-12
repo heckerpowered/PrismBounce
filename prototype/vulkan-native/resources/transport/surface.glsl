@@ -74,16 +74,15 @@ float footprintLevel(Hit h,vec3 direction,float diameter){
     float projected=diameter/max(.001,abs(dot(direction,h.normal)));
     return clamp(log2(max(1.,projected*texelDensity(h.triangle,h.id))),0.,float(material[surfaceTable(h.id)+1u]));
 }
-vec3 tintColor(uint id){
-    uint word=PRISM_MATERIAL_WORD(4u+8u*id+4u);
-    return prismDecodeSrgb(vec3((word>>16u)&255u,(word>>8u)&255u,word&255u)/255.);
-}
-vec3 mipColor(uint id,vec2 uv,uint level){
+MaterialLevel mipLevel(uint id,uint level){
     uint entry=material[surfaceTable(id)]+3u*(level-1u);
-    uvec2 size=uvec2(material[entry+1u],material[entry+2u]);
-    uvec2 at=min(uvec2(clamp(uv,vec2(0),vec2(1))*vec2(size)),size-1u);
-    uint word=material[material[entry]+at.x+at.y*size.x];
-    return vec3(word&1023u,(word>>10u)&1023u,word>>20u)*(1./1023.)*tintColor(id);
+    ivec2 size=ivec2(material[entry+1u],material[entry+2u]);
+    bool cutout=PRISM_MATERIAL_WORD(4u+8u*id+3u)==1u;
+    return MaterialLevel(material[entry],size,false,cutout);
+}
+vec4 mipColor(uint id,vec2 uv,uint level){
+    vec4 value=sampleLevel(id,mipLevel(id,level),uv);
+    return vec4(value.rgb*tintColor(id),value.a);
 }
 vec3 surfaceColor(Hit h,vec3 direction,RayCone cone){
     vec3 rgb=h.surface.albedo;
@@ -91,20 +90,22 @@ vec3 surfaceColor(Hit h,vec3 direction,RayCone cone){
     float level=footprintLevel(h,direction,cone.diameter);
     if(level>0.){
         uint upper=uint(ceil(level));
-        vec3 low=upper==1u?rgb:mipColor(h.id,h.uv,upper-1u);
-        rgb=mix(low,mipColor(h.id,h.uv,upper),level-float(upper-1u));
+#ifdef PRISM_BILINEAR
+        vec4 base=vec4(rgb*h.surface.alpha,h.surface.alpha);
+#else
+        vec4 base=vec4(rgb,1.);
+#endif
+        vec4 low=upper==1u?base:mipColor(h.id,h.uv,upper-1u);
+        rgb=unassociatedColor(mix(low,mipColor(h.id,h.uv,upper),level-float(upper-1u)));
     }
 #endif
     return rgb*.86;
 }
 
 float coverageMip(uint id,vec2 uv,uint level){
-    uint entry=material[surfaceTable(id)]+3u*(level-1u);
-    uvec2 size=uvec2(material[entry+1u],material[entry+2u]);
-    uvec2 pos=min(uvec2(clamp(uv,vec2(0),vec2(1))*vec2(size)),size-1u);
-    uint index=pos.x+size.x*pos.y;
-    uint word=material[material[entry]+size.x*size.y+index/4u];
-    return float((word>>((index&3u)*8u))&255u)/255.;
+    MaterialLevel grid=mipLevel(id,level);
+    ivec2 pos=min(ivec2(clamp(uv,vec2(0),vec2(1))*vec2(grid.size)),grid.size-1);
+    return mipCoverage(grid.data,grid.size,uint(pos.x+grid.size.x*pos.y));
 }
 
 float cellThreshold(vec3 p,uint id,int level){

@@ -23,6 +23,7 @@ The unified preset enables the following boolean properties. Override a property
 | `extendedGlass` | Single planar reflection and two consecutive glass panes in the light, sky and volume estimators. Four-plane records fit up to 65,535 oriented supports per scene. Larger captures keep reflection and one refractive pair. |
 | `gpuLightTree` | GPU Morton ordering, bottom-up light hierarchy and reverse emitter indices, once per renderer. Set false for CPU median splits. Traversal and density evaluation run on the GPU in both cases. |
 | `hashedAlpha` | Blend adjacent scales of a stable capture-space hash with uniform threshold correction. Camera, emitter and shadow queries share the same pattern. |
+| `bilinear` | Filter each material level in linear light with premultiplied alpha. Setting false keeps nearest texels and disables collaborative work sharing. Visibility coverage remains independent. |
 | `rayCone` | Propagated ray footprint and linear-light MTL1 mipmaps. Opacity uses its own coverage control. |
 | `coverageMips` | Filter cutout coverage by projected size when both hashed alpha and ray cones are active. Requesting static opacity micromaps keeps base-level alpha on both backends. |
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
@@ -85,7 +86,7 @@ the requested byte count. Async RR uses two renderers.
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
 | `volumeReuse`, `sms` | true | Reuse local fog, solar and sky samples plus ordered support IDs for specular light connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
-| `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
+| `collaborative` | true | Up to 16 lanes share the decoded texels for a 4×4, 8×2 or 2×8 footprint during primary visibility. A smaller group can share a 2×2 footprint. Partial groups and incompatible materials use the same bilinear filter independently. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
 | `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. Probes sample three projection axes and stay on same-material triangles connected by matching edges. Temporal and spatial reservoirs replay the probe. `scatterWeight` ranges from 0 to 1 and defaults to 0.5. |
 | `mcmc` | false | Applies a Metropolis step to the full PT selection, including on the first frame. Joint PT also permits a move between direct and continued paths. |

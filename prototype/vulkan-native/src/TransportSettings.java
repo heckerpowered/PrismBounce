@@ -24,7 +24,8 @@ final class TransportSettings {
     static final boolean GPU_LIGHT_TREE = option("gpuLightTree", UNIFIED);
     static final boolean PRODUCT = option("warpProduct", UNIFIED);
     static final boolean HALF = option("halfState", WAVEFRONT);
-    static final boolean COLLABORATIVE = option("collaborative", UNIFIED);
+    static final boolean BILINEAR = option("bilinear", UNIFIED);
+    static final boolean COLLABORATIVE = BILINEAR && option("collaborative", UNIFIED);
     static final boolean ADAPTIVE = option("adaptive", false);
     static final boolean NEURAL = option("neural", ADAPTIVE);
     static final boolean TWO_LEVEL = option("twoLevel", false);
@@ -57,6 +58,7 @@ final class TransportSettings {
         define(result, "PRISM_HASH_ALPHA", HASH_ALPHA);
         define(result, "PRISM_COVERAGE_MIPS", COVERAGE_MIPS);
         define(result, "PRISM_RAY_CONE", MIPMAPS);
+        define(result, "PRISM_BILINEAR", BILINEAR);
         define(result, "PRISM_EON", EON);
         define(result, "PRISM_CLTC", EON && option("cltc", true));
         define(result, "PRISM_SOLID_ANGLE", option("solidAngle", UNIFIED));
