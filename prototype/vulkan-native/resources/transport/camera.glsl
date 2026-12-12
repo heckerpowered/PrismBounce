@@ -55,38 +55,9 @@ CameraRay resampleCamera(CameraRay pinhole,uint stream,out float correction,out 
 #endif
 }
 
-// Diffusion-profile sampling with a bounded material probe. A disk seed replays
-// at the current entry point and the discrete exit is selected uniformly.
-vec3 diffuseExit(CameraRay ray,float radius,uint seed){
-    Hit entry=ray.surface;
-    float phi=twoPi*sample01(seed);
-    float truncated=1.-exp(-8.);
-    float radial=-radius*log(max(.0001,1.-truncated*sample01(seed)));
-    vec3 center=entry.point+tangentFrame(entry.normal)*(radial*vec2(cos(phi),sin(phi)));
-    vec3 start=center+8.*radius*entry.normal;
-    float t=0.;
-    uint count=0u;
-    PrismMeshHit selected;
-    for(int i=0;i<12;i++){
-        PrismMeshHit candidate;
-        if(!prismMeshTrace(start,-entry.normal,t,16.*radius,candidate))break;
-        t=candidate.t+max(1.e-5,candidate.t*1.e-6);
-        if(candidate.materialId!=entry.id)continue;
-        count++;
-        if(sample01(seed)*float(count)<1.)selected=candidate;
-    }
-    if(count==0u)return vec3(0);
-    vec3 wo=selected.geometricNormal;
-    Hit exitHit=decodeTriangle(selected.triangle,selected.bary,-wo);
-    float chord=distance(entry.point,exitHit.point);
-    float projection=abs(dot(wo,entry.normal));
-    if(projection<1.e-5 || chord>8.*radius)return vec3(0);
-    float ratio=exp((radial-chord)/radius)*max(radial,1.e-6)/max(chord,1.e-6);
-    // The area PDF includes the projection and the uniform exit selection.
-    CameraRay exitRay=CameraRay(ray.pixel,-wo,true,exitHit,0.,surfaceOrigin(exitHit));
-    return tracePath(exitRay,false,seed,seed,0x51b7d22bu)*(float(count)*ratio/projection);
-}
+#ifdef PRISM_SSS
 vec3 resampleSubsurface(CameraRay ray,ivec2 sources,uint stream,float radius){
+    uint group=subsurfaceGroup(ray.surface.triangle);
     uint rng=hash(stream^0x3647105u);
     float sum=0.,target=1.,groups=0.;
     vec3 result=vec3(0);
@@ -97,22 +68,23 @@ vec3 resampleSubsurface(CameraRay ray,ivec2 sources,uint stream,float radius){
         if(i>=2){
             if(sources[i-2]<0)continue;
             uvec4 prior=historyRecords[sources[i-2]+SSS_SLOT];
-            if(prior.w!=ray.surface.id || prior.y==0u || prior.z>=6u)continue;
+            if(prior.w!=group || prior.y==0u || prior.z>=6u)continue;
             seed=prior.x;
             weight=uintBitsToFloat(prior.y);
             age=prior.z+1u;
         }
-        vec3 estimate=diffuseExit(ray,radius,seed);
+        vec3 estimate=diffuseExit(ray,radius,group,seed);
         float value=indirectTarget(estimate);
         sum+=value*weight;
         groups+=1.;
         if(sample01(rng)*sum<value*weight){
             result=estimate;
             target=value;
-            selected=uvec4(seed,0u,age,ray.surface.id);
+            selected=uvec4(seed,0u,age,group);
         }
     }
     selected.y=floatBitsToUint(sum/(groups*target));
     if(tileLeader(ray.pixel))historyRecords[destination(ray.pixel)+SSS_SLOT]=selected;
     return result*(sum/(groups*target));
 }
+#endif

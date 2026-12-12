@@ -34,8 +34,8 @@ final class TransportTables {
             try (var reader = Files.newBufferedReader(file)) { settings.load(reader); }
         }
         var table = new TransportTables(scene.length, settings);
-        int header = table.reserve(8);
-        table.put(header, table.materials(scene));
+        int header = table.reserve(9);
+        table.put(header, table.materials(scene,header));
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
         table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
         table.putFloat(header+7, table.number("focusDistance", 8, .01, 1000000));
@@ -50,6 +50,11 @@ final class TransportTables {
             TransportSettings.PROFILE,table.length/262144.,result[header+3],
             TransportSettings.definitions().replace("#define PRISM_", "").replace(" 1\n", " ").trim());
         return result;
+    }
+
+    static boolean hasSubsurface(int[] captured) {
+        int header = captured[captured.length-5];
+        return captured[header+8] != 0;
     }
 
     double number(String name, double defaultValue, double min, double max) {
@@ -80,16 +85,23 @@ final class TransportTables {
         }
     }
 
-    private int materials(int[] scene) {
+    private int materials(int[] scene, int header) {
         int mtl = 2 + scene[0];
         int count = scene[mtl+1];
-        int records = reserve(Math.multiplyExact(4, count));
+        int records = reserve(Math.multiplyExact(5, count));
+        boolean[] scattering = new boolean[count];
+        boolean hasScattering = false;
         double roughness = number("roughness", .6, 0, 1);
         for (int i = 0; i < count; i++) {
-            int at = mtl + 4 + i*8, entry = records + i*4;
+            int at = mtl + 4 + i*8, entry = records + i*5;
             String key = "material." + i + ".";
             putFloat(entry+2, number(key+"roughness", roughness, 0, 1));
-            putFloat(entry+3, number(key+"scatterRadius", 0, 0, 64));
+            double radius = number(key+"scatterRadius", 0, 0, 64);
+            double weight = number(key+"scatterWeight", .5, 0, 1);
+            scattering[i] = TransportSettings.SSS && radius > 0 && weight > 0;
+            hasScattering |= scattering[i];
+            putFloat(entry+3, scattering[i] ? radius : 0);
+            putFloat(entry+4, weight);
             int width = scene[at], height = scene[at+1];
             int offset = scene[at+2];
             if (width <= 0 || height <= 0 || offset < 0 || offset + (long)width*height > scene[mtl+3])
@@ -98,6 +110,7 @@ final class TransportTables {
             int pixels = mtl + scene[mtl+2] + offset;
             mipChain(entry, width, height, scene, pixels, scene[at+3] == 1);
         }
+        if (hasScattering) put(header+8, SubsurfaceGroups.append(this, scene, scattering));
         return records;
     }
 

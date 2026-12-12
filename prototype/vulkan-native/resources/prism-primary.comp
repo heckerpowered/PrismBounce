@@ -41,7 +41,7 @@ layout(push_constant) uniform CameraData {
     int restirMode;   // -1 fog, 0 independent, 1/2 scene, 3/4 DI, 4 + tile width combined
 } camera;
 uint transportTable(){return material[material.length()-5];}
-uint surfaceTable(uint id){return material[transportTable()]+4u*id;}
+uint surfaceTable(uint id){return material[transportTable()]+5u*id;}
 uint glassTable(){return material[material.length()-4];}
 uint lightTable(){return material[material.length()-3];}
 uint rankTable(){return material[material.length()-2];}
@@ -1834,6 +1834,9 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 
 #if defined(PRISM_COMBINED) || defined(PRISM_PHOTO)
 #include "transport/lens.glsl"
+#ifdef PRISM_SSS
+#include "transport/subsurface.glsl"
+#endif
 #endif
 
 #ifdef PRISM_COMBINED
@@ -1869,7 +1872,11 @@ void main(){
     vec2 film=sobol(index,pixelSeed^0x31bc729du).xy;
     vec2 lens=sobol(index,pixelSeed^0xd34579aau).xy;
     CameraRay ray=lensRay(p,film,lens);
+#ifdef PRISM_SSS
+    vec3 value=photograph(ray,hash(pixelSeed^hash(index)),index,pixelSeed);
+#else
     vec3 value=tracePath(ray,false,hash(pixelSeed^hash(index)),index,pixelSeed);
+#endif
     if(any(isnan(value)) || any(isinf(value)))value=vec3(0);
     vec3 sum=index==0u?vec3(0):photoSamples[address].rgb;
     sum+=value;

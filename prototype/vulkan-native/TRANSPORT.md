@@ -40,6 +40,7 @@ seaLevel=63
 roughness=0.6
 material.7.roughness=0.85
 material.7.scatterRadius=0.06
+material.7.scatterWeight=0.5
 apertureRadius=0.02
 focusDistance=8
 portals=1
@@ -84,7 +85,7 @@ the requested byte count. Async RR uses two renderers.
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
-| `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. A bounded diffusion probe samples same-material exits, then temporal and spatial reservoirs replay the probe. Use distinct material IDs for disconnected objects. |
+| `sss` | true | Enabled only on materials with positive `scatterRadius` in blocks. Probes sample three projection axes and stay on same-material triangles connected by matching edges. Temporal and spatial reservoirs replay the probe. `scatterWeight` ranges from 0 to 1 and defaults to 0.5. |
 | `mcmc` | false | Applies a Metropolis step to the full PT selection, including on the first frame. Joint PT also permits a move between direct and continued paths. |
 | `twoLevel` | false | Adds the difference between an eight-draw coarse sky estimate and the matching one-draw control variate. |
 | `adaptive` | false | Traces less than one full shading sample per pixel in stable regions. Reprojects the last shading result for skipped pixels. Camera visibility, depth, motion and material guides remain full rate. |
@@ -181,8 +182,8 @@ for ordinary direct lighting and emitter hits where the strategies overlap.
 The photon index has four randomly populated strata per cell and verifies
 positions after hashing. Merging uses a finite disk and rejects mismatched
 normals and layers. The approximation can blur thin edges. Sky, sun, fog and
-smooth refractive connections stay on the eye paths. The screenshot renderer
-borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
+smooth refractive connections stay on the eye paths. Scattering materials sample a fresh surface or diffusion path per iteration.
+The screenshot renderer borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
 map, and releases them after the graphics fence for the final readback.
 
 ## Static geometry

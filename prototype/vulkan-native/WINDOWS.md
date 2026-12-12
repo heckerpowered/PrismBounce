@@ -50,7 +50,7 @@
 | 17–18 | PT 压缩、时域梯度 | PT 每条 16 字节，`temporalGradient` 默认开。 |
 | 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。 |
 | 22–24 | 世界空间持久储存、神经稀疏采样、ReSTIR-MCMC | `worldReservoirs` 默认开。`adaptive=true` 同时启用 `neural`，可单独关闭网络。`mcmc` 默认关。 |
-| 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要材质散射半径大于零。`collaborative` 需要支持子组 shuffle 和 ballot。 |
+| 25–26 | ReSTIR SSS、协作过滤 | `sss` 需要散射半径大于零，散射比例为 0 到 1，同材质三角形必须有共边连接。`collaborative` 需要支持子组 shuffle 和 ballot。 |
 | ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT` 默认开。`jointPT` 依赖 DI 和 PT。 |
 | ReSTIR PG、NEE-AT | 路径引导、全局和局部光源反馈 | `guiding`、`neeAT` 默认开。 |
 | Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、太阳复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
@@ -69,6 +69,7 @@
 roughness=0.6
 material.7.roughness=0.85
 material.7.scatterRadius=0.06
+material.7.scatterWeight=0.5
 apertureRadius=0.02
 focusDistance=8
 portals=1

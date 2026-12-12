@@ -29,7 +29,11 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     local+=resampledLighting(ray,b,sources,stream);
 #ifdef PRISM_SSS
     float radius=scatterRadius(h.id);
-    if(radius>0.)local=mix(local,resampleSubsurface(ray,sources,hash(stream^0xb5d80d45u),radius),.5);
+    if(radius>0.){
+        float amount=scatterFraction(h.id);
+        vec3 diffuse=resampleSubsurface(ray,sources,hash(stream^0xb5d80d45u),radius);
+        local=mix(local,diffuse,amount);
+    }
 #endif
     return fog.addedRadiance+fog.transmittance*(atmosphereLight+transmission*(emission+local));
 }

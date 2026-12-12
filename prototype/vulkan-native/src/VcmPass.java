@@ -16,7 +16,7 @@ final class VcmPass {
     private final String defines;
     private long lightPipeline;
 
-    VcmPass(int width, int height, long maxRange, TransportPasses.Allocator allocator) {
+    VcmPass(int width, int height, long maxRange, boolean subsurface, TransportPasses.Allocator allocator) {
         this.width = width;
         this.height = height;
         samples = Math.clamp(Integer.getInteger("prism.f2Samples", 16), 1, 4096);
@@ -32,7 +32,7 @@ final class VcmPass {
             new TransportPasses.Storage(17, vertices, allocator.allocate(vertices,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)),
             new TransportPasses.Storage(18, accumulation, allocator.allocate(accumulation, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)));
-        defines = "#define PRISM_PHOTO 1\n#define VCM_PATHS " + paths + "u\n"
+        defines = (subsurface ? "#define PRISM_SSS 1\n" : "") + "#define PRISM_PHOTO 1\n#define VCM_PATHS " + paths + "u\n"
             + "#define VCM_RADIUS " + radius + "\n#define VCM_HASH_SIZE " + HASH_SIZE + "u\n"
             + "#define VCM_VERTEX_WORDS " + VERTEX_WORDS + "u\n";
         System.out.printf("PRISM_F2_VCM width=%d height=%d samples=%d paths=%d initialRadius=%s%n",
