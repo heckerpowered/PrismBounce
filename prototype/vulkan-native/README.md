@@ -114,8 +114,7 @@ Scenes with no PBE1 emitters automatically use independent sampling in DI mode.
 All modes include diffuse direct sunlight, PBE1 area lights,
 diffuse bounces, sky and clouds on escape, and single scattering along each of up
 to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Direct sunlight and
-local lighting can connect to a surface or fog point through one smooth glass
-pair. A diffuse hit on an emitter through such glass is excluded from the straight
+local lighting can connect to a surface or fog point through smooth glass. A diffuse hit on an emitter through such glass is excluded from the straight
 path estimate. Camera and ordinary diffuse continuation rays still use the
 capture's opaque/cutout policy. The sky model and static scene limits above apply.
 
@@ -200,7 +199,9 @@ This makes a small sidecar bound to the original MTL1 digest and preserves exist
 ray-layout fingerprints. A legacy MTL1 alone carries no glass identity. Untagged
 translucent faces block the fog-light connection, and cutouts use captured alpha.
 
-This estimator covers single scattering with a direct path or one air/glass/air
-transmission pair. It requires both pane faces with outward winding. Nested glass,
-rough interfaces and internal-reflection chains need additional path families.
+The legacy estimator covers single scattering with a direct path or one
+air/glass/air transmission pair. The unified and wavefront profiles add a
+single planar reflection and two non-overlapping panes. Both pane faces
+require outward winding. Nested volumes, rough interfaces and chains of
+internal reflections need additional path families.
 Camera surface shading uses its existing material policy.

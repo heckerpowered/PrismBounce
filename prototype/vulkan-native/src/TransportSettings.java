@@ -47,6 +47,7 @@ final class TransportSettings {
     static String definitions() {
         var result = new StringBuilder();
         define(result, "PRISM_UNIFIED", UNIFIED);
+        define(result, "PRISM_EXTENDED_GLASS", option("extendedGlass", UNIFIED));
         define(result, "PRISM_HASH_ALPHA", option("hashedAlpha", UNIFIED));
         define(result, "PRISM_RAY_CONE", MIPMAPS);
         define(result, "PRISM_EON", EON);

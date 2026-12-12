@@ -694,7 +694,8 @@ void readGlassPlane(uint id,out vec3 point,out vec3 normal,out uint optics) {
     optics=glassOptics(PRISM_MESH_WORD(at+15u));
 }
 bool readGlassPair(uvec2 planes,out GlassPair pane) {
-    if (planes.x==planes.y) return false;
+    uint count=material[glassTable()];
+    if(planes.x==planes.y || min(planes.x,planes.y)==0u || max(planes.x,planes.y)>count)return false;
     uint exitOptics;
     readGlassPlane(planes.x,pane.entryPoint,pane.entryNormal,pane.optics);
     readGlassPlane(planes.y,pane.exitPoint,pane.exitNormal,exitOptics);
@@ -778,11 +779,10 @@ bool transmitAtPlane(inout RayDifferential ray,vec3 n,float eta) {
     return true;
 }
 struct GlassPath { vec3 wi,entry,inside,exitPoint,wo; };
-bool tracePlanes(vec3 start,vec3 wi,GlassPair pane,out GlassPath path,out RayDifferential ray) {
-    ray=RayDifferential(start,wi,mat2x3(0.),tangentFrame(wi));
+bool transmitPane(inout RayDifferential ray,GlassPair pane,out GlassPath path) {
+    path.wi=ray.d;
     if (!intersectPlane(ray,pane.entryPoint,pane.entryNormal)) return false;
     path.entry=ray.p;
-    path.wi=wi;
     float ior=glassIor(pane);
     if (!transmitAtPlane(ray,pane.entryNormal,1./ior)) return false;
     path.inside=ray.d;
@@ -798,7 +798,7 @@ bool visibleGlassPath(vec3 start,GlassPair pane,GlassPath path,float finalDistan
     float glassDistance=distance(path.entry,path.exitPoint);
     if (!reachesInterface(start,path.wi,firstDistance,-pane.entryNormal,pane.planes.x) ||
         !reachesInterface(path.entry,path.inside,glassDistance,pane.exitNormal,pane.planes.y) ||
-        !openFogSegment(path.exitPoint,path.wo,finalDistance)) return false;
+        (finalDistance>0. && !openFogSegment(path.exitPoint,path.wo,finalDistance)))return false;
     float ior=glassIor(pane);
     float entryT=interfaceTransmission(1.,ior,dot(path.wi,pane.entryNormal),dot(path.inside,pane.entryNormal));
     float exitT=interfaceTransmission(ior,1.,dot(path.inside,pane.exitNormal),dot(path.wo,pane.exitNormal));
@@ -827,47 +827,7 @@ bool parallelSlabDirection(vec3 start,vec3 end,GlassPair pane,out vec3 wi) {
     return true;
 }
 
-// Fixed-endpoint MNEE shooting for one air/glass/air pair. Newton steps are
-// in the incident direction's tangent space, with backtracking near silhouettes.
-bool connectGlassEmitter(vec3 start,vec3 end,vec3 lightNormal,GlassPair pane,
-                         out vec3 wi,out vec3 transport) {
-    vec3 chord=normalize(end-start);
-    wi=chord;
-    bool parallel=length(pane.entryNormal-pane.exitNormal)<1.e-6;
-    if (parallel && !parallelSlabDirection(start,end,pane,wi)) return false;
-    mat2x3 basis=tangentFrame(chord);
-    float tolerance=connectionEpsilon+1.e-6*distance(start,end);
-    for (int i=0;i<12;i++) {
-        RayDifferential ray;
-        GlassPath path;
-        if (!tracePlanes(start,wi,pane,path,ray) || !intersectPlane(ray,end,chord)) return false;
-        vec2 residual=transpose(basis)*(ray.p-end);
-        if (length(residual)<=tolerance) {
-            float projectedArea=abs(dot(cross(ray.dp[0],ray.dp[1]),path.wo));
-            float cosLight=dot(lightNormal,-path.wo);
-            if (projectedArea<=1.e-12 || cosLight<=0.) return false;
-            float finalDistance=distance(path.exitPoint,end);
-            if (!visibleGlassPath(start,pane,path,finalDistance,transport)) return false;
-            // dOmega_start/dA_light, including refractive focusing.
-            transport*=airTransmittance(path.exitPoint,path.wo,finalDistance)*cosLight/projectedArea;
-            return true;
-        }
-        mat2 jacobian=transpose(basis)*ray.dp;
-        if (abs(determinant(jacobian))<1.e-12) return false;
-        vec3 correction=tangentFrame(wi)*(inverse(jacobian)*residual);
-        bool improved=false;
-        for (int backtrack=0;backtrack<6;backtrack++) {
-            vec3 next=normalize(wi-correction);
-            GlassPath trial;
-            RayDifferential candidate;
-            if (tracePlanes(start,next,pane,trial,candidate) && intersectPlane(candidate,end,chord)
-                && distance(candidate.p,end)<length(residual)) { wi=next; improved=true; break; }
-            correction*=.5;
-        }
-        if (!improved) return false;
-    }
-    return false;
-}
+#include "transport/manifold.glsl"
 
 float airToSky(vec3 p,vec3 wi) {
     float height=p.y-(cloudBase()-fogBelowCloud);
@@ -907,23 +867,7 @@ vec3 distantConnection(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi
     if (planes.x==0u) {
         if (!openFogSegment(p,outside,limit)) return vec3(0);
     } else {
-        GlassPair pane;
-        if (!readGlassPair(planes,pane)) return vec3(0);
-        float ior=glassIor(pane);
-        if (dot(outside,pane.exitNormal)<=0.) return vec3(0);
-        vec3 reverseInside=refract(-outside,pane.exitNormal,1./ior);
-        if (dot(reverseInside,reverseInside)<.5 || dot(reverseInside,pane.entryNormal)>=0.) return vec3(0);
-        wi=-refract(reverseInside,pane.entryNormal,ior);
-        if (dot(wi,wi)<.5) return vec3(0);
-        GlassPath path;
-        RayDifferential ray;
-        if (!tracePlanes(p,wi,pane,path,ray) || dot(path.wo,outside)<.99999 ||
-            !visibleGlassPath(p,pane,path,sceneRayLimit(path.exitPoint),transmission)) return vec3(0);
-        // Map the exterior solid angle back through both interfaces.
-        float angularScale=(dot(path.inside,pane.entryNormal)*dot(path.wo,pane.exitNormal))/
-                           (dot(wi,pane.entryNormal)*dot(path.inside,pane.exitNormal));
-        transmission*=angularScale*cloudTransmittance(p,wi,distance(p,path.entry));
-        exitPoint=path.exitPoint;
+        if(!connectSpecularSky(p,outside,planes,wi,exitPoint,transmission))return vec3(0);
         refracted=true;
     }
     vec3 incident=solar ? sunlightAt(exitPoint,outside)*cloudTransmittance(exitPoint,outside,1728.) : skyLight(exitPoint,outside,false);
@@ -1149,13 +1093,12 @@ vec3 estimateEmitter(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,b
     vec3 wi=offset/d;
     uint count=material[glassTable()];
     float pmf=1.;
-    if (count>=2u) {
+    if (count>0u) {
         uvec2 planes=proposeConnection(p,light.p,true,count,connectionRng,pmf);
         if (planes.x!=0u) {
-            GlassPair pane;
             vec3 transport;
-            if (!readGlassPair(planes,pane) || !connectGlassEmitter(p,light.p,light.normal,pane,wi,transport)) return vec3(0);
-            // The diffuse continuation cannot generate a specular interface pair.
+            if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,transport))return vec3(0);
+            // A diffuse continuation cannot generate a specular manifold event.
             return light.radiance*reflected(bsdf,wi)*transport/(light.areaPdf*pmf);
         }
     }
@@ -1186,12 +1129,22 @@ float equiangularDistance(FogViewSegment view,vec3 light,float u,out float inver
 }
 
 // A sample has four continuous variates (replayed by seed) and an ordered
-// pair of optical support IDs. Zero/zero selects the ordinary direct path.
+// partition of optical support IDs. Zero/zero selects the ordinary direct path.
 struct FogSample { uint seed; uvec2 planes; };
 
 float basePathPmf(uvec2 planes,uint count) {
-    if (count<2u) return 1.;
+#ifdef PRISM_EXTENDED_GLASS
+    if(count==0u)return 1.;
+    if(count==1u)return .5;
+    float inv=1./float(count);
+    if(planes.x==0u)return twoPanes(count)?.375:.5;
+    if(planes.y==0u)return .25*inv;
+    if(twoPanes(count) && (planes.x>>16u)!=0u)return .125*inv*inv*inv*inv;
+    return .25*inv*inv;
+#else
+    if(count<2u)return 1.;
     return planes.x==0u ? .5 : .5/(float(count)*float(count));
+#endif
 }
 
 bool fogEndpoints(FogViewSegment view,uint seed,out EmitterPoint light,out vec3 point,out float viewWeight) {
@@ -1211,28 +1164,55 @@ bool fogEndpoints(FogViewSegment view,uint seed,out EmitterPoint light,out vec3 
     return true;
 }
 
-// Mix the straight-chord interface seed with a full-support proposal. A window
-// missed by the chord can still be sampled and subsequently reused by its ID.
-uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf) {
-    if (count<2u) { pmf=1.; return uvec2(0); }
+uint samplePlane(uint count,inout uint rng){
+    return 1u+min(count-1u,uint(sample01(rng)*float(count)));
+}
+uvec2 samplePair(uint count,inout uint rng){
+    uint a=samplePlane(count,rng);
+    uint b=samplePlane(count,rng);
+    return uvec2(a,b);
+}
+uvec2 samplePartition(uint count,inout uint rng){
+    float coin=sample01(rng);
+#ifdef PRISM_EXTENDED_GLASS
+    if(count==1u)return coin<.5?uvec2(1,0):uvec2(0);
+    if(coin<.25)return uvec2(samplePlane(count,rng),0u);
+    if(twoPanes(count) && coin>=.5 && coin<.625){
+        uint first=packPane(samplePair(count,rng));
+        uint last=packPane(samplePair(count,rng));
+        return uvec2(first,last);
+    }
+#endif
+    return coin<.5?samplePair(count,rng):uvec2(0);
+}
+
+// Mix the straight-chord seed with a full-support proposal. Save the ordered
+// partition in the reservoir and solve the constraint again at each receiver.
+uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf){
+#ifdef PRISM_EXTENDED_GLASS
+    if(count==0u){pmf=1.;return uvec2(0);}
+#else
+    if(count<2u){pmf=1.;return uvec2(0);}
+#endif
     uvec2 preferred=uvec2(0);
-    if (hasEndpoints) {
+    if(hasEndpoints && count>=2u){
         vec3 chord=end-point;
         float d=length(chord);
-        GlassPair pane;
-        if (d>2.*connectionEpsilon && seedGlassPair(point,chord/d,d-connectionEpsilon,pane))
-            preferred=pane.planes;
-    }
-    uvec2 result=preferred;
-    if (sample01(rng)<.125) {
-        result=uvec2(0);
-        if (sample01(rng)<.5) {
-            result.x=1u+min(count-1u,uint(sample01(rng)*float(count)));
-            result.y=1u+min(count-1u,uint(sample01(rng)*float(count)));
+        GlassPair first;
+        if(d>2.*connectionEpsilon && seedGlassPair(point,chord/d,d-connectionEpsilon,first)){
+            preferred=first.planes;
+            GlassPair second;
+            float remaining=distance(first.exitPoint,end)-connectionEpsilon;
+            if(twoPanes(count) && remaining>connectionEpsilon &&
+               seedGlassPair(first.exitPoint,chord/d,remaining,second)){
+                preferred=uvec2(packPane(first.planes),packPane(second.planes));
+            }
         }
     }
+    uvec2 result=preferred;
+    if(sample01(rng)<.125)result=samplePartition(count,rng);
     pmf=.125*basePathPmf(result,count);
-    if (all(equal(result,preferred))) pmf+=.875;
+    if(all(equal(result,preferred)))pmf+=.875;
     return result;
 }
 
@@ -1246,9 +1226,7 @@ vec3 fogPathEstimate(vec3 point,vec3 viewDirection,EmitterPoint light,float view
         if (cosine<=0. || !openFogSegment(point,wi,d)) return vec3(0);
         transport=vec3(cosine*airTransmittance(point,wi,d)/(d*d));
     } else {
-        GlassPair pane;
-        if (!readGlassPair(planes,pane) ||
-            !connectGlassEmitter(point,light.p,light.normal,pane,wi,transport)) return vec3(0);
+        if(!connectSpecularEmitter(point,light.p,light.normal,planes,wi,transport))return vec3(0);
     }
     return light.radiance*transport*(phaseHG(dot(viewDirection,wi),.37)*viewWeight);
 }
@@ -1647,7 +1625,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         uint solarRng=hash(rng^0x971d9c87u);
         vec3 wi;
         vec3 outside=sampleSun(solarRng);
-        if(dot(outside,h.normal)>0. || material[glassTable()]>=2u){
+        if(dot(outside,h.normal)>0. || material[glassTable()]>0u){
             vec3 sun=distantLight(surfaceOrigin(h),outside,true,solarRng,wi);
             PathWeight solarWeight=state.throughput;
             attenuate(solarWeight,reflected(bsdf,wi));

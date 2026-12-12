@@ -20,6 +20,7 @@ The unified preset enables the following boolean properties. Override a property
 
 | NAME | Scope |
 | --- | --- |
+| `extendedGlass` | Single planar reflection and two consecutive glass panes in the light, sky and volume estimators. Four-plane records fit up to 65,535 oriented supports per scene. Larger captures keep reflection and one refractive pair. |
 | `gpuLightTree` | GPU Morton ordering, bottom-up light hierarchy and reverse emitter indices, once per renderer. Set false for CPU median splits. Traversal and density evaluation run on the GPU in both cases. |
 | `hashedAlpha` | Stable per-sprite subtexel thresholds for fractional coverage. Fully opaque and transparent texels stay exact. |
 | `rayCone` | Propagated ray footprint and linear-light MTL1 mipmaps. Color filtering does not change the intersection policy. |
@@ -75,7 +76,7 @@ the requested byte count. Async RR uses two renderers.
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
-| `volumeReuse`, `sms` | true | Reuse local fog samples and ordered support IDs for specular light connections. Glass needs a matching `fog-optics.bin`. The manifold solver handles one pair of smooth interfaces. |
+| `volumeReuse`, `sms` | true | Reuse local fog samples and ordered support IDs for specular light connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |

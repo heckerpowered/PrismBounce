@@ -17,10 +17,8 @@ vec3 evaluateConnection(vec3 p,Diffuse bsdf,EmitterPoint light,uvec2 planes){
     if(d<1.e-5)return vec3(0);
     wi/=d;
     if(planes.x!=0u){
-        GlassPair pair;
         vec3 transfer;
-        if(!readGlassPair(planes,pair) ||
-            !connectGlassEmitter(p,light.p,light.normal,pair,wi,transfer))return vec3(0);
+        if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,transfer))return vec3(0);
         return light.radiance*reflected(bsdf,wi)*transfer;
     }
     float facing=-dot(light.normal,wi);
@@ -66,7 +64,7 @@ uvec4 encodePartition(DirectReservoir r){
 void reuseDirect(inout DirectReservoir r,vec3 p,Diffuse b,uvec4 endpoint,uvec4 meta,inout uint rng){
     if(meta.z==0u || meta.w>=12u)return;
 #ifndef PRISM_SMS
-    if(material[glassTable()]>=2u)return;
+    if(material[glassTable()]>0u)return;
 #endif
     updateDirect(r,p,b,endpoint,meta.xy,float(min(4u,meta.z)),meta.w+1u,false,rng);
 }
