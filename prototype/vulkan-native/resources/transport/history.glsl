@@ -2,8 +2,10 @@
 // their interface pairs, volume, path, suffix, lens, SSS and GI do not alias.
 layout(std430,set=0,binding=12) buffer SpatialStorage { uint spatial[]; };
 layout(std430,set=0,binding=13) buffer VisibilityStorage { uvec4 pixels[]; };
-const int DI_SLOT=1, FOG_SLOT=3, PT_SLOT=4, SUFFIX_SLOT=6, AREA_SLOT=7;
-const int SSS_SLOT=8, GI_SLOT=9, GRADIENT_SLOT=12, FOG_ENV_SLOT=13;
+// ReservoirLayout emits only the offsets for enabled history slots.
+#ifdef PRISM_VOLUME
+const int FOG_ENV_SLOT=FOG_SLOT+1;
+#endif
 const uint WORLD_START=HEADER_WORDS;
 const uint GRID_START=WORLD_START+2u*WORLD_CELLS*WORLD_WORDS;
 const uint DUPLICATE_START=GRID_START+4u*GRID_SAMPLES;

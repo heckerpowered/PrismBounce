@@ -73,7 +73,10 @@ Budget pixelBudget(CameraRay ray){
     state.uncertainty=float((record.w>>16u)&255u)/255.;
     state.age=record.w>>24u;
     state.valid=true;
-    float temporal=uintBitsToFloat(historyRecords[destination(ray.pixel)+GRADIENT_SLOT].z);
+    float temporal=0.;
+#ifdef PRISM_GRADIENT
+    temporal=uintBitsToFloat(historyRecords[destination(ray.pixel)+GRADIENT_SLOT].z);
+#endif
     float motion=min(1.,length(vec2(q-ray.pixel))*.05);
     float energy=pathTarget(state.previous);
     state.a=vec3(temporal,motion,state.uncertainty);

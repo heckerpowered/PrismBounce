@@ -71,10 +71,17 @@ uvec4 encodePartition(DirectReservoir r){
 }
 void reuseDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uvec4 endpoint,uvec4 meta,bool temporal,inout uint rng){
     if(meta.z==0u || meta.w>=12u)return;
+    bool resamplePlanes=false;
 #ifndef PRISM_SMS
-    if(material[glassTable()]>0u)return;
+    uint count=material[glassTable()];
+    if(count>0u){
+        // Marginalize the old discrete partition with a normalized PMF.
+        // Keep DI's area sample, then propose a new connection at this point.
+        endpoint.w=floatBitsToUint(uintBitsToFloat(endpoint.w)*basePathPmf(meta.xy,count));
+        resamplePlanes=true;
+    }
 #endif
-    updateDirect(r,throughput,p,b,endpoint,meta.xy,float(min(4u,meta.z)),temporal?meta.w+1u:0u,false,rng);
+    updateDirect(r,throughput,p,b,endpoint,meta.xy,float(min(4u,meta.z)),temporal?meta.w+1u:0u,resamplePlanes,rng);
 }
 vec3 finishDirect(DirectReservoir r){
     return r.estimate*(r.sum/(r.target*max(1.,r.count)));
@@ -139,12 +146,12 @@ vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uvec2 seeds,out Direct
     uint at=previousCell(p,b.n);
     if(at!=0u)reuseDirect(r,throughput,p,b,loadSpatial(at+4u),loadSpatial(at+8u),true,rng);
 #endif
-#endif
     if(tileLeader(ray.pixel)){
         int dst=destination(ray.pixel)+DI_SLOT;
         historyRecords[dst]=encodeDirect(r);
         historyRecords[dst+1]=encodePartition(r);
     }
+#endif
     vec3 result=finishDirect(r);
 #ifdef PRISM_NEE_AT
     recordLight(ray.pixel,r.endpoint.x,pathTarget(abs(result)));

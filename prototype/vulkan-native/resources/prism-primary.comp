@@ -857,23 +857,30 @@ uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout u
 // direction used by the phase function or BSDF. The outgoing direction samples
 // the cloud layer once, either in skyLight or in the solar shadow calculation.
 #include "transport/sky.glsl"
-vec3 distantConnection(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi,out bool refracted) {
+vec3 evaluateDistant(vec3 p,vec3 outside,bool solar,uvec2 planes,out vec3 wi){
+    wi=outside;
+    if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
+    vec3 exitPoint=p,transmission=vec3(1.);
+    if(planes.x==0u){
+        if(!openFogSegment(p,outside,sceneRayLimit(p)))return vec3(0);
+    }else{
+        vec3 incoming;
+        // Failed refractions must leave a finite direction for the caller.
+        if(!connectSpecularSky(p,outside,planes,incoming,exitPoint,transmission))return vec3(0);
+        wi=incoming;
+    }
+    vec3 incident=solar?sunlightAt(exitPoint,outside)*cloudTransmittance(exitPoint,outside,1728.)
+                       :skyLight(exitPoint,outside,false);
+    return camera.skyScale*incident*transmission*airToSky(exitPoint,outside);
+}
+vec3 distantConnection(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi,out bool refracted){
     refracted=false;
     wi=outside;
-    if (camera.skyScale<=0. || outside.y<=0.) return vec3(0);
-    float limit=sceneRayLimit(p);
+    if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
     float pmf;
-    uvec2 planes=proposeConnection(p,p+outside*limit,true,material[glassTable()],rng,pmf);
-    vec3 exitPoint=p;
-    vec3 transmission=vec3(1.);
-    if (planes.x==0u) {
-        if (!openFogSegment(p,outside,limit)) return vec3(0);
-    } else {
-        if(!connectSpecularSky(p,outside,planes,wi,exitPoint,transmission))return vec3(0);
-        refracted=true;
-    }
-    vec3 incident=solar ? sunlightAt(exitPoint,outside)*cloudTransmittance(exitPoint,outside,1728.) : skyLight(exitPoint,outside,false);
-    return camera.skyScale*incident*transmission*(airToSky(exitPoint,outside)/pmf);
+    uvec2 planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,material[glassTable()],rng,pmf);
+    refracted=planes.x!=0u;
+    return evaluateDistant(p,outside,solar,planes,wi)/pmf;
 }
 
 vec3 distantLight(vec3 p,vec3 outside,bool solar,inout uint rng,out vec3 wi){
@@ -1275,6 +1282,9 @@ vec3 localFogLighting(FogViewSegment view,ivec2 pixel,bool reuse,ivec2 sources,i
     rng=hash(rng+0x9e3779b9u);
     FogSample fresh=FogSample(rng,uvec2(0));
     considerFogSample(r,view,fresh,true,1.,count,rng);
+#if defined(PRISM_COMBINED) && !defined(PRISM_VOLUME)
+    return r.estimate*(r.weightSum/r.target);
+#else
     if (!reuse || camera.historyState<0) return r.estimate*(r.weightSum/r.target);
 
 #ifndef PRISM_COMBINED
@@ -1319,6 +1329,7 @@ vec3 localFogLighting(FogViewSegment view,ivec2 pixel,bool reuse,ivec2 sources,i
         }
     }
     return r.estimate*(r.weightSum/(groups*r.target));
+#endif
 }
 
 // Invert the same piecewise optical depth used for segment attenuation.
@@ -1854,6 +1865,9 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #include "transport/regir.glsl"
 #include "transport/budget.glsl"
 #include "transport/direct.glsl"
+#ifdef PRISM_SMS
+#include "transport/distant.glsl"
+#endif
 #include "transport/indirect.glsl"
 #ifdef PASS_SPATIAL
 #include "transport/spatial.glsl"

@@ -21,11 +21,15 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     if(h.triangle<PRISM_MESH_WORD(2u) && dot(h.geometricNormal,-ray.direction)>0.)
         emission=contribution(weight,prismEmittedRadiance(h.id,h.uv));
     ivec2 sources=sourceTiles(ray);
+#ifdef PRISM_SMS
+    vec3 local=resampleDistantSurface(ray,b,weight,sources,stream);
+#else
     uint solar=hash(stream^0x7732a91u),sky=hash(stream^0xb34379u);
     vec3 direction=sampleSun(solar),wi;
     vec3 sun=distantLight(p,direction,true,solar,wi);
     vec3 local=illuminate(weight,b,wi,sun);
     local+=skyEstimate(weight,p,b,true,sky);
+#endif
     local+=resampledLighting(ray,b,sources,stream);
 #ifdef PRISM_SSS
     float radius=scatterRadius(h.id);

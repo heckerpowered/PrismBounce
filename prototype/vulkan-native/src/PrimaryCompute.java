@@ -133,10 +133,10 @@ final class PrimaryCompute implements AutoCloseable {
             int emission = 2 + map[0] + map[1];
             long maxRange=Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange());
             reservoirs = capturing ? new ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT,0,16)
-                : ReservoirLayout.choose(width,height,maxRange,map[emission + 3] > 0);
+                : ReservoirLayout.choose(width,height,maxRange,map);
             String sdk = capturing ? null : SharcSources.load(device);
             photo=capturing ? new VcmPass(width,height,maxRange,TransportTables.hasSubsurface(map),this::storageBuffer) : null;
-            transport = reservoirs.combined() ? new TransportPasses(device,width,height,reservoirs.tileSize(),map[emission+3],maxRange,this::storageBuffer) : null;
+            transport = reservoirs.combined() ? new TransportPasses(device,width,height,reservoirs,map[emission+3],maxRange,this::storageBuffer) : null;
             var extra=photo!=null?photo.storage():transport!=null?transport.storage():java.util.List.<TransportPasses.Storage>of();
             int cacheIndex=historyIndex+1+extra.size();
             int storageCount=cacheIndex-(1+guide.length)-(hardware==null?0:1);

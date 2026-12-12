@@ -208,6 +208,7 @@ void mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,in
 #endif
 }
 
+#ifdef PRISM_GI
 // Project one solid-angle sample onto the other receiver. Reject grazing,
 // overly concentrated or subpixel footprints symmetrically in both directions.
 const int knownVisible=-1;
@@ -275,7 +276,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
 #endif
         {
             int src=sources[i]+GI_SLOT;
-            oldOrigin=uintBitsToFloat(historyRecords[sources[i]+PT_SLOT+1]);
+            oldOrigin=uintBitsToFloat(historyRecords[src+3]);
             endpoint=historyRecords[src];
             secondary=historyRecords[src+1];
             meta=historyRecords[src+2];
@@ -319,6 +320,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
     result.mass=groups;
     if(tileLeader(ray.pixel)){
         int at=destination(ray.pixel)+GI_SLOT;
+        historyRecords[at+3]=floatBitsToUint(vec4(origin,footprint));
         PathCandidate chosen=result.selected;
         historyRecords[at]=uvec4(floatBitsToUint(chosen.bary),encodeNormal(chosen.normal),chosen.triangle);
         historyRecords[at+1]=uvec4(encodeNormal(b.n),floatBitsToUint(chosen.pdf),chosen.seeds);
@@ -327,6 +329,8 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
     }
     return finishLeg(result);
 }
+
+#endif
 
 // Cheap control variate. Evaluate exactly the same direction for the paired
 // residual and estimate its mean with a separate set of lower-cost draws.
@@ -426,11 +430,9 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
     }
 #endif
     if(tileLeader(ray.pixel)){
-        int dst=destination(ray.pixel)+PT_SLOT;
         uvec4 packed=packedPath(pt,tile);
-        historyRecords[dst]=packed;
-        historyRecords[dst+1]=floatBitsToUint(vec4(p,cameraCone().spread*distance(p,ray.origin)));
 #ifdef PRISM_PT
+        historyRecords[destination(ray.pixel)+PT_SLOT]=packed;
         countPath(packed.w&ORIGIN_MASK,pt.selected.direct,pt.age);
 #endif
 #if defined(PRISM_PERSIST) || defined(PRISM_PG)

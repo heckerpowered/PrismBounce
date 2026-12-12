@@ -68,8 +68,11 @@ The visibility pass writes primitive ID, barycentrics and material color at came
 resolution. The frame starts with 32 bytes per pixel, or 64 with adaptive sampling
 or neural training. With local emitters, NEE-AT adds eight bytes per pixel, 32 bytes per 8×8 tile
 and one counter per light tree node. Each renderer also owns its own light grid, world hash and two
-history banks totaling 448 bytes per tile plus 128 bytes. The optional
-same-frame candidate pass adds 96 bytes per tile to the same allocation. `-Dprism.historyMiB=272`
+history banks. The two banks use 128 bytes for camera data and 32 bytes
+per tile for each active record. A scene with local emitters and the default
+combined options uses 384 bytes per tile before adding any optical or
+subsurface records. Enabling all features takes 480 bytes per tile.
+The optional same-frame candidate pass adds 96 bytes per tile. `-Dprism.historyMiB=272`
 limits those banks. Tile widths grow in powers of two from 1 to 16 to respect
 that limit and the storage descriptor limit. Adaptive sampling starts at width 2.
 Exceeding the device limit for a single storage buffer fails initialization with
@@ -84,7 +87,7 @@ the requested byte count. Async RR uses two renderers.
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
 | `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
-| `volumeReuse`, `sms` | true | Reuse local fog, solar and sky samples plus ordered support IDs for specular light connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
+| `volumeReuse`, `sms` | true | Reuse local, solar and sky fog samples. On optical scenes, SMS stores ordered interface IDs for both local and distant surface connections. Glass requires tagged MTL1 optics or a matching `fog-optics.bin`. The default manifold solver handles planar reflections and up to two disjoint pairs of smooth refractive interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Up to 16 lanes share the decoded texels for a 4×4, 8×2 or 2×8 footprint during primary visibility. A smaller group can share a 2×2 footprint. Partial groups and incompatible materials use the same bilinear filter independently. |
 | `area` | false | Selects film and lens coordinates jointly. `apertureRadius` and `focusDistance` use blocks. A radius of zero keeps film antialiasing and a pinhole lens. |
@@ -113,6 +116,15 @@ including the sampled distance along the view ray. For both, the optical
 median of the current ray projects into the previous camera. Surfaces
 occluding that position reject the corresponding history tile. The physical
 medium stays separate from the fade at the boundary of loaded terrain.
+
+In scenes with optical supports, the surface SMS pass resamples a solar
+disk direction and a sky proposal jointly, even when PBE1 has no emitters.
+A 16-byte sample holds a seed, its solar or sky tag, age, up to four ordered
+plane IDs and a weight. At the receiving pixel the shader remaps the
+sky and portal sample and solves the reflection or refraction again. Straight
+sky connections still share MIS with BSDF continuations. With `sms=false`
+local DI keeps the emitter endpoint, marginalizes the old interface choice
+and draws a new connection. Distant directions then use independent samples.
 
 The same-frame pass publishes immutable candidates before any strip starts.
 A pinhole tile leader shares its first direct proposal and secondary

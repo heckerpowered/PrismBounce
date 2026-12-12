@@ -72,31 +72,21 @@ final class TransportSettings {
         return result.toString();
     }
 
-    static String combinedDefinitions(boolean subgroup) {
+    static String combinedDefinitions(boolean subgroup, boolean emitters) {
         var result = new StringBuilder("#define PRISM_COMBINED 1\n");
-        result.append("#define HISTORY_STRIDE ").append(ReservoirLayout.COMBINED_RECORDS).append('\n');
         define(result, "PRISM_GRID", GRID != Grid.OFF);
         define(result, "PRISM_ONION", GRID == Grid.ONION);
-        define(result, "PRISM_DI", DI);
         if (SPATIAL) result.append("#define PRISM_SPATIAL 1\n#define SPATIAL_STRIDE ")
             .append(ReservoirLayout.SPATIAL_RECORDS).append('\n');
-        define(result, "PRISM_GRADIENT", option("temporalGradient", true));
         define(result, "PRISM_PERSIST", PERSIST);
         define(result, "PRISM_PG", option("guiding", true));
-        define(result, "PRISM_GI", GI);
-        define(result, "PRISM_PT", PT);
-        define(result, "PRISM_JOINT_PT", JOINT_PT);
-        define(result, "PRISM_CONDITIONAL", option("conditional", true));
-        define(result, "PRISM_VOLUME", option("volumeReuse", true));
-        define(result, "PRISM_SMS", option("sms", true));
-        define(result, "PRISM_AREA", AREA);
+        define(result, "PRISM_JOINT_PT", JOINT_PT && emitters);
         define(result, "PRISM_MCMC", MCMC);
         define(result, "PRISM_ADAPTIVE", ADAPTIVE);
         if (ADAPTIVE) result.append("#define MAX_REUSE_FRAMES ")
             .append(Math.clamp(Integer.getInteger("prism.maxReuseFrames",8),0,255)).append("u\n");
         define(result, "PRISM_NEURAL", NEURAL);
         define(result, "PRISM_TWO_LEVEL", TWO_LEVEL);
-        define(result, "PRISM_SSS", SSS);
         define(result, "PRISM_COLLABORATIVE", COLLABORATIVE && subgroup);
         define(result, "PRISM_SUBGROUP", subgroup);
         return result.toString();

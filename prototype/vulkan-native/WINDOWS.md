@@ -63,7 +63,7 @@
 | ReSTIR DI / GI / PT Enhanced | 直接、间接、联合重放、互配邻居、重复计数 | `di`、`gi`、`pt`、`jointPT`、`spatial` 默认开。`spatial` 允许第一帧就使用当前帧的配对候选。`jointPT` 依赖 DI 和 PT。 |
 | ReSTIR PG、NEE-AT | 路径引导、全局和局部光源反馈 | `guiding`、`neeAT` 默认开。 |
 | Volumetric ReSTIR、Hillaire | 近地雾的本地光、天空、太阳复用和大气查找表 | `volumeReuse`、`atmosphere` 默认开。 |
-| ReSTIR SMS / MNEE | 光滑平面的反射和至多两段折射玻璃 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。 |
+| ReSTIR SMS / MNEE | 光滑平面反射及至多两段玻璃折射，复用本地光、太阳和天空的界面序列 | `sms`、`extendedGlass` 默认开。需要光学材质或 `fog-optics.bin`。没有本地光源也可以用太阳和天空。关掉 `sms` 仍保留 DI 的发光点复用。 |
 | SHaRC | 训练、解析和查询世界空间辐射缓存 | `-Dprism.sharc=true -Dprism.sharc.sdk=D:\SDK\SHARC`。需要[指定 SDK 版本](TRANSPORT.md#spatially-hashed-radiance-cache)和对应设备特性。 |
 | Hero Wavelength / RGB2Spec | 四波长材质与照明 | `spectral=true`。可放入 `srgb.coeff`，缺省使用内置拟合。 |
 | Adaptive Sub-1 SPP、V-Buffer | 动态刷新着色，保持全分辨率可见性及引导图 | `adaptive=true`。`maxReuseFrames=8` 限制每个像素连续跳过的次数，设为 0 会全量刷新。V-Buffer 在 `combined` 中常开。 |

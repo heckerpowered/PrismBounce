@@ -26,10 +26,10 @@ final class TransportPasses {
     private long visibility, prepare, feedback, spatial, train;
     private final boolean feedbackEnabled;
 
-    TransportPasses(VkDevice device, int width, int height, int tileSize, int emitters, long maxRange, Allocator allocator) {
+    TransportPasses(VkDevice device, int width, int height, ReservoirLayout history, int emitters, long maxRange, Allocator allocator) {
         this.width=width;
         this.height=height;
-        this.tileSize=tileSize;
+        this.tileSize=history.tileSize();
         boolean subgroup = subgroupAvailable(device);
         long pixels = (long)width*height;
         // The 24-bit origin field names a fresh tile, a reactivated world
@@ -39,7 +39,7 @@ final class TransportPasses {
             + (TransportSettings.PERSIST ? WORLD_CELLS : 0);
         if (TransportSettings.PT && origins > (1L<<24))
             throw new IllegalArgumentException("PT sample origin exceeds 24 bits");
-        long lineageSlots = TransportSettings.PT ? origins * (TransportSettings.JOINT_PT ? 2 : 1) : 0;
+        long lineageSlots = TransportSettings.PT ? origins * (TransportSettings.JOINT_PT && emitters>0 ? 2 : 1) : 0;
         long worldWords = HEADER_WORDS + 2L*WORLD_CELLS*WORLD_WORDS + 4L*GRID_SAMPLES + 2L*lineageSlots;
         feedbackEnabled = TransportSettings.NEE_AT && emitters>0;
         long nodes=feedbackEnabled ? 2L*emitters-1 : 0;
@@ -49,7 +49,7 @@ final class TransportPasses {
         add(13, (TransportSettings.ADAPTIVE || TransportSettings.NEURAL ? 64L : 32L)*pixels, maxRange, allocator);
         wave=TransportSettings.WAVEFRONT ? new Wavefront(width,height,maxRange,subgroup,allocator) : null;
         if(wave!=null)storage.add(wave.storage());
-        definitions=TransportSettings.combinedDefinitions(subgroup)
+        definitions=TransportSettings.combinedDefinitions(subgroup,emitters>0)+history.definitions()
             +(wave==null?"":wave.definitions())
             +(feedbackEnabled?"#define PRISM_NEE_AT 1\n#define FEEDBACK_NODES "+nodes+"u\n":"")
             +"#define WORLD_CELLS "+WORLD_CELLS+"u\n#define GRID_SAMPLES "+GRID_SAMPLES+"u\n"

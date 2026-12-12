@@ -1,14 +1,44 @@
 package prism.primary;
 
 /** Binding 11 has two banks of 16-byte records owned by one renderer. */
-record ReservoirLayout(Mode mode, int tileSize, long bytes) {
+record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) {
+    ReservoirLayout(Mode mode, int tileSize, long bytes) { this(mode, tileSize, bytes, ""); }
+
     enum Mode { DI, SCENE, INDEPENDENT, FOG, COMBINED }
 
-    static final int COMBINED_RECORDS = 14;
     static final int SPATIAL_RECORDS = 6;
     boolean combined() { return mode == Mode.COMBINED; }
 
-    static ReservoirLayout choose(int width, int height, long maxBytes, boolean hasEmitters) {
+    // Only the surface key is unconditional. Allocate contiguous records
+    // and emit their shader offsets from the very same plan used for sizing.
+    private static final class TileRecords {
+        private final StringBuilder defines = new StringBuilder();
+        private int count = 1;
+
+        TileRecords(boolean emitters, boolean glass, boolean scattering) {
+            reserve("DI", "DI_SLOT", 2, TransportSettings.DI && emitters);
+            reserve("PT", "PT_SLOT", 1, TransportSettings.PT);
+            reserve("GI", "GI_SLOT", 4, TransportSettings.GI);
+            reserve("CONDITIONAL", "SUFFIX_SLOT", 1, TransportSettings.option("conditional", true));
+            reserve("GRADIENT", "GRADIENT_SLOT", 1, TransportSettings.option("temporalGradient", true));
+            reserve("VOLUME", "FOG_SLOT", 2, TransportSettings.option("volumeReuse", true));
+            reserve("AREA", "AREA_SLOT", 1, TransportSettings.AREA);
+            reserve("SSS", "SSS_SLOT", 1, scattering);
+            reserve("SMS", "SMS_SLOT", 1, glass && TransportSettings.option("sms", true));
+            defines.append("#define HISTORY_STRIDE ").append(count).append('\n');
+        }
+
+        private void reserve(String feature, String slot, int records, boolean enabled) {
+            if (!enabled) return;
+            TransportSettings.define(defines, "PRISM_" + feature, true);
+            defines.append("#define ").append(slot).append(' ').append(count).append('\n');
+            count += records;
+        }
+    }
+
+    static ReservoirLayout choose(int width, int height, long maxBytes, int[] scene) {
+        int emission = 2 + scene[0] + scene[1];
+        boolean hasEmitters = scene[emission + 3] > 0;
         String oldFogSwitch = System.getProperty("prism.fog.resampling");
         String requested = System.getProperty("prism.restir", oldFogSwitch != null ? "fog" : TransportSettings.UNIFIED ? "combined" : "di");
         Mode mode = switch (requested) {
@@ -22,14 +52,16 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes) {
         if (TransportSettings.WAVEFRONT && mode != Mode.COMBINED)
             throw new IllegalArgumentException("prism.transport=wavefront requires prism.restir=combined");
         if (mode == Mode.COMBINED) {
+            int glass = scene[scene.length - 4];
+            var records = new TileRecords(hasEmitters, scene[glass] > 0, TransportTables.hasSubsurface(scene));
             int budgetMiB = Integer.getInteger("prism.historyMiB", 272);
             if (budgetMiB <= 0) throw new IllegalArgumentException("historyMiB must be positive");
             long budget = Math.min(maxBytes, budgetMiB * 1048576L);
             for (int tile = TransportSettings.ADAPTIVE ? 2 : 1; tile <= 16; tile *= 2) {
                 long tiles = Math.ceilDiv(width, tile) * (long)Math.ceilDiv(height, tile);
-                long bytes = 32L * (4 + tiles * COMBINED_RECORDS);
+                long bytes = 32L * (4 + tiles * records.count);
                 if (TransportSettings.SPATIAL) bytes += 16L * SPATIAL_RECORDS * tiles;
-                if (bytes <= budget) return new ReservoirLayout(mode, tile, bytes);
+                if (bytes <= budget) return new ReservoirLayout(mode, tile, bytes, records.defines.toString());
             }
             throw new IllegalArgumentException("Combined reservoir history exceeds the device or historyMiB budget");
         }
