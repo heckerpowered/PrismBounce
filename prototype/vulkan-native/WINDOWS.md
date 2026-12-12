@@ -95,7 +95,9 @@ python .\prepare_ray_layout.py D:\Prism\captures D:\Prism\scene --opacity-level 
 
 ## 仅普通 F2 截图使用 VCM
 
-`unified` 和 `wavefront` 默认开启 `f2Vcm`。按普通截图键后锁定相机，后续每个渲染帧累积一次。`f2Samples=16`、`f2LightLog2=17` 和 `f2Radius=0.125` 分别控制迭代次数、每轮发光路径数量的以 2 为底的指数、初始合并半径。`f2MergeLimit=32` 限制每个邻近哈希桶的采样量，支持 1 到 1024。保存沿用游戏截图目录、命名和通知。
+`unified` 和 `wavefront` 默认开启 `f2Vcm`。按截图键（支持改键）后锁定相机，默认每个渲染帧累积一次。`f2Samples=16`、`f2LightLog2=17` 和 `f2Radius=0.125` 分别控制迭代次数、每轮发光路径数量的以 2 为底的指数、初始合并半径。`f2MergeLimit=32` 限制每个邻近哈希桶的采样量，支持 1 到 1024。保存沿用游戏截图目录、命名和通知。
+
+高分辨率截图可设 `-Dprism.f2Rows=256`，每帧只处理 256 行，减轻单帧工作量。每轮只构建一次光子图。例如 2160 行、16 轮需要 144 个渲染帧。默认 0 表示整幅图一起算。
 
 截图仅含原生场景，不含 HUD、DLSS 和显示后处理。离开场景或改变渲染目标会取消未完成的截图。常规帧、全景和其他调用者的截图不运行 VCM。`-Dprism.f2Vcm=false` 可恢复普通截图。
 

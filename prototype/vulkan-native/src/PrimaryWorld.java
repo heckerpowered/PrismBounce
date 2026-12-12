@@ -304,11 +304,10 @@ public final class PrimaryWorld implements ClientModInitializer {
         System.out.printf("PRISM_ASYNC_RR effective=off reason=%s%n",reason);
     }
 
-    public static boolean requestPhoto(java.io.File directory,com.mojang.blaze3d.pipeline.RenderTarget target,
-                                       java.util.function.Consumer<net.minecraft.network.chat.Component> message){
-        if(!TransportSettings.F2_VCM || lastView==null || !replaceWorld() || world!=Minecraft.getInstance().level)
-            return false;
-        photos.request(lastView,directory,target,message);
+    public static boolean requestPhoto(Minecraft client){
+        if(lastView==null || !TransportSettings.F2_VCM || !replaceWorld() || world!=client.level)return false;
+        photos.request(lastView,client.gameDirectory,client.gameRenderer.mainRenderTarget(),
+            message->client.execute(()->client.showDebugChat(message)));
         return true;
     }
 

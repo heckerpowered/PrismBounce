@@ -23,7 +23,7 @@ final class VcmScreenshots {
         final Request request;
         final PrimaryCompute renderer;
         final TextureTarget target;
-        int iteration;
+        int step;
         boolean complete;
 
         Capture(Request request, PrimaryCompute source, int[] scene) throws Exception {
@@ -69,7 +69,7 @@ final class VcmScreenshots {
 
     void trace(VkCommandBuffer producer) {
         if (active == null) return;
-        active.complete = active.renderer.recordPhoto(producer, active.request.camera, ++active.iteration);
+        active.complete = active.renderer.recordPhoto(producer, active.request.camera, active.step++);
     }
 
     void copy(VkCommandBuffer graphics) {

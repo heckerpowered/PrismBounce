@@ -38,7 +38,12 @@ layout(push_constant) uniform CameraData {
     vec4 prevEyeFov;
     vec4 prevForwardAspect;
     uint samplesAndWitness;
-    uint jitter; float cloudBase; float drift; uint seed; float skyScale;
+#ifdef PRISM_PHOTO
+    uint photoFirstRow;
+#else
+    uint jitter;
+#endif
+    float cloudBase; float drift; uint seed; float skyScale;
     int historyState; // -1 disabled, otherwise write bank in bit 0 and prior bank valid in bit 1
     int restirMode;   // -1 fog, 0 independent, 1/2 scene, 3/4 DI, 4 + tile width combined
 } camera;
@@ -1894,6 +1899,7 @@ void main(){indexPhoton();}
 #elif defined(PASS_VCM_CAMERA)
 void main(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
+    p.y+=int(camera.photoFirstRow);
     if(any(greaterThanEqual(p,size)))return;
     uint address=uint(p.y*size.x+p.x);
     uint pixelSeed=hash(address+1u),index=camera.seed-1u;

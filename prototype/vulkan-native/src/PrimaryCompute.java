@@ -462,9 +462,9 @@ final class PrimaryCompute implements AutoCloseable {
 
     byte[] snapshotCamera(){return cameraSnapshot.clone();}
 
-    boolean recordPhoto(VkCommandBuffer cmd,byte[] camera,int iteration){
+    boolean recordPhoto(VkCommandBuffer cmd,byte[] camera,int step){
         try(var s=MemoryStack.stackPush()){
-            if(iteration==1){
+            if(step==0){
                 var start=VkImageMemoryBarrier.calloc(1,s);
                 start.get(0).sType$Default().srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(image).oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)
@@ -472,8 +472,7 @@ final class PrimaryCompute implements AutoCloseable {
                 vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,pipelineStage,0,null,null,start);
             }
             vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-            photo.record(cmd,pipelineLayout,pipeline,s.malloc(128).put(camera).flip(),iteration);
-            return iteration==photo.samples();
+            return photo.record(cmd,pipelineLayout,pipeline,s.malloc(128).put(camera).flip(),step);
         }
     }
 
