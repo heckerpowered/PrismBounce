@@ -40,7 +40,11 @@ vec3 renderCombined(CameraRay pinhole,uint pixelSeed,uint samples){
 #ifdef PRISM_NEE_AT
     recordLight(pinhole.pixel,0u,0.);
 #endif
+#ifdef PRISM_WAVE
+    Budget budget=waveBudget(pinhole);
+#else
     Budget budget=pixelBudget(pinhole);
+#endif
     vec3 result=budget.previous;
     if(budget.shade){
         uint index=(camera.seed-1u)*samples;

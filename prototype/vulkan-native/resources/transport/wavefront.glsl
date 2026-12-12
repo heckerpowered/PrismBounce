@@ -8,6 +8,9 @@ const uint HISTOGRAM=32u, CURSOR=64u;
 const uint PENDING=WAVE_HEADER, SORTED=PENDING+WAVE_CAPACITY;
 const uint STATES=SORTED+WAVE_CAPACITY;
 const uint RESULT=8u, FIRST_HIT=11u, SECOND_HIT=15u;
+// A nonnegative density can never encode this NaN. Inactive slots reuse the
+// ray origin for the reprojected color and direction.x for its uncertainty.
+const uint SKIPPED_PATH=0xffffffffu;
 uint waveAddress(uint job){return STATES+job*WAVE_STRIDE;}
 uint waveJob(ivec2 p){
     return uint(p.x)+(uint(p.y)-wave[0])*uint(imageSize(outputImage).x);
@@ -85,6 +88,19 @@ Hit loadHit(uint at,vec3 origin,vec3 direction){
     return Hit(point,n,PrismMaterialSample(albedo,1.,0,0u,0u),0xffffffffu,0xfffffffeu,vec2(0),n,vec2(0));
 }
 
+Budget waveBudget(CameraRay pinhole){
+#ifdef PRISM_ADAPTIVE
+    uint at=waveAddress(waveJob(pinhole.pixel));
+    if(wave[at+3u]==SKIPPED_PATH)
+        return Budget(false,true,readVector(at),uintBitsToFloat(wave[at+4u]),0.,vec3(0),vec3(0));
+#endif
+    // Refresh decisions belong to the producer. A raygen consumer can round
+    // projection or network math differently from the compute shader.
+    Budget budget=pixelBudget(pinhole);
+    budget.shade=true;
+    return budget;
+}
+
 CameraRay waveCamera(CameraRay pinhole,out float correction){
 #ifdef PRISM_AREA
     uint at=waveAddress(waveJob(pinhole.pixel))+WAVE_STRIDE-3u;
@@ -149,8 +165,18 @@ void startWave(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,wave[0]);
     if(any(greaterThanEqual(p,imageSize(outputImage))))return;
     CameraRay pinhole=visibleRay(p);
-    if(!pixelBudget(pinhole).shade)return;
     uint job=waveJob(p),at=waveAddress(job),stream=waveStream(p);
+#ifdef PRISM_ADAPTIVE
+    Budget budget=pixelBudget(pinhole);
+    if(!budget.shade){
+        wave[at+3u]=SKIPPED_PATH;
+        writeVector(at,budget.previous);
+        wave[at+4u]=floatBitsToUint(budget.uncertainty);
+        return;
+    }
+    // Misses and terminated paths never reach saveRay.
+    wave[at+3u]=0u;
+#endif
     float correction;
     uvec2 coordinates;
     CameraRay ray=resampleCamera(pinhole,hash(stream^0x6f323b4u),correction,coordinates);

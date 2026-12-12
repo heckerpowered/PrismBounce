@@ -1423,7 +1423,8 @@ bool previousTile(CameraRay ray,int base,ivec2 size,out ivec2 tile,out float dep
 void publishCamera(int base);
 float pathTarget(vec3 radiance);
 
-vec3 directLighting(PathWeight throughput,CameraRay ray,Hit h,Diffuse bsdf,vec3 draws,uint stream,bool reuse){
+vec3 directLighting(PathWeight throughput,CameraRay ray,Diffuse bsdf,vec3 draws,uint stream,bool reuse){
+    Hit h=ray.surface;
     vec3 n=h.normal;
     vec3 p=surfaceOrigin(h);
     EmitterPoint first;
@@ -1578,7 +1579,10 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 #ifdef PRISM_SER
     // Preserve triangle and barycentrics only across the scheduling point.
     // Position, material and differential geometry are recovered afterwards.
-    if(h.triangle<PRISM_MESH_WORD(2u))h=reorderSurface(h.triangle,h.bary,direction);
+    if(h.triangle<PRISM_MESH_WORD(2u)){
+        h=reorderSurface(h.triangle,h.bary,direction);
+        primary.surface=h;
+    }
 #endif
 #ifdef SHARC_QUERY
     if(depth>0){
@@ -1639,7 +1643,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
             state.radiance+=photoDirect(state.throughput,surfaceOrigin(h),bsdf,link,draws,rng);
         else
 #endif
-            state.radiance+=directLighting(state.throughput,primary,h,bsdf,draws,rng,reuse);
+            state.radiance+=directLighting(state.throughput,primary,bsdf,draws,rng,reuse);
     }
     if(depth==2)return false;
     state.prevNormal=h.normal;
@@ -1887,6 +1891,12 @@ void main(){
     p.y+=int(wave[0]);
 #endif
     if(any(greaterThanEqual(p,size)))return;
+#if defined(PRISM_SER) && defined(PRISM_COMBINED)
+    // Delay material and surface reconstruction until after scheduling.
+    uint key=pixels[frameAddress(p)].x;
+    uint materialKey=key>0u && key!=0xffffffffu?PRISM_MESH_WORD(meshTriangle(key-1u)+15u):key;
+    reorderThreadEXT(hash(materialKey)&31u,5u);
+#endif
     uint samples=camera.samplesAndWitness&255u;
     int witnessIndex=int(camera.samplesAndWitness)>>8;
     vec2 offset=(vec2(camera.jitter&65535u,camera.jitter>>16u)+.5)/65536.;
@@ -1901,12 +1911,6 @@ void main(){
     bool valid=false;
     uint color=0;
 #ifdef PRISM_COMBINED
-#ifdef PRISM_SER
-    // Delay material and surface reconstruction until after scheduling.
-    uint key=pixels[frameAddress(p)].x;
-    uint materialKey=key>0u && key!=0xffffffffu?PRISM_MESH_WORD(meshTriangle(key-1u)+15u):key;
-    reorderThreadEXT(hash(materialKey)&31u,5u);
-#endif
     CameraRay primary=visibleRay(p);
 #else
     CameraRay primary=cameraSegment(p,d0);
