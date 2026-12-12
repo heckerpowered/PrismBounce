@@ -21,8 +21,8 @@ final class PrimaryCompute implements AutoCloseable {
     private final int width,height;
     private final long image,imageMemory,view,voxels,voxelMemory,layout,pipelineLayout,pipeline,pool,set,probe,probeMemory;
     private boolean first=true;
-    private int fogWriteBank;
-    private final boolean reuseFogSamples;
+    private int writeBank;
+    private final ReservoirLayout reservoirs;
     private final int[] imageFamilies;
     private final PathDispatch dispatch;
     private final int shaderStage,pipelineStage,bindPoint;
@@ -88,21 +88,17 @@ final class PrimaryCompute implements AutoCloseable {
             vkGetBufferMemoryRequirements(device,probe,req);
             probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
-            // Each 2x2 tile stores one 16-byte reservoir per bank. Each renderer
-            // (including each async slot) owns its banks and submission order.
-            long historyBytes = Math.multiplyExact(32L, ((width+1L)/2)*((height+1L)/2));
             var deviceProps = VkPhysicalDeviceProperties.calloc(s);
             vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
-            reuseFogSamples = historyBytes <= Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange())
-                && Boolean.parseBoolean(System.getProperty("prism.fog.resampling","true"));
-            if (!reuseFogSamples) historyBytes=16;
+            reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()));
+            long historyBytes = reservoirs.bytes();
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
-                .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"fog reservoir buffer");
-            long fogHistory=out.get(0);
-            handles.add(()->vkDestroyBuffer(device,fogHistory,null));
-            vkGetBufferMemoryRequirements(device,fogHistory,req);
-            long fogMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            check(vkBindBufferMemory(device,fogHistory,fogMemory,0),"fog reservoir memory");
+                .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
+            long history=out.get(0);
+            handles.add(()->vkDestroyBuffer(device,history,null));
+            vkGetBufferMemoryRequirements(device,history,req);
+            long historyMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            check(vkBindBufferMemory(device,history,historyMemory,0),"reservoir memory");
             int asDescriptorType=hardware!=null&&hardware.partitioned()?VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV:
                 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             var bindings=VkDescriptorSetLayoutBinding.calloc(bindingCount,s);
@@ -120,7 +116,7 @@ final class PrimaryCompute implements AutoCloseable {
             layout=out.get(0);
             handles.add(()->vkDestroyDescriptorSetLayout(device,layout,null));
             var push=VkPushConstantRange.calloc(1,s);
-            push.get(0).stageFlags(shaderStage).offset(0).size(124);
+            push.get(0).stageFlags(shaderStage).offset(0).size(128);
             check(vkCreatePipelineLayout(device,VkPipelineLayoutCreateInfo.calloc(s).sType$Default()
                 .pSetLayouts(s.longs(layout)).pPushConstantRanges(push),null,out),"pipeline layout");
             pipelineLayout=out.get(0);
@@ -166,11 +162,12 @@ final class PrimaryCompute implements AutoCloseable {
                 writes.get(10).sType$Default().dstSet(set).dstBinding(10).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                     .descriptorCount(1).pBufferInfo(primitiveMap);
             }
-            var fogInfo=VkDescriptorBufferInfo.calloc(1,s);
-            fogInfo.get(0).buffer(fogHistory).offset(0).range(historyBytes);
+            var historyInfo=VkDescriptorBufferInfo.calloc(1,s);
+            historyInfo.get(0).buffer(history).offset(0).range(historyBytes);
             writes.get(bindingCount-1).sType$Default().dstSet(set).dstBinding(11)
-                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(fogInfo);
+                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1).pBufferInfo(historyInfo);
             vkUpdateDescriptorSets(device,writes,null);
+            System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
         }catch(Exception | Error failure){
             close();
             throw failure;
@@ -283,18 +280,20 @@ final class PrimaryCompute implements AutoCloseable {
             }
             vkCmdPipelineBarrier(cmd,first?VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT:VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 pipelineStage,0,null,null,start);
-            int historyState = reuseFogSamples ? fogWriteBank + (first ? 0 : 2) : -1;
-            if (reuseFogSamples && !first)
+            // Banks belong to this dispatch stream, including in alternating async slots.
+            int historyState = reservoirs.tileSize()==0 ? -1 : writeBank + (first ? 0 : 2);
+            if (historyState>=2)
                 barrier(cmd,s,pipelineStage,pipelineStage,VK_ACCESS_SHADER_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT);
-            fogWriteBank ^= 1;
+            writeBank ^= 1;
             first=false;
-            var pc=s.malloc(124);
+            var pc=s.malloc(128);
             pc.putFloat(x).putFloat(y).putFloat(z).putFloat(halfFov);
             vector(pc,forward,(float)width/height); vector(pc,right,near); vector(pc,up,far);
             pc.putFloat(px).putFloat(py).putFloat(pz).putFloat(prevFov);
             vector(pc,prevForward,(float)width/height);
-            pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale).putInt(historyState).flip();
+            pc.putInt(samples).putInt(index).putFloat(cloudBase).putFloat(drift).putInt(seed).putFloat(skyScale);
+            pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             vkCmdBindPipeline(cmd,bindPoint,pipeline);
             vkCmdBindDescriptorSets(cmd,bindPoint,pipelineLayout,0,s.longs(set),(IntBuffer)null);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);

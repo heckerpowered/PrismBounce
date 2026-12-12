@@ -61,6 +61,47 @@ static; streaming/PTLAS, CLAS and opacity micromaps remain separate
 experimental branches. It does not contain Minecraft captures, proprietary
 SDK files or driver binaries.
 
+## Scene path resampling
+
+Choose a JVM option before launching the native renderer.
+
+| Option | First camera sample per pixel |
+| --- | --- |
+| `-Dprism.restir=scene` (default) | Two fresh paths and up to two replays from the previous dispatch of this renderer |
+| `-Dprism.restir=independent` | One independent path with the same lighting model as `scene` |
+| `-Dprism.restir=fog` | Earlier lighting model with local fog resampling only |
+
+Setting only the old `prism.fog.resampling` property selects `fog` for compatibility.
+An explicit `prism.restir` takes precedence. Check the `PRISM_RESTIR` line for
+the effective mode, history tile width and bytes per renderer.
+
+Scene and independent sampling include diffuse direct sunlight, PBE1 area lights,
+diffuse bounces, sky and clouds on escape, and single scattering along each of up
+to three segments. Fog samples the upper sky hemisphere. Direct sunlight and
+local lighting can connect to a surface or fog point through one smooth glass
+pair. A diffuse hit on an emitter through such glass is excluded from the straight
+path estimate. Camera and ordinary diffuse continuation rays still use the
+capture's opaque/cutout policy. The sky model and static scene limits above apply.
+
+The experiment uses random replay. All candidates share the current camera jitter
+and first intersection. A stored seed regenerates the lighting and bounce choices
+at the receiving pixel, including fresh visibility and refraction solves. A surface
+must reproject to the same captured triangle at compatible depth. Misses reuse
+only misses. One candidate comes from the reprojected tile and one from a random
+cardinal neighbor in the same history bank. Additional camera samples are independent.
+At equal camera sample counts, scene mode does more work than independent mode.
+
+The current pixel selects by luminance. Only the fresh pair supplies next-frame
+history. Its selection probability mixes in 1/8 uniform sampling so a dark path
+can contribute at another pixel. Each replay carries the inverse selection
+correction `1 / (2 * p)`. The receiver normalizes across the fresh pair and
+accepted history groups, including valid groups with zero contribution.
+
+Each async renderer keeps its own camera and two history banks. Together they
+need 32 bytes per tile plus 128 bytes for camera data. Tiles are 1×1 by default.
+If the buffer would exceed `maxStorageBufferRange`, the renderer tries 2×2
+tiles and then independent sampling.
+
 ## Fog lighting through windows
 
 The native path samples direct sunlight and PBE1 emitting texels along camera and
@@ -77,7 +118,7 @@ The contribution includes the projected-area Jacobian, both Fresnel factors,
 air attenuation and the RGB transmission raised to the glass path length in blocks.
 Sunlight uses a directional endpoint and the corresponding solid-angle Jacobian.
 
-The first camera sample uses two fresh proposals and resamples the previous
+In `fog` mode the first camera sample uses two fresh proposals and resamples the previous
 dispatch's corresponding tile and one neighboring tile. Each 2×2 tile stores an
 endpoint seed, an ordered interface pair and a weight. On reuse the shader replays
 the light sample, maps the medium distance onto the current segment, solves the
