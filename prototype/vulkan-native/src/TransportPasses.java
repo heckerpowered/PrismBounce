@@ -19,16 +19,17 @@ final class TransportPasses {
     private static final int PREPARE_GROUPS = 1024;
     private static final int HEADER_WORDS = 4096;
     private static final int WORLD_WORDS = 22;
-    private final int width,height;
+    private final int width,height,tileSize;
     private final List<Storage> storage = new ArrayList<>();
     private final String definitions;
     private final Wavefront wave;
-    private long visibility, prepare, feedback, train;
+    private long visibility, prepare, feedback, spatial, train;
     private final boolean feedbackEnabled;
 
     TransportPasses(VkDevice device, int width, int height, int tileSize, int emitters, long maxRange, Allocator allocator) {
         this.width=width;
         this.height=height;
+        this.tileSize=tileSize;
         boolean subgroup = subgroupAvailable(device);
         long pixels = (long)width*height;
         // One uint per birth tile. Each of its eight 4-bit counters is
@@ -89,6 +90,8 @@ final class TransportPasses {
         prepare=compiler.create(specialize(source,"PASS_PREPARE"),"prepare-lighting.comp");
         if(feedbackEnabled)
             feedback=compiler.create(specialize(source,"PASS_FEEDBACK"),"light-feedback.comp");
+        if(TransportSettings.SPATIAL)
+            spatial=compiler.create(specialize(source,"PASS_SPATIAL"),"spatial-candidates.comp");
         if(wave!=null){
             String shading=sdk==null ? source : SharcSources.query(source,sdk);
             wave.compile(source,shading,this,compiler);
@@ -112,6 +115,11 @@ final class TransportPasses {
             sync(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,feedback);
             vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
+        }
+        if(spatial!=0){
+            sync(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,spatial);
+            vkCmdDispatch(cmd,Math.ceilDiv(width,8*tileSize),Math.ceilDiv(height,8*tileSize),1);
         }
         sync(cmd,stages);
     }

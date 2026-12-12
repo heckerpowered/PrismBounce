@@ -1848,6 +1848,9 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 #include "transport/budget.glsl"
 #include "transport/direct.glsl"
 #include "transport/indirect.glsl"
+#ifdef PASS_SPATIAL
+#include "transport/spatial.glsl"
+#endif
 #include "transport/camera.glsl"
 #ifdef PRISM_WAVE
 #include "transport/wavefront.glsl"
@@ -1899,6 +1902,8 @@ void main(){traceWave();}
 void main(){shadeWave();}
 #elif defined(PASS_VISIBILITY)
 void main(){visibilityPass();}
+#elif defined(PASS_SPATIAL)
+void main(){spatialPass();}
 #elif defined(PASS_PREPARE)
 void main(){preparePass(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);}
 #elif defined(PASS_FEEDBACK)

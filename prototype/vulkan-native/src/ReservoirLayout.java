@@ -5,6 +5,7 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes) {
     enum Mode { DI, SCENE, INDEPENDENT, FOG, COMBINED }
 
     static final int COMBINED_RECORDS = 14;
+    static final int SPATIAL_RECORDS = 6;
     boolean combined() { return mode == Mode.COMBINED; }
 
     static ReservoirLayout choose(int width, int height, long maxBytes, boolean hasEmitters) {
@@ -27,6 +28,7 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes) {
             for (int tile = TransportSettings.ADAPTIVE ? 2 : 1; tile <= 16; tile *= 2) {
                 long tiles = Math.ceilDiv(width, tile) * (long)Math.ceilDiv(height, tile);
                 long bytes = 32L * (4 + tiles * COMBINED_RECORDS);
+                if (TransportSettings.SPATIAL) bytes += 16L * SPATIAL_RECORDS * tiles;
                 if (bytes <= budget) return new ReservoirLayout(mode, tile, bytes);
             }
             throw new IllegalArgumentException("Combined reservoir history exceeds the device or historyMiB budget");

@@ -41,6 +41,35 @@ CameraRay visibleRay(ivec2 p){
 bool reproject(CameraRay ray,out ivec2 previous,out float z){
     return projectHistory(ray.hit?ray.surface.point:ray.direction,!ray.hit,previous,z);
 }
+#ifdef PRISM_SPATIAL
+// One immutable same-frame stream follows the two history banks. It is
+// complete before any strip starts, including both sides of a strip edge.
+const int CURRENT_DI=0, CURRENT_META=1, CURRENT_PT=2, CURRENT_LIGHT=3;
+const int CURRENT_END=4, CURRENT_PREFIX=5;
+int spatialRecord(ivec2 tile){
+    return historyBase(2)+SPATIAL_STRIDE*(tile.y*tileCount().x+tile.x);
+}
+int selfRecord(ivec2 pixel){return spatialRecord(pixel/tileWidth());}
+bool canUseLeader(ivec2 pixel){
+#ifdef PRISM_AREA
+    return false; // The sampled film and lens can hit a different primary.
+#else
+    return tileLeader(pixel);
+#endif
+}
+int spatialPartner(CameraRay ray){
+    ivec2 tile=pairedTile(ray.pixel/tileWidth());
+    if(any(lessThan(tile,ivec2(0))) || any(greaterThanEqual(tile,tileCount())))return -1;
+    uvec4 header=historyRecords[tileRecord(tile,writeBank())];
+    if(header.x==0u)return -1;
+    float z=dot(ray.surface.point-camera.eyeFov.xyz,camera.forwardAspect.xyz);
+    float otherDepth=uintBitsToFloat(header.z);
+    if(dot(decodeNormal(header.y),ray.surface.normal)<.92 ||
+       abs(otherDepth-z)>max(.12,.05*max(z,otherDepth)))return -1;
+    return spatialRecord(tile);
+}
+#endif
+
 int compatibleTile(CameraRay ray,ivec2 tile,float z){
     if(any(lessThan(tile,ivec2(0))) || any(greaterThanEqual(tile,tileCount())))return -1;
     int at=tileRecord(tile,1-writeBank());

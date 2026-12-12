@@ -19,11 +19,6 @@ ivec2 wavePixel(uint job){
     uint width=uint(imageSize(outputImage).x);
     return ivec2(job%width,job/width+wave[0]);
 }
-uint waveStream(ivec2 pixel){
-    uint index=(camera.seed-1u)*(camera.samplesAndWitness&255u);
-    return hash(hash(frameAddress(pixel)+1u)^hash(index));
-}
-
 vec3 readVector(uint at){
     return uintBitsToFloat(uvec3(wave[at],wave[at+1u],wave[at+2u]));
 }
@@ -165,7 +160,7 @@ void startWave(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy)+ivec2(0,wave[0]);
     if(any(greaterThanEqual(p,imageSize(outputImage))))return;
     CameraRay pinhole=visibleRay(p);
-    uint job=waveJob(p),at=waveAddress(job),stream=waveStream(p);
+    uint job=waveJob(p),at=waveAddress(job),stream=primaryStream(p);
 #ifdef PRISM_ADAPTIVE
     Budget budget=pixelBudget(pinhole);
     if(!budget.shade){
@@ -250,7 +245,8 @@ void traceWave(){
         vec3 origin=readVector(at),direction=readVector(at+4u);
         uint hitAddress=at+(wave[3]==1u?FIRST_HIT:SECOND_HIT);
         Hit h;
-        bool found=trace(origin,direction,sceneRayLimit(origin),h);
+        bool found=wave[3]==1u?firstIntersection(wavePixel(job),origin,direction,h)
+                              :trace(origin,direction,sceneRayLimit(origin),h);
         if(found)saveHit(hitAddress,origin,h);
         else wave[hitAddress]=0u;
         enqueue(job,found?materialBin(h):0u);
@@ -269,7 +265,7 @@ void shadeWave(){
     for(uint i=wave[RANGE+bucket]+worker();i<end;i+=workerCount()){
         uint job=wave[SORTED+i],at=waveAddress(job);
         ivec2 p=wavePixel(job);
-        uint seed=legSeeds(indirectSeed(waveStream(p))).y;
+        uint seed=legSeeds(indirectSeed(primaryStream(p))).y;
         PathState state=loadRay(at,seed);
         uint hitAddress=at+(depth==1?FIRST_HIT:SECOND_HIT);
         Hit h;

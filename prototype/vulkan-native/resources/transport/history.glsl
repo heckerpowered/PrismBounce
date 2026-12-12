@@ -23,6 +23,10 @@ bool tileLeader(ivec2 p){return all(equal(p%tileWidth(),ivec2(0)));}
 uint frameAddress(ivec2 p){
     return uint(p.x+p.y*imageSize(outputImage).x);
 }
+uint primaryStream(ivec2 pixel){
+    uint index=(camera.seed-1u)*(camera.samplesAndWitness&255u);
+    return hash(hash(frameAddress(pixel)+1u)^hash(index));
+}
 uint pixelPlane(int plane,ivec2 p){
     ivec2 size=imageSize(outputImage);
     return uint(plane)*uint(size.x*size.y)+frameAddress(p);

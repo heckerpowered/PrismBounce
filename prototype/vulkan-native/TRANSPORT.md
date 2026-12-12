@@ -67,7 +67,8 @@ The visibility pass writes primitive ID, barycentrics and material color at came
 resolution. The frame starts with 32 bytes per pixel, or 64 with adaptive sampling
 or neural training. With local emitters, NEE-AT adds eight bytes per pixel, 32 bytes per 8×8 tile
 and one counter per light tree node. Each renderer also owns its own light grid, world hash and two
-history banks totaling 448 bytes per tile plus 128 bytes. `-Dprism.historyMiB=272`
+history banks totaling 448 bytes per tile plus 128 bytes. The optional
+same-frame candidate pass adds 96 bytes per tile to the same allocation. `-Dprism.historyMiB=272`
 limits those banks. Tile widths grow in powers of two from 1 to 16 to respect
 that limit and the storage descriptor limit. Adaptive sampling starts at width 2.
 Exceeding the device limit for a single storage buffer fails initialization with
@@ -77,6 +78,7 @@ the requested byte count. Async RR uses two renderers.
 | --- | --- | --- |
 | `regir` | `grid` | `grid` uses 16³ cells of four blocks per axis. `onion` uses 16 logarithmic shells with 16×16 angular bins. Both draw four reservoirs per cell with eight trials each. `off` uses the light tree directly. |
 | `di`, `gi`, `pt` | true | DI re-evaluates emitter points, GI reconnects secondary endpoints with a visibility and footprint test, PT replays a packed 16-byte prefix and suffix record. Reprojection uses a reciprocal neighbor pair. Duplicate PT lineages receive lower mass. |
+| `spatial` | true | Supply current-frame DI, GI and PT proposals from reciprocal tile pairs. When disabled, both neighbor and temporal sources use the preceding bank. |
 | `jointPT` | true | When DI and PT are on, use one direct stratum and one continued path to populate a shared PT reservoir. With no local lights, use continuation alone. Set false to keep DI and PT separate. |
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
@@ -104,6 +106,14 @@ including the sampled distance along the view ray. For both, the optical
 median of the current ray projects into the previous camera. Surfaces
 occluding that position reject the corresponding history tile. The physical
 medium stays separate from the fade at the boundary of loaded terrain.
+
+The same-frame pass publishes immutable candidates before any strip starts.
+A pinhole tile leader shares its first direct proposal and secondary
+intersection with final shading. It tests its cross edge once for both
+leaders' GI weights. With a sampled lens or a different receiver, the
+consumer checks the edge independently. The joint path proposal uses a
+cheap directional estimate to choose its tag and replays the selected
+sample at full fidelity on the receiving path.
 
 The PT record holds two 32-bit seeds, a float weight and one word for the
 direct/indirect tag, age, effective count and original tile. Each tile has

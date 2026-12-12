@@ -89,6 +89,33 @@ PathCandidate sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
     return evaluateLeg(ray,b,seeds,wi,pdf,hit,next,vec3(-1));
 }
 
+// The leader prepass traced the exact same pinhole prefix. Far terrain
+// needs its procedural height, so leave that uncommon case to normal tracing.
+bool firstIntersection(ivec2 pixel,vec3 origin,vec3 direction,out Hit hit){
+#ifdef PRISM_SPATIAL
+    if(canUseLeader(pixel)){
+        uvec4 endpoint=historyRecords[selfRecord(pixel)+CURRENT_END];
+        if(endpoint.w==0u)return false;
+        if(endpoint.w!=0xffffffffu){
+            hit=decodeTriangle(endpoint.w-1u,uintBitsToFloat(endpoint.xy),direction);
+            return true;
+        }
+    }
+#endif
+    return trace(origin,direction,sceneRayLimit(origin),hit);
+}
+
+#ifndef PRISM_WAVE
+PathCandidate initialLegSample(CameraRay ray,Diffuse b,uvec2 seeds){
+    vec3 p=surfaceOrigin(ray.surface);
+    vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
+    float pdf=continuationPdf(p,b,wi);
+    Hit hit;
+    bool found=pdf>1.e-9 && dot(wi,b.n)>0. && firstIntersection(ray.pixel,p,wi,hit);
+    return evaluateLeg(ray,b,seeds,wi,pdf,found,hit,vec3(-1));
+}
+#endif
+
 // Conditional candidates have the same prefix and therefore the same first
 // intersection. Only the new suffix and its wavelength packet are replayed.
 PathCandidate replaySuffix(CameraRay ray,Diffuse b,PathCandidate prefix,uint suffix){
@@ -200,17 +227,37 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
     float canonical=1.,groups=1.;
     for(int i=0;i<2;i++){
         if(sources[i]<0)continue;
-        int src=sources[i]+GI_SLOT;
-        vec4 oldOrigin=uintBitsToFloat(historyRecords[sources[i]+PT_SLOT+1]);
-        uvec4 endpoint=historyRecords[src],secondary=historyRecords[src+1];
-        uvec4 meta=historyRecords[src+2];
+        vec4 oldOrigin;
+        uvec4 endpoint,secondary,meta;
+        bool paired=false,sharedPath=false,canShift=false;
+#ifdef PRISM_SPATIAL
+        if(sources[i]>=historyBase(2)){
+            CameraRay other=visibleRay(pairedTile(ray.pixel/tileWidth())*tileWidth());
+            vec3 q=surfaceOrigin(other.surface);
+            oldOrigin=vec4(q,cameraCone().spread*distance(q,other.origin));
+            endpoint=historyRecords[sources[i]+CURRENT_END];
+            secondary=historyRecords[sources[i]+CURRENT_PREFIX];
+            meta=uvec4(floatBitsToUint(1.),0u,0u,0u);
+            paired=canUseLeader(ray.pixel);
+            if(paired){
+                sharedPath=historyRecords[selfRecord(ray.pixel)+CURRENT_META].w!=0u;
+                canShift=historyRecords[sources[i]+CURRENT_META].w!=0u;
+            }
+        }else
+#endif
+        {
+            int src=sources[i]+GI_SLOT;
+            oldOrigin=uintBitsToFloat(historyRecords[sources[i]+PT_SLOT+1]);
+            endpoint=historyRecords[src];
+            secondary=historyRecords[src+1];
+            meta=historyRecords[src+2];
+        }
         vec3 oldNormal=decodeNormal(secondary.x);
         if(meta.x==0u || meta.y>=6u)continue;
-        // Pairwise balance. The canonical proposal owns exclusive support.
         float minDiameter=max(footprint,oldOrigin.w);
-        // The captured scene is static. The edge on which each endpoint
-        // was originally selected already passed a visibility test.
-        bool sharedPath=fresh.triangle-1u<PRISM_MESH_WORD(2u) &&
+        // Pairwise balance. Both leaders have already tested the same two
+        // cross edges. All other receivers must test their own connections.
+        if(!paired)sharedPath=fresh.triangle-1u<PRISM_MESH_WORD(2u) &&
             reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter,false) &&
             reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter,true);
         groups+=1.;
@@ -218,8 +265,9 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         if(endpoint.w-1u>=PRISM_MESH_WORD(2u))continue;
         vec2 bary=uintBitsToFloat(endpoint.xy);
         vec3 point=trianglePoint(endpoint.w-1u,bary),normal=decodeNormal(endpoint.z);
-        if(!reconnectible(origin,b.n,point,normal,minDiameter,true) ||
-           !reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,false))continue;
+        if(!paired)canShift=reconnectible(origin,b.n,point,normal,minDiameter,true) &&
+            reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,false);
+        if(!canShift)continue;
         vec3 wi=normalize(point-origin);
         Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);
         if(!prismAcceptOpaqueOrCutout(hit.id,hit.uv,hit.triangle,bary))continue;
@@ -278,11 +326,16 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
     vec3 p=surfaceOrigin(ray.surface);
     DirectReservoir direct;
     vec3 firstLight;
-    vec3 di=resampleDirect(ray,b,sources,lightSeeds,direct,firstLight);
+    ivec2 surfaceSources=sources;
+#ifdef PRISM_SPATIAL
+    int partner=spatialPartner(ray);
+    if(partner>=0)surfaceSources.y=partner;
+#endif
+    vec3 di=resampleDirect(ray,b,surfaceSources,lightSeeds,direct,firstLight);
 #ifdef PRISM_WAVE
     PathCandidate fresh=queuedLeg(ray,b,seeds);
 #else
-    PathCandidate fresh=replayLeg(ray,b,seeds);
+    PathCandidate fresh=initialLegSample(ray,b,seeds);
 #endif
     TransportReservoir pt=initialLeg(fresh);
     bool joint=false;
@@ -297,8 +350,15 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
 #endif
 #ifdef PRISM_PT
     for(int i=0;i<2;i++){
-        if(sources[i]<0)continue;
-        uvec4 record=historyRecords[sources[i]+PT_SLOT];
+        if(surfaceSources[i]<0)continue;
+#ifdef PRISM_SPATIAL
+        if(surfaceSources[i]>=historyBase(2)){
+            uvec4 record=historyRecords[surfaceSources[i]+CURRENT_PT];
+            mergeReplayLeg(pt,ray,b,record,false,fresh,true,rng);
+            continue;
+        }
+#endif
+        uvec4 record=historyRecords[surfaceSources[i]+PT_SLOT];
         mergeReplayLeg(pt,ray,b,record,false,fresh,false,rng);
     }
 #ifdef PRISM_PERSIST
@@ -321,7 +381,7 @@ vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
     estimators+=1.;
 #endif
 #ifdef PRISM_GI
-    result+=di+resampleGI(ray,b,fresh,sources,rng);
+    result+=di+resampleGI(ray,b,fresh,surfaceSources,rng);
     estimators+=1.;
 #endif
 #if !defined(PRISM_GI) && !defined(PRISM_CONDITIONAL)
