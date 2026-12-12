@@ -174,11 +174,17 @@ dispatch sizes, including zero for empty queues. No CPU readback is needed.
 | JVM property after `-Dprism.` | Default | Effect |
 | --- | --- | --- |
 | `waveMiB` | 64 | Maximum temporary queue and state storage per renderer. Must fit at least eight scanlines or the entire image for shorter targets. |
-| `waveGroups` | 1024 | Upper bound on workgroups per indirect dispatch. Workers consume a finite strided portion of the queue. |
+| `waveGroups` | 1024 | Upper bound on workgroups per indirect dispatch. The GPU dispatches fewer groups when there are fewer active batches. |
+| `persistentThreads` | true | Each workgroup starts with 64 rays, then claims batches of 64 from a finite queue. Tracing and each material class have separate queue heads. Set false for fixed strides. |
 | `halfState` | true | Pack throughput in FP16 and the previous normal into two signed 16-bit coordinates. Positions, directions, PDFs, footprint and accumulated radiance stay FP32. |
 | `subgroupQueue` | true | One reservation per participating subgroup, with histogram and scatter cursor updates grouped by bin. Unsupported devices use per-path atomics. |
 | `raySort` | true | Sort by octant and dominant axis before intersection. |
 | `materialShaders` | true | Launch separate Lambert, rough diffuse and general shaders. The general queue also handles emissive hits, misses and far terrain. Set false to use a single general shader. |
+
+The [persistent workers](https://research.nvidia.com/publication/2009-08_understanding-efficiency-ray-traversal-gpus)
+claim work only after the previous dispatch has finalized the queue length.
+They do not wait for other groups. When the queue fits in a single batch per
+group, the shader skips the shared claim and its atomic operation.
 
 Queue ballots run at workgroup-uniform points even for partial batches
 and paths that have terminated. This keeps leader election and broadcast

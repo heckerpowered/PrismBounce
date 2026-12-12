@@ -55,7 +55,7 @@
 | 06–07 | 天空、独立太阳、Portal | `skySampling` 默认开。门户从 `transport.properties` 读取。 |
 | 08 | ReGIR | `regir=grid`、`onion` 或 `off`。 |
 | 09 | CLTC、EON BRDF | `cltc`、`eon` 默认开，粗糙度由场景控制。 |
-| 10–16 | 材质专用着色器、SER 活跃状态精简、半精度、活跃路径压缩、子组队列、射线排序、有界工作组 | `wavefront` 下使用 `materialShaders`、`halfState`、`subgroupQueue`、`raySort`、`waveGroups=1024`、`waveMiB=64`。SER 独立选择。 |
+| 10–16 | 材质专用着色器、SER 活跃状态精简、半精度、活跃路径压缩、子组队列、射线排序、有界工作组 | `wavefront` 下使用 `materialShaders`、`halfState`、`subgroupQueue`、`raySort`、`persistentThreads`、`waveGroups=1024`、`waveMiB=64`。SER 独立选择。 |
 | 17–18 | PT 压缩、时域梯度 | PT 每条 16 字节，`temporalGradient` 默认开。 |
 | 19–21 | Area、Conditional、Two-Level Monte Carlo | `area` 和 `twoLevel` 默认关，`conditional` 默认开。 |
 | 22–24 | 世界空间持久储存、神经稀疏采样、ReSTIR-MCMC | `worldReservoirs` 默认开。`adaptive=true` 同时启用 `neural`，可单独关闭网络。`mcmc` 默认关。 |

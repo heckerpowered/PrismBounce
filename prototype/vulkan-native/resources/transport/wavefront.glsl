@@ -2,9 +2,9 @@
 // produced per job. Sorting moves IDs, never the path or its random stream.
 layout(std430,set=0,binding=14) buffer WavefrontStorage { uint wave[]; };
 // Header words: first row, pending count, sorted count, bounce, dispatches,
-// material boundaries, bucket histogram and scattering cursors.
+// material boundaries, work allocation heads, histogram and scatter cursors.
 const uint ALL_DISPATCH=4u, MATERIAL_DISPATCH=8u, RANGE=20u;
-const uint HISTOGRAM=32u, CURSOR=64u;
+const uint NEXT_TRACE=24u, NEXT_MATERIAL=25u, HISTOGRAM=32u, CURSOR=64u;
 const uint PENDING=WAVE_HEADER, SORTED=PENDING+WAVE_CAPACITY;
 const uint STATES=SORTED+WAVE_CAPACITY;
 const uint RESULT=8u, FIRST_HIT=11u, SECOND_HIT=15u;
@@ -253,6 +253,7 @@ void waveOffsets(){
     uint start=0u;
 #ifdef PASS_WAVE_RAY_OFFSETS
     wave[3]++;
+    wave[NEXT_TRACE]=64u*wave[ALL_DISPATCH];
     const uint buckets=24u;
 #else
     const uint buckets=3u;
@@ -263,7 +264,9 @@ void waveOffsets(){
         wave[HISTOGRAM+i]=0u;
 #ifdef PASS_WAVE_MATERIAL_OFFSETS
         wave[RANGE+i]=start;
-        writeDispatch(MATERIAL_DISPATCH+3u*i,size);
+        uint dispatch=MATERIAL_DISPATCH+3u*i;
+        writeDispatch(dispatch,size);
+        wave[NEXT_MATERIAL+i]=start+64u*wave[dispatch];
 #endif
         start+=size;
     }
@@ -272,10 +275,30 @@ void waveOffsets(){
 #endif
 }
 
-// The loop bounds are workgroup-uniform. Only the body that actually
-// processes a path diverges. Workers stop after a finite number of batches.
+// Every group starts with one contiguous batch. The offset pass places
+// each queue's head after those initial assignments. Once all groups have
+// one batch, any group can claim the next 64 jobs. A claim never waits for
+// a producer. The final group can overshoot by at most 64 * WAVE_GROUPS
+// entries, well below wraparound even at the 27-bit capacity limit.
 uint batchStart(){return gl_WorkGroupID.x*64u;}
 uint batchStride(){return gl_NumWorkGroups.x*64u;}
+#ifdef PRISM_PERSISTENT_THREADS
+shared uint claimedStart;
+#endif
+uint nextBatch(uint start,uint count,uint head){
+#ifdef PRISM_PERSISTENT_THREADS
+    if(count<=batchStride())return 0xffffffffu;
+    // All lanes must finish reading the last claim before lane zero replaces
+    // it. The second barrier broadcasts one loop decision to the whole group.
+    barrier();
+    if(gl_LocalInvocationIndex==0u)claimedStart=atomicAdd(wave[head],64u);
+    barrier();
+    return claimedStart;
+#else
+    return start+batchStride();
+#endif
+}
+// Scatter has fixed cost per ID and stays strided.
 void scatterWave(){
     uint end=wave[2];
     for(uint start=batchStart();start<end;start+=batchStride()){
@@ -309,7 +332,7 @@ uint traceJob(uint job){
 }
 void traceWave(){
     uint end=wave[2];
-    for(uint start=batchStart();start<end;start+=batchStride()){
+    for(uint start=batchStart();start<end;start=nextBatch(start,end,NEXT_TRACE)){
         uint i=start+gl_LocalInvocationIndex,job=0u,bucket=0u;
         if(i<end){
             job=wave[SORTED+i];
@@ -352,8 +375,8 @@ void shadeWave(){
     const uint bucket=0u;
 #endif
     int depth=int(wave[3]);
-    uint end=wave[RANGE+bucket+1u];
-    for(uint start=wave[RANGE+bucket]+batchStart();start<end;start+=batchStride()){
+    uint first=wave[RANGE+bucket],end=wave[RANGE+bucket+1u];
+    for(uint start=first+batchStart();start<end;start=nextBatch(start,end-first,NEXT_MATERIAL+bucket)){
         uint i=start+gl_LocalInvocationIndex,job=0u,nextBin=0u;
         bool again=false;
         if(i<end){

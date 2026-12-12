@@ -26,6 +26,7 @@ final class Wavefront {
         this.width = width;
         boolean specialize = TransportSettings.option("materialShaders", true);
         boolean sort = TransportSettings.option("raySort", true);
+        boolean persistent = TransportSettings.option("persistentThreads", true);
         boolean collect = subgroup && TransportSettings.option("subgroupQueue", true);
         shade = new long[specialize ? 3 : 1];
         int groups = Math.clamp(Integer.getInteger("prism.waveGroups", 1024), 1, 65535);
@@ -53,9 +54,10 @@ final class Wavefront {
         TransportSettings.define(defs, "PRISM_SPECIALIZE", specialize);
         TransportSettings.define(defs, "PRISM_RAY_SORT", sort);
         TransportSettings.define(defs, "PRISM_SUBGROUP_QUEUE", collect);
+        TransportSettings.define(defs, "PRISM_PERSISTENT_THREADS", persistent);
         definitions = defs.toString();
-        System.out.printf("PRISM_WAVEFRONT rows=%d slots=%d stateBytes=%d workers=%d queues=%d sort=%s subgroup=%s%n",
-            rows, capacity, 4 * stride, 64 * groups, shade.length, sort, collect);
+        System.out.printf("PRISM_WAVEFRONT rows=%d slots=%d stateBytes=%d workers=%d queues=%d sort=%s subgroup=%s persistent=%s%n",
+            rows, capacity, 4 * stride, 64 * groups, shade.length, sort, collect, persistent);
     }
 
     int rows() { return rows; }
