@@ -1863,6 +1863,10 @@ void storeDisplay(ivec2 p,vec3 linear){
 
 #if defined(PASS_VCM_LIGHT)
 void main(){traceLightPath();}
+#elif defined(PASS_VCM_SCAN) || defined(PASS_VCM_TOP)
+void main(){scanPhotonGrid();}
+#elif defined(PASS_VCM_SCATTER)
+void main(){indexPhoton();}
 #elif defined(PASS_VCM_CAMERA)
 void main(){
     ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);

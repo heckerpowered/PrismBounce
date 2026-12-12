@@ -175,12 +175,15 @@ scene, changing renderer or resizing cancels pending captures with a message.
 | `f2Samples` | 16 | Camera iterations, from 1 through 4096. |
 | `f2LightLog2` | 17 | Base-2 exponent for the number of emitted light paths per iteration, from 10 through 20. |
 | `f2Radius` | 0.125 | Initial merging radius in blocks, from 0.001 through 4. The radius shrinks with the iteration number. |
+| `f2MergeLimit` | 32 | Maximum photon draws per neighboring hash bucket, from 1 through 1024. |
 
 Each PBE1 light path stores a diffuse vertex for connection and a second hit
 for merging. Camera vertices can use both. The power heuristic also accounts
 for ordinary direct lighting and emitter hits where the strategies overlap.
-The photon index has four randomly populated strata per cell and verifies
-positions after hashing. Merging uses a finite disk and rejects mismatched
+A count, two-level prefix sum and scatter pass build a compact list of
+all photon arrivals. Small buckets are evaluated in full. Larger buckets use
+a stratified subset weighted by the inverse sampling fraction. Merging checks
+actual cell coordinates after hashing, uses a finite disk and rejects mismatched
 normals and layers. The approximation can blur thin edges. Sky, sun, fog and
 smooth refractive connections stay on the eye paths. Scattering materials sample a fresh surface or diffusion path per iteration.
 The screenshot renderer borrows immutable scene buffers, owns its FP32 accumulation buffer and photon

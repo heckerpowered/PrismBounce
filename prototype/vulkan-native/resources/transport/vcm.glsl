@@ -12,7 +12,9 @@ float mergeArea(){
     float r=mergeRadius();
     return r*r/invPi;
 }
-uint lightVertex(uint id){return VCM_HASH_SIZE*2u+VCM_VERTEX_WORDS*id;}
+const uint BLOCK_OFFSETS=VCM_HASH_SIZE*2u;
+const uint PHOTON_IDS=BLOCK_OFFSETS+VCM_BLOCK_SIZE;
+uint lightVertex(uint id){return PHOTON_IDS+VCM_PATHS+VCM_VERTEX_WORDS*id;}
 vec3 lightVector(uint address){
     return uintBitsToFloat(uvec3(lightPaths[address],lightPaths[address+1u],lightPaths[address+2u]));
 }
@@ -23,10 +25,10 @@ void storeLightVector(uint address,vec3 value){
     lightPaths[address+2u]=bits.z;
 }
 ivec3 photonCell(vec3 point){return ivec3(floor(point/(2.*mergeRadius())));}
-uint photonSlot(ivec3 cell,uint lane){
+uint photonBucket(ivec3 cell){
     uvec3 c=uvec3(cell);
     uint key=hash(c.x*73856093u ^ c.y*19349663u ^ c.z*83492791u);
-    return 2u*((key*4u+lane)&(VCM_HASH_SIZE-1u));
+    return key&(VCM_HASH_SIZE-1u);
 }
 
 struct CameraLink {
@@ -83,10 +85,9 @@ void traceLightPath(){
     if(id>=VCM_PATHS)return;
     uint at=lightVertex(id);
     lightPaths[at]=0u;
+    lightPaths[at+25u]=0u;
     uint rng=hash(id^hash(camera.seed*0xb209a79bu));
     EmitterPoint light;
-    // Randomness is independent of the storage order. The per-cell priority
-    // below must not prefer a particular stratum of the emitter distribution.
     float a=sample01(rng),b=sample01(rng),c=sample01(rng);
     if(!sampleEmitter(camera.eyeFov.xyz,vec3(0),vec3(a,b,c),light))return;
     vec3 origin=offsetPlane(light.p,light.normal,1.);
@@ -122,11 +123,55 @@ void traceLightPath(){
     storeLightVector(at+16u,x.point);
     storeLightVector(at+19u,x.normal);
     storeLightVector(at+22u,incident);
-    // Four independent strata per cell. In each stratum the last ID in
-    // random path order represents all its arrivals, even on hash collisions.
-    uint slot=photonSlot(photonCell(x.point),id&3u);
-    atomicAdd(lightPaths[slot],1u);
-    atomicMax(lightPaths[slot+1u],id+1u);
+    uint bucket=photonBucket(photonCell(x.point));
+    lightPaths[at+25u]=bucket+1u;
+    lightPaths[at+26u]=atomicAdd(lightPaths[bucket],1u);
+}
+#endif
+
+uint photonList(uint bucket){
+    return PHOTON_IDS+lightPaths[BLOCK_OFFSETS+bucket/VCM_BLOCK_SIZE]+lightPaths[VCM_HASH_SIZE+bucket];
+}
+
+#if defined(PASS_VCM_SCAN) || defined(PASS_VCM_TOP)
+// The first level writes local exclusive offsets and one sum per block.
+// Scanning those sums once produces the base of every block's ID list.
+shared uint partial[64];
+void scanPhotonGrid(){
+    uint lane=gl_LocalInvocationIndex;
+    uint at=gl_WorkGroupID.x*VCM_BLOCK_SIZE+8u*lane;
+#ifdef PASS_VCM_TOP
+    uint inputBase=BLOCK_OFFSETS,outputBase=BLOCK_OFFSETS;
+#else
+    uint inputBase=0u,outputBase=VCM_HASH_SIZE;
+#endif
+    uint localOffsets[8],total=0u;
+    for(uint i=0u;i<8u;i++){
+        localOffsets[i]=total;
+        total+=lightPaths[inputBase+at+i];
+    }
+    partial[lane]=total;
+    barrier();
+    for(uint stride=1u;stride<64u;stride*=2u){
+        uint left=lane>=stride?partial[lane-stride]:0u;
+        barrier();
+        partial[lane]+=left;
+        barrier();
+    }
+    uint offset=partial[lane]-total;
+    for(uint i=0u;i<8u;i++)lightPaths[outputBase+at+i]=offset+localOffsets[i];
+#ifdef PASS_VCM_SCAN
+    if(lane==63u)lightPaths[BLOCK_OFFSETS+gl_WorkGroupID.x]=partial[63];
+#endif
+}
+#endif
+#ifdef PASS_VCM_SCATTER
+void indexPhoton(){
+    uint id=gl_WorkGroupID.x*64u+gl_LocalInvocationIndex;
+    if(id>=VCM_PATHS)return;
+    uint at=lightVertex(id),key=lightPaths[at+25u];
+    if(key==0u)return;
+    lightPaths[photonList(key-1u)+lightPaths[at+26u]]=id;
 }
 #endif
 
@@ -174,17 +219,23 @@ vec3 connectAndMerge(Hit hit,Diffuse b,bool first,uint stream){
     ivec3 lo=photonCell(hit.point-r),hi=photonCell(hit.point+r);
     for(int z=lo.z;z<=hi.z;z++)for(int y=lo.y;y<=hi.y;y++)for(int x=lo.x;x<=hi.x;x++){
         ivec3 cell=ivec3(x,y,z);
-        for(uint lane=0u;lane<4u;lane++){
-            uint slot=photonSlot(cell,lane);
-            uint chosen=lightPaths[slot+1u];
-            if(chosen==0u)continue;
-            uint at=lightVertex(chosen-1u);
+        uint bucket=photonBucket(cell),count=lightPaths[bucket];
+        if(count==0u)continue;
+        uint list=photonList(bucket),draws=min(VCM_MERGE_LIMIT,count);
+        // Iterate the complete bucket when possible. For a crowded bucket
+        // take a randomly shifted stratified subset and compensate its mass.
+        float stepSize=float(count)/float(draws);
+        uint rng=hash(stream^hash(bucket^0x225fd719u));
+        float shift=sample01(rng);
+        for(uint i=0u;i<draws;i++){
+            uint k=count==draws?i:min(count-1u,uint((float(i)+shift)*stepSize));
+            uint at=lightVertex(lightPaths[list+k]);
             vec3 location=lightVector(at+16u);
             if(any(notEqual(photonCell(location),cell)))continue;
             vec3 delta=location-hit.point;
             if(dot(delta,delta)>r*r || abs(dot(delta,b.n))>.05*r ||
                 dot(lightVector(at+19u),b.n)<.95)continue;
-            merge+=float(lightPaths[slot])*vertexEstimate(at,p,b,first,true);
+            merge+=stepSize*vertexEstimate(at,p,b,first,true);
         }
     }
     return connect+merge/(mergeArea()*float(VCM_PATHS));
