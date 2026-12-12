@@ -33,7 +33,7 @@ final class Wavefront {
         if (budget <= 0) throw new IllegalArgumentException("waveMiB must be positive");
         int prefix = TransportSettings.HALF ? 23 : 27;
         int stride = prefix + (TransportSettings.GI && !TransportSettings.SPECTRAL ? 6 : 0)
-            + (TransportSettings.AREA ? 3 : 0);
+            + (TransportSettings.AREA ? 7 : 0); // primary hit, film, aperture and correction
         // Two index queues, a single path slot per pixel, and five high bits
         // reserved for the bin ID while the item waits to be scattered.
         long words = Math.min(maxRange, budget * 1048576L) / 4;

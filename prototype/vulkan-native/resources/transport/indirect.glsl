@@ -15,9 +15,6 @@ struct TransportReservoir {
     float total,target,mass;
     uint age,ancestor;
 };
-vec2 prefixDraw(uint packedUV){
-    return (vec2(packedUV&65535u,packedUV>>16u)+.5)/65536.;
-}
 float indirectTarget(vec3 c){return max(1.e-6,pathTarget(abs(c)));}
 const uint DIRECT_PATH=0x80000000u;
 const uint TILE_MASK=0x00ffffffu;
@@ -108,7 +105,7 @@ bool firstIntersection(ivec2 pixel,vec3 origin,vec3 direction,out Hit hit){
 #ifndef PRISM_WAVE
 PathCandidate initialLegSample(CameraRay ray,Diffuse b,uvec2 seeds){
     vec3 p=surfaceOrigin(ray.surface);
-    vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
+    vec3 wi=continuationSample(p,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(p,b,wi);
     Hit hit;
     bool found=pdf>1.e-9 && dot(wi,b.n)>0. && firstIntersection(ray.pixel,p,wi,hit);
@@ -126,7 +123,7 @@ PathCandidate replaySuffix(CameraRay ray,Diffuse b,PathCandidate prefix,uint suf
     return evaluateLeg(ray,b,seeds,prefix.direction,prefix.pdf,prefix.triangle!=0u,h,vec3(-1));
 }
 PathCandidate replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
-    return sampleLeg(ray,b,seeds,continuationSample(surfaceOrigin(ray.surface),b,prefixDraw(seeds.x)));
+    return sampleLeg(ray,b,seeds,continuationSample(surfaceOrigin(ray.surface),b,unitSquare16(seeds.x)));
 }
 TransportReservoir initialLeg(PathCandidate leg){
     float target=indirectTarget(leg.value);

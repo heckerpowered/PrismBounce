@@ -1,7 +1,7 @@
 // Plane 0 holds primitive and barycentrics, plane 1 carries the filtered
 // material value and frontier attenuation. Planes 2 and 3 are color history.
 vec2 jitter(){
-    return (vec2(camera.jitter&65535u,camera.jitter>>16u)+.5)/65536.;
+    return unitSquare16(camera.jitter);
 }
 uint surfaceKey(CameraRay ray){return ray.hit?ray.surface.triangle+1u:0u;}
 

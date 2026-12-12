@@ -100,7 +100,15 @@ CameraRay waveCamera(CameraRay pinhole,out float correction){
 #ifdef PRISM_AREA
     uint at=waveAddress(waveJob(pinhole.pixel))+WAVE_STRIDE-3u;
     correction=uintBitsToFloat(wave[at+2u]);
-    return lensRay(pinhole.pixel,unpackUnorm2x16(wave[at]),unpackUnorm2x16(wave[at+1u]));
+    vec3 origin,direction;
+    lensSegment(pinhole.pixel,unitSquare16(wave[at]),unitSquare16(wave[at+1u]),origin,direction);
+    // Use the exact hit that spawned the queue item. A second trace in
+    // raygen could resolve a grazing edge differently from compute.
+    uint primary=at-4u;
+    Hit h;
+    bool found=wave[primary]!=0u;
+    if(found)h=loadHit(primary,origin,direction);
+    return cameraHit(pinhole.pixel,origin,direction,found,h);
 #else
     correction=1.;
     return pinhole;
@@ -108,7 +116,7 @@ CameraRay waveCamera(CameraRay pinhole,out float correction){
 }
 PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
     vec3 p=surfaceOrigin(ray.surface);
-    vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
+    vec3 wi=continuationSample(p,b,unitSquare16(seeds.x));
     uint at=waveAddress(waveJob(ray.pixel));
     PathCandidate leg=PathCandidate(seeds,readVector(at+RESULT),wi,vec3(0),vec3(0),
                           continuationPdf(p,b,wi),wave[at+FIRST_HIT],vec2(0),vec3(-1),false);
@@ -177,6 +185,9 @@ void startWave(){
     uvec2 coordinates;
     CameraRay ray=resampleCamera(pinhole,hash(stream^0x6f323b4u),correction,coordinates);
 #ifdef PRISM_AREA
+    uint primary=at+WAVE_STRIDE-7u;
+    if(ray.hit)saveHit(primary,ray.origin,ray.surface);
+    else wave[primary]=0u;
     wave[at+WAVE_STRIDE-3u]=coordinates.x;
     wave[at+WAVE_STRIDE-2u]=coordinates.y;
     wave[at+WAVE_STRIDE-1u]=floatBitsToUint(correction);
@@ -190,7 +201,7 @@ void startWave(){
     advanceCone(cone,distance(h.point,ray.origin));
     Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
     uvec2 seeds=legSeeds(indirectSeed(stream));
-    vec3 wi=continuationSample(origin,b,prefixDraw(seeds.x));
+    vec3 wi=continuationSample(origin,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(origin,b,wi);
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return;
     saveRay(at,initialPath(ray,b,seeds,wi,pdf));

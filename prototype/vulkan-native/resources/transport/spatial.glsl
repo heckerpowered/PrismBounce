@@ -22,7 +22,7 @@ void spatialPass(){
     historyRecords[at+CURRENT_LIGHT]=floatBitsToUint(vec4(direct.estimate,direct.target));
 
     uvec2 seeds=legSeeds(indirectSeed(stream));
-    vec3 wi=continuationSample(p,b,prefixDraw(seeds.x));
+    vec3 wi=continuationSample(p,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(p,b,wi);
     bool valid=pdf>1.e-9 && dot(wi,b.n)>0.;
     Hit hit;

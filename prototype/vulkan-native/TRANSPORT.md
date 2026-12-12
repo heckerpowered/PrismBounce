@@ -94,6 +94,12 @@ the requested byte count. Async RR uses two renderers.
 | `maxReuseFrames` | 8 | Maximum consecutive skipped dispatches per reprojected pixel, from 0 to 255. Zero forces fresh shading. |
 | `neural` | follows `adaptive` | Trains a 6–8–1 network online on observed residuals. With `adaptive=true` this estimates the refresh probability. Set `neural=false` for the analytic budget alone. |
 
+Area ReSTIR transports a sample between frames using the depth of the
+pinhole hit. At each sampled aperture position the thin-lens projection
+provides a shift on a 16-bit film grid. The shift wraps without clipping
+or collapsing bins. Wavefront shading reuses the selected camera hit
+across compute and ray generation.
+
 The gradient pilot rotates seeds on staggered tile phases. Each renderer
 tracks its own last camera and lighting, including in alternating RR slots.
 A large camera jump, direction change, lens change or sky change invalidates

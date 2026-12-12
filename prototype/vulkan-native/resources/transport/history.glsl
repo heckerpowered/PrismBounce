@@ -26,6 +26,10 @@ bool tileLeader(ivec2 p){return all(equal(p%tileWidth(),ivec2(0)));}
 uint frameAddress(ivec2 p){
     return uint(p.x+p.y*imageSize(outputImage).x);
 }
+// Bin centers exclude the upper boundary, including after a torus shift.
+vec2 unitSquare16(uint bits){
+    return (vec2(bits&65535u,bits>>16u)+.5)/65536.;
+}
 uint primaryStream(ivec2 pixel){
     uint index=(camera.seed-1u)*(camera.samplesAndWitness&255u);
     return hash(hash(frameAddress(pixel)+1u)^hash(index));
