@@ -142,11 +142,13 @@ float opticalGuide(vec3 origin,vec3 direction,Hit h){
 // Spectral connections must use the camera packet for their geometry as
 // well as their absorption. RGB fog, pilots and photon launches have no
 // wavelength packet. A negative hero selects the captured RGB optics.
-struct OpticalFilter {vec4 gain;float hero;bool dispersive;};
-OpticalFilter rgbFilter(){return OpticalFilter(vec4(1),-1.,false);}
+// pdfScale converts a density at the light to incident solid angle,
+// divided by the continuation's discrete Fresnel branch probabilities.
+struct OpticalFilter {vec4 gain;float hero;bool dispersive;float pdfScale;};
+OpticalFilter rgbFilter(){return OpticalFilter(vec4(1),-1.,false,1.);}
 OpticalFilter pathFilter(PathWeight w){
 #if defined(PRISM_SPECTRAL) && defined(PRISM_MEDIA) && !defined(PASS_VISIBILITY)
-    return OpticalFilter(vec4(1),w.hero,false);
+    return OpticalFilter(vec4(1),w.hero,false,1.);
 #else
     return rgbFilter();
 #endif

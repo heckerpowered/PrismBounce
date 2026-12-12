@@ -51,8 +51,10 @@ bool mirrorSegment(vec3 start,vec3 wi,uint id,float limit,out vec3 bounce,out ve
     float ior=planeIor(id,optics,beam);
     float cosInside=sqrt(max(0.,1.-(1.-cosine*cosine)/(ior*ior)));
     float fresnel=1.-interfaceTransmission(1.,ior,cosine,cosInside);
+    if(fresnel<=0.)return false;
     beam.gain*=fresnel;
-    return fresnel>0.;
+    beam.pdfScale/=fresnel;
+    return true;
 }
 bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,inout OpticalFilter beam){
     vec3 point,n;
@@ -71,6 +73,7 @@ bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,inout Optical
     filterAir(beam,start,wi,distance(start,bounce));
     filterAir(beam,bounce,wo,lastDistance);
     beam.gain*=cosLight/lengthSquared;
+    beam.pdfScale*=lengthSquared/cosLight;
     return true;
 }
 
@@ -103,6 +106,7 @@ bool connectSpecularEmitter(vec3 start,vec3 end,vec3 lightNormal,uvec2 ids,
             if(!visibleChain(start,chain,path,lastDistance,beam))return false;
             filterAir(beam,path.last.exitPoint,path.last.wo,lastDistance);
             beam.gain*=cosLight/projectedArea;
+            beam.pdfScale*=projectedArea/cosLight;
             return true;
         }
         mat2 jacobian=transpose(basis)*ray.dp;
@@ -160,6 +164,7 @@ bool connectSpecularSky(vec3 p,vec3 outside,uvec2 ids,out vec3 wi,out vec3 exitP
     float determinantOmega=abs(dot(cross(ray.dd[0],ray.dd[1]),ray.d));
     if(determinantOmega<=1.e-9)return false;
     beam.gain/=determinantOmega;
+    beam.pdfScale*=determinantOmega;
 #ifndef PRISM_VOLUME_WALK
     beam.gain*=cloudTransmittance(p,wi,distance(p,path.first.entry));
     if(chain.two){

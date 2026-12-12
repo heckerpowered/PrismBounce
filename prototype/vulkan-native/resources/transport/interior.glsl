@@ -17,16 +17,25 @@ bool readExit(vec3 p,uint region,float hero,uint id,out ExitPlane plane){
 
 // Bias toward the face cut by the unrefracted chord. A small uniform
 // component is essential at edges, where refraction can change that face.
-bool sampleExit(vec3 p,uint region,float hero,vec3 direction,float extent,inout uint rng,out ExitPlane plane,out float pmf){
-    uint count=material[glassTable()];
+uint preferredExit(vec3 p,uint region,vec3 direction,float extent){
     PrismMeshHit hit;
     uint preferred=0u;
     if(prismMeshTraceRaw(p,direction,connectionEpsilon,extent,glassBoundaries,hit) &&
        dot(hit.geometricNormal,direction)>0. && regionId(hit.materialId)==region)
         preferred=glassPlaneId(hit.triangle);
+    return preferred;
+}
+
+float exitProbability(uint preferred,uint id){
+    float count=float(material[glassTable()]);
+    return preferred==0u?1./count:.125/count+(id==preferred?.875:0.);
+}
+
+bool sampleExit(vec3 p,uint region,float hero,vec3 direction,float extent,inout uint rng,out ExitPlane plane,out float pmf){
+    uint preferred=preferredExit(p,region,direction,extent);
     uint id=preferred;
-    if(preferred==0u || sample01(rng)<.125)id=samplePlane(count,rng);
-    pmf=preferred==0u?1./float(count):.125/float(count)+(id==preferred?.875:0.);
+    if(preferred==0u || sample01(rng)<.125)id=samplePlane(material[glassTable()],rng);
+    pmf=exitProbability(preferred,id);
     return readExit(p,region,hero,id,plane);
 }
 
@@ -41,7 +50,7 @@ bool exitDirection(vec3 p,vec3 end,ExitPlane plane,out vec3 outside){
 struct ExitConnection {
     vec3 wi;
     float span;
-    float scale;
+    float scale,pdfScale;
 };
 
 bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,out ExitConnection edge){
@@ -55,6 +64,7 @@ bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,o
     if(!reachesInterface(p,wi,span,n,plane.id))return false;
     vec3 q=p+span*wi;
     float transmission=interfaceTransmission(eta,1.,ci,ct);
+    if(transmission<=0.)return false;
     edge.wi=wi;
     edge.span=span;
     if(sky){
@@ -62,6 +72,7 @@ bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,o
         // The radiance eta^2 factor cancels the inverse solid-angle
         // Jacobian's eta^-2, leaving the projected cosine ratio.
         edge.scale=transmission*ct/ci*airToSky(q,outside);
+        edge.pdfScale=eta*eta*ci/(ct*transmission);
     }else{
         float cosine=-dot(nl,outside);
         if(cosine<=0. || !openFogSegment(q,outside,distance(q,end)))return false;
@@ -72,16 +83,18 @@ bool connectExit(vec3 p,ExitPlane plane,vec3 outside,vec3 end,vec3 nl,bool sky,o
         float area=abs(dot(cross(ray.dp[0],ray.dp[1]),ray.d));
         if(area<=1.e-12)return false;
         edge.scale=transmission*eta*eta*cosine*airTransmittance(q,outside,distance(q,end))/area;
+        edge.pdfScale=area/(cosine*transmission);
     }
     return edge.scale>0.;
 }
 
 // Each proposal returns incident radiance before applying the surface
-// response or the phase function. Only a straight local edge shares its
-// solid-angle density with an ordinary continuation.
+// response or the phase function. Exit proposals carry their transformed
+// density only in the realtime MIS integrator.
 struct InteriorSample {
     vec3 wi,radiance;
-    float span,scale,straightPdf;
+    float span,scale,lightPdf;
+    bool exited;
     vec3 planet;
 };
 
@@ -96,7 +109,7 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     float cosine=-dot(light.normal,direction);
     if(cosine>0. && !shadowBlocked(p,light.p,light.normal)){
         float pdf=light.areaPdf*span*span/cosine;
-        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf,vec3(1));
+        direct=InteriorSample(direction,light.radiance,span,1./pdf,pdf,false,vec3(1));
         return true;
     }
     if(!singleLayer)return false;
@@ -107,7 +120,10 @@ bool interiorLocal(vec3 p,vec3 normal,uint region,float hero,bool singleLayer,ve
     ExitConnection edge;
     if(!exitDirection(p,light.p,plane,outside) ||
        !connectExit(p,plane,outside,light.p,light.normal,false,edge))return false;
-    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.,vec3(1));
+    direct=InteriorSample(edge.wi,light.radiance,edge.span,edge.scale/(pmf*light.areaPdf),0.,true,vec3(1));
+#ifdef PRISM_REALTIME
+    direct.lightPdf=pmf*light.areaPdf*edge.pdfScale;
+#endif
 #ifdef PRISM_VOLUME_WALK
     vec3 q=p+edge.span*edge.wi;
     direct.planet=finiteAirTransmission(q,outside,distance(q,light.p));
@@ -151,7 +167,10 @@ bool sampleInterior(vec3 p,vec3 normal,uvec4 layers,float hero,int proposal,vec3
     if(!connectExit(p,plane,outside,vec3(0),vec3(0),true,edge))return false;
     vec3 q=p+edge.span*edge.wi;
     vec3 incident=fromDisk?diskLight(q,outside,false):skyLight(q,outside,false);
-    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.,vec3(1));
+    direct=InteriorSample(edge.wi,incident,edge.span,camera.skyScale*edge.scale/(pmf*pdf),0.,true,vec3(1));
+#ifdef PRISM_REALTIME
+    direct.lightPdf=pmf*pdf*edge.pdfScale;
+#endif
     return true;
 }
 
@@ -160,7 +179,7 @@ void filterInterior(inout PathWeight w,vec3 p,uint region,InteriorSample direct)
     attenuate(w,direct.planet);
 #endif
 #ifdef PRISM_SPECTRAL
-    if(direct.straightPdf==0. && mediumDispersion(region)>0.)isolateHero(w);
+    if(direct.exited && mediumDispersion(region)>0.)isolateHero(w);
 #endif
     float span=densityLength(region,p,direct.wi,direct.span);
     absorbSegment(w,region,span);
@@ -169,7 +188,7 @@ void filterInterior(inout PathWeight w,vec3 p,uint region,InteriorSample direct)
 
 vec3 interiorContribution(PathWeight w,vec3 p,uint region,InteriorSample direct,float pdf){
     float scale=direct.scale;
-    if(direct.straightPdf>0. && pdf>0.)scale*=prismEmitterPowerWeight(direct.straightPdf,pdf);
+    if(direct.lightPdf>0. && pdf>0.)scale*=prismEmitterPowerWeight(direct.lightPdf,pdf);
     filterInterior(w,p,region,direct);
     return contribution(w,direct.radiance)*scale;
 }

@@ -83,20 +83,26 @@ bool sampleAirLight(inout PathWeight w,vec3 p,vec3 normal,int family,vec3 draws,
     if(count==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
     float pmf=1.;
     uvec2 planes=uvec2(0);
-    if(count>0u)planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,count,rng,pmf);
+#ifdef PRISM_REALTIME
+    if(!selectConnection(p,outside,vec3(0),true,rng,planes,pmf))return false;
+    const bool straightVisible=true;
+#else
+    const bool straightVisible=false;
+#endif
     if(planes.x==0u && dot(normal,normal)>0. && dot(normal,outside)<=0.)return false;
     vec3 wi;
     OpticalFilter beam=pathFilter(w);
-    vec3 incident=distantIncident(p,outside,fromDisk,planes,wi,beam);
+    vec3 incident=distantIncident(p,outside,fromDisk,planes,straightVisible,wi,beam);
     if(!any(greaterThan(incident,vec3(0))))return false;
     incident=filterIncident(w,beam,incident);
-    direct=DirectSample(wi,incident,1./(pmf*pdf),planes.x==0u?pdf:0.);
+    direct=DirectSample(wi,incident,1./(pmf*pdf),pmf*pdf*beam.pdfScale);
     return true;
 }
 
 // Share all light proposals between phase and surface events. For a
 // straight path, compare rate * conditional PDF with the continuation
-// density. Delta chains use their own discrete partition, exactly once.
+// density. A delta chain also accounts for the optical Jacobian and
+// the probability of continuing through its exact Fresnel events.
 vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth,
                   vec3 draws,uint seed){
     vec3 n=volume?vec3(0):b.n;
@@ -112,13 +118,13 @@ vec3 walkLighting(PathState state,vec3 p,Diffuse b,bool volume,float g,int depth
             InteriorSample inside;
             if(!sampleInterior(p,n,state.layers,w.hero,i,draws,rng,inside))continue;
             filterInterior(w,p,state.layers.x,inside);
-            direct=DirectSample(inside.wi,inside.radiance,inside.scale,inside.straightPdf);
+            direct=DirectSample(inside.wi,inside.radiance,inside.scale,inside.lightPdf);
         }else if(!sampleAirLight(w,p,n,i,draws,rng,direct))continue;
         float phase=volume?phaseHG(dot(state.direction,direct.wi),g):1.;
         float weight=direct.scale/rate;
-        if(depth<PRISM_MAX_BOUNCES && direct.straightPdf>0.){
+        if(depth<PRISM_MAX_BOUNCES && direct.lightPdf>0.){
             float competitor=volume?phase:continuationPdf(p,b,direct.wi);
-            weight*=prismEmitterPowerWeight(rate*direct.straightPdf,competitor);
+            weight*=prismEmitterPowerWeight(rate*direct.lightPdf,competitor);
         }
         if(!volume)scatterWeight(w,b,direct.wi);
         result+=contribution(w,direct.radiance)*(phase*weight);

@@ -16,6 +16,17 @@ import java.util.HashMap;
 final class FogGlassPlanes {
     private record Plane(int mediumKey, double nx, double ny, double nz, double offset) {}
 
+    private record TrianglePlane(Plane key, double area) {}
+    private static final class Support {
+        final int id, triangle;
+        double area;
+
+        Support(int id, int triangle) {
+            this.id = id;
+            this.triangle = triangle;
+        }
+    }
+
     /** Read optional optical measurements after the hardware layout has checked the original MTL1. */
     static void applyOpticalSidecar(Path scene, byte[] materials) throws IOException {
         byte[] data;
@@ -46,9 +57,11 @@ final class FogGlassPlanes {
         int materialBase = 2 + scene[0];
         int triangles = scene[4];
         int triangleBase = 6 + 10 * scene[3];
-        var representatives = new ArrayList<Integer>();
-        var byPlane = new HashMap<Plane, Integer>();
+        var supports = new ArrayList<Support>();
+        var byPlane = new HashMap<Plane, Support>();
         int[] planeIds = null;
+        var bounds = new float[]{Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+                                 Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
         for (int i = 0; i < triangles; i++) {
             int at = triangleBase + 16 * i;
             int material = scene[at + 15];
@@ -62,24 +75,49 @@ final class FogGlassPlanes {
             var plane = plane(scene, at, TransportSettings.PATH_MEDIA ? material : optics);
             if (plane == null) continue;
             if (planeIds == null) planeIds = new int[triangles];
-            var id = byPlane.get(plane);
-            if (id == null) {
-                representatives.add(i);
-                id = representatives.size(); // zero identifies the direct connection
-                byPlane.put(plane, id);
+            var support = byPlane.get(plane.key());
+            if (support == null) {
+                support = new Support(supports.size() + 1, i); // zero identifies a direct connection
+                supports.add(support);
+                byPlane.put(plane.key(), support);
             }
-            planeIds[i] = id;
+            planeIds[i] = support.id;
+            if (TransportSettings.REALTIME) {
+                for (int k = 0; k < 9; k++) {
+                    int axis = k % 3;
+                    float value = Float.intBitsToFloat(scene[at + k]);
+                    bounds[axis] = Math.min(bounds[axis], value);
+                    bounds[axis + 3] = Math.max(bounds[axis + 3], value);
+                }
+                support.area += plane.area();
+            }
         }
-        int words = Math.addExact(1 + representatives.size(), planeIds == null ? 0 : triangles);
+        int words = Math.addExact(1 + supports.size(), planeIds == null ? 0 : triangles);
+        if (TransportSettings.REALTIME && !supports.isEmpty()) words = Math.addExact(words, 7 + supports.size());
         int[] out = Arrays.copyOf(scene, Math.addExact(scene.length, words));
         int at = scene.length;
-        out[at++] = representatives.size();
-        for (int triangle : representatives) out[at++] = triangle;
+        out[at++] = supports.size();
+        for (var support : supports) out[at++] = support.triangle;
         if (planeIds != null) System.arraycopy(planeIds, 0, out, at, triangles);
+        if (TransportSettings.REALTIME && !supports.isEmpty()) {
+            // Only the realtime shader consumes the six bounds and the N+1
+            // normalized CDF entries after the existing triangle-to-plane map.
+            at += triangles;
+            for (float value : bounds) out[at++] = Float.floatToRawIntBits(value);
+            double total = 0;
+            for (var support : supports) total += support.area;
+            double sum = 0;
+            out[at++] = 0;
+            for (int i = 0; i < supports.size(); i++) {
+                sum += supports.get(i).area;
+                double probability = .75 * sum / total + .25 * (i + 1) / supports.size();
+                out[at++] = Float.floatToRawIntBits((float)probability);
+            }
+        }
         return out;
     }
 
-    private static Plane plane(int[] scene, int at, int mediumKey) {
+    private static TrianglePlane plane(int[] scene, int at, int mediumKey) {
         double x = Float.intBitsToFloat(scene[at]);
         double y = Float.intBitsToFloat(scene[at + 1]);
         double z = Float.intBitsToFloat(scene[at + 2]);
@@ -97,6 +135,7 @@ final class FogGlassPlanes {
         nz /= length;
         // Canonicalize signed zero. Distinct keys remain disjoint through triangle IDs,
         // including when rounding splits a nearly coplanar pair into separate supports.
-        return new Plane(mediumKey, nx + 0., ny + 0., nz + 0., (nx*x + ny*y + nz*z) + 0.);
+        var key = new Plane(mediumKey, nx + 0., ny + 0., nz + 0., (nx*x + ny*y + nz*z) + 0.);
+        return new TrianglePlane(key, .5 * length);
     }
 }

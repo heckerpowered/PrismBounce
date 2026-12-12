@@ -22,41 +22,58 @@ uvec2 manifoldPartition(OpticalLeg leg){
 }
 
 // A plane tuple alone is insufficient: Newton can fail, or find another
-// solution. Only cede this path when the same receiver can reconstruct it.
-bool sampledByManifold(OpticalLeg leg,PathState state,Hit light,bool sky){
+// solution. Replay only the candidate the direct sampler can reconstruct.
+// A finite light includes its area PDF. For the sky, the disk and dome
+// share this multiplier but have different directional densities.
+bool manifoldDensity(OpticalLeg leg,PathState state,Hit light,bool sky,out float density){
+    density=0.;
 #ifdef PRISM_REFERENCE
     return false;
 #endif
-    if(!leg.manifold)return false;
-    if(!sky && lightAreaPdf(light.triangle,light.uv,light.point,leg.origin,state.prevNormal)<=0.)return false;
+    if(!leg.manifold || (sky && state.direction.y<=0.))return false;
+    float source=sky?1.:lightAreaPdf(light.triangle,light.uv,light.point,leg.origin,state.prevNormal);
+    if(source<=0.)return false;
     vec3 outside=state.direction;
     if(leg.initialRegion!=0u){
         ExitPlane plane;
         if(leg.count!=1 || !readExit(leg.origin,leg.initialRegion,state.throughput.hero,leg.planes.x,plane))return false;
         vec3 end=vec3(0),normal=vec3(0);
-        if(sky){
-            if(outside.y<=0.)return false;
-        }else{
+        if(!sky){
             end=light.point;
             normal=light.geometricNormal;
             if(!exitDirection(leg.origin,end,plane,outside))return false;
         }
         ExitConnection edge;
-        return connectExit(leg.origin,plane,outside,end,normal,sky,edge) && dot(leg.direction,edge.wi)>.999999;
+        if(!connectExit(leg.origin,plane,outside,end,normal,sky,edge) || dot(leg.direction,edge.wi)<=.999999)return false;
+#ifdef PRISM_REALTIME
+        vec3 chord=sky?outside:normalize(end-leg.origin);
+        float extent=sky?sceneRayLimit(leg.origin):distance(end,leg.origin);
+        if(!sky && dot(chord,normal)<0. && !shadowBlocked(leg.origin,end,normal))return false;
+        uint preferred=preferredExit(leg.origin,leg.initialRegion,chord,extent);
+        density=source*exitProbability(preferred,plane.id)*edge.pdfScale;
+#endif
+        return true;
     }
     uvec2 planes=manifoldPartition(leg);
     if(planes.x==0u)return false;
+#ifdef PRISM_REALTIME
+    float pmf=replayConnection(leg.origin,sky?outside:light.point,sky?vec3(0):light.geometricNormal,sky,planes);
+    if(pmf<=0.)return false;
+#endif
     vec3 wi;
     OpticalFilter beam=pathFilter(state.throughput);
     if(sky){
-        if(outside.y<=0.)return false;
         vec3 end;
         if(!connectSpecularSky(leg.origin,outside,planes,wi,end,beam))return false;
     }else{
         if(!connectSpecularEmitter(leg.origin,light.point,light.geometricNormal,planes,wi,beam))
             return false;
     }
-    return dot(wi,leg.direction)>.999999 && any(greaterThan(beam.gain,vec4(0)));
+    if(dot(wi,leg.direction)<=.999999 || !any(greaterThan(beam.gain,vec4(0))))return false;
+#ifdef PRISM_REALTIME
+    density=source*pmf*beam.pdfScale;
+#endif
+    return true;
 }
 
 bool sampleBoundary(inout PathState state,Hit h,float span,inout OpticalLeg leg,inout uint rng){
@@ -238,6 +255,7 @@ int followInterfaces(inout PathState state,inout CameraRay ray,inout OpticalLeg 
             float target=scatteringDistance(mediumScattering(region),rng),flight;
             float opticalDistance=densityLength(region,state.origin,state.direction,span,target,flight);
             absorbSegment(state.throughput,region,opticalDistance);
+            if(!any(greaterThan(state.throughput.beta,vec4(0))))return endOfPath;
             if(flight<span)
                 return scatterInVolume(state,flight,depth,seed)?scatteredInVolume:endOfPath;
         }else{
