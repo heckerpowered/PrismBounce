@@ -55,6 +55,13 @@ final class TransportMedia {
         return records;
     }
 
+    // Region IDs are one-based canonical material numbers. The current
+    // medium stays unpacked. Three more words hold the inactive layers.
+    static int layerBits(int[] scene) {
+        int materialCount = scene[3 + scene[0]];
+        return Math.max(4, Integer.SIZE - Integer.numberOfLeadingZeros(materialCount));
+    }
+
     static boolean hasDensity(int[] scene) {
         int records = scene[scene[scene.length-5]+9];
         return records != 0 && scene[records] != 0;

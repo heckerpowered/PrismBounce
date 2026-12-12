@@ -38,27 +38,68 @@ float mediumIor(uint region,float hero){
     return n;
 }
 
-void leaveRegion(inout uvec4 layers,uint region){
-    for(int i=0;i<4;i++){
-        if(layers[i]!=region)continue;
-        for(int k=i;k<3;k++)layers[k]=layers[k+1];
-        layers.w=0u;
+// Keep the active ID in x. Every tail word stores an integral number of
+// one-based IDs, so y == 0 still means there is no second layer. No ID
+// straddles a word, even when the scene needs e.g. ten bits per material.
+#ifndef PRISM_LAYER_BITS
+#define PRISM_LAYER_BITS 32
+#endif
+const int layersPerWord=32/PRISM_LAYER_BITS;
+const int layerCapacity=1+3*layersPerWord;
+
+uint layerAt(uvec4 layers,int index){
+    if(index==0)return layers.x;
+    int k=index-1;
+    return bitfieldExtract(layers[1+k/layersPerWord],(k%layersPerWord)*PRISM_LAYER_BITS,PRISM_LAYER_BITS);
+}
+
+void setLayer(inout uvec4 layers,int index,uint region){
+    if(index==0){
+        layers.x=region;
         return;
     }
+    int k=index-1,word=1+k/layersPerWord;
+    layers[word]=bitfieldInsert(layers[word],region,(k%layersPerWord)*PRISM_LAYER_BITS,PRISM_LAYER_BITS);
 }
+
+void leaveRegion(inout uvec4 layers,uint region){
+    if(layers.y==0u){
+        if(layers.x==region)layers.x=0u;
+        return;
+    }
+    int index=0;
+    while(index<layerCapacity){
+        uint current=layerAt(layers,index);
+        if(current==0u)return;
+        if(current==region)break;
+        index++;
+    }
+    for(;index<layerCapacity;index++){
+        uint next=index+1<layerCapacity?layerAt(layers,index+1):0u;
+        setLayer(layers,index,next);
+        if(next==0u)break;
+    }
+}
+
 void enterRegion(inout uvec4 layers,uint region){
-    if(layers.w!=0u){
-        layers.x=mediumOverflow;
+    if(layers.x==0u){
+        layers.x=region;
         return;
     }
     int priority=mediumPriority(region);
-    for(int i=0;i<4;i++){
-        if(layers[i]==0u || mediumPriority(layers[i])<=priority){
-            for(int k=3;k>i;k--)layers[k]=layers[k-1];
-            layers[i]=region;
+    bool inserted=false;
+    for(int i=0;i<layerCapacity;i++){
+        uint current=layerAt(layers,i);
+        if(current==0u){
+            setLayer(layers,i,region);
             return;
         }
+        if(!inserted && mediumPriority(current)>priority)continue;
+        setLayer(layers,i,region);
+        inserted=true;
+        region=current;
     }
+    layers.x=mediumOverflow;
 }
 
 // Two touching blocks can contribute opposite faces at exactly the same

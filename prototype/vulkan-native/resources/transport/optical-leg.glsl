@@ -190,12 +190,15 @@ struct AirFlight {
 };
 
 AirFlight sampleAirFlight(vec3 p,vec3 d,bool hit,float span,uint seed){
-    uint fogRng=hash(seed^0x6592b74au);
-    float tau=scatteringDistance(1.,fogRng);
-    float column=hit?fogOpticalDepth(p,d,span):airOpticalDepthToSky(p,d);
-    bool fog=tau<column;
-    float limit=hit?span:1.e30;
-    float extent=fog?interactionDistance(FogViewSegment(p,d,limit),tau):limit;
+    float extent=hit?span:1.e30;
+    bool fog=false;
+    if(nearGroundExtinction>0.){
+        uint fogRng=hash(seed^0x6592b74au);
+        float tau=scatteringDistance(1.,fogRng);
+        float column=hit?fogOpticalDepth(p,d,span):airOpticalDepthToSky(p,d);
+        fog=tau<column;
+        if(fog)extent=interactionDistance(FogViewSegment(p,d,extent),tau);
+    }
     vec2 interval=cloudInterval(p,d,extent);
     if(interval.x<interval.y){
         uint cloudRng=hash(seed^0x1586f0efu);
@@ -248,7 +251,11 @@ int followInterfaces(inout PathState state,inout CameraRay ray,inout OpticalLeg 
             float target=scatteringDistance(mediumScattering(region),rng),flight;
             float opticalDistance=densityLength(region,state.origin,state.direction,span,target,flight);
             absorbSegment(state.throughput,region,opticalDistance);
+#ifdef PRISM_SPECTRAL
             if(!any(greaterThan(state.throughput.beta,vec4(0))))return endOfPath;
+#else
+            if(!any(greaterThan(state.throughput.beta.rgb,vec3(0))))return endOfPath;
+#endif
             if(flight<span)
                 return scatterInVolume(state,flight,depth,seed)?scatteredInVolume:endOfPath;
         }else{

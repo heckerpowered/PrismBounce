@@ -40,6 +40,7 @@ final class PrimaryCompute implements AutoCloseable {
     private final ReservoirLayout reservoirs;
     private final long history;
     private final boolean pathMedia, densityGrid;
+    private final int layerBits;
     private long cameraMedia;
     private final TransportPasses transport;
     private SharcCache sharc;
@@ -73,6 +74,7 @@ final class PrimaryCompute implements AutoCloseable {
         int glass=map[map.length-4];
         pathMedia=TransportSettings.PATH_MEDIA && map[glass]>0;
         densityGrid=pathMedia && TransportMedia.hasDensity(map);
+        layerBits=pathMedia?TransportMedia.layerBits(map):0;
         guide=new Guide[writeGuides?6:0];
         this.imageFamilies=imageFamilies.clone();
         this.device=device; this.width=width; this.height=height;
@@ -252,6 +254,8 @@ final class PrimaryCompute implements AutoCloseable {
             if(sharc!=null)sharc.writeAddressDescriptor(s,writes.get(cacheIndex),set);
             vkUpdateDescriptorSets(device,writes,null);
             if(!capturing)System.out.printf("PRISM_RESTIR mode=%s tile=%d historyBytes=%d%n", reservoirs.mode(), reservoirs.tileSize(), historyBytes);
+            if(!capturing && pathMedia)
+                System.out.printf("PRISM_MEDIA layerBits=%d capacity=%d densityGrid=%b%n",layerBits,1+3*(32/layerBits),densityGrid);
         }catch(Exception | Error failure){
             close();
             throw failure;
@@ -349,7 +353,7 @@ final class PrimaryCompute implements AutoCloseable {
         try(var input=PrimaryCompute.class.getResourceAsStream("/prism-primary.comp")){
             if(input==null)throw new IllegalStateException("Missing path tracing kernel");
             String kernel=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
-            if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1");
+            if(pathMedia)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_MEDIA 1\n#define PRISM_LAYER_BITS "+layerBits);
             if(densityGrid)kernel=kernel.replace("#version 450","#version 450\n#define PRISM_DENSITY_GRID 1");
             if(guide.length!=0 && TransportSettings.OPTICAL_MOTION)
                 kernel=kernel.replace("#version 450","#version 450\n#define PRISM_OPTICAL_MOTION 1");
@@ -449,10 +453,14 @@ final class PrimaryCompute implements AutoCloseable {
                 System.out.printf("PRISM_CELESTIAL mode=%s phase=%s sunRadians=%.4f moonRadians=%.4f%n",
                     celestial.phase()==null?"fixed":"world",celestial.phase()==null?"none":celestial.phase().getSerializedName(),
                     celestial.sunRadians(),celestial.moonRadians());
+            // The capture's closed volumes are static. Camera rotation,
+            // exposure and changing sky illumination do not change membership.
+            boolean updateMedia=pathMedia && (historyView==null ||
+                x!=historyView.x || y!=historyView.y || z!=historyView.z);
             historyView=current;
             boolean historyEnabled=reservoirs.tileSize()!=0 || reservoirs.guided();
             int historyState=historyEnabled?writeBank+(reset==null?2:0):-1;
-            if(!first && (historyState>=0 || pathMedia)){
+            if(!first && (historyState>=0 || updateMedia)){
                 boolean clearing=reservoirs.guided() || (reset!=null && transport!=null);
                 barrier(cmd,s,pipelineStage,pipelineStage|(clearing?VK_PIPELINE_STAGE_TRANSFER_BIT:0),
                     VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT,
@@ -473,9 +481,9 @@ final class PrimaryCompute implements AutoCloseable {
             pc.putInt(historyState).putInt(reservoirs.shaderMode()).flip();
             if(TransportSettings.F2_VCM)pc.get(0,cameraSnapshot);
             vkCmdPushConstants(cmd,pipelineLayout,shaderStage,0,pc);
-            if(transport!=null||sharc!=null||pathMedia){
+            if(transport!=null||sharc!=null||updateMedia){
                 vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,pipelineLayout,0,s.longs(set),(IntBuffer)null);
-                if(pathMedia)recordCameraMedia(cmd);
+                if(updateMedia)recordCameraMedia(cmd);
                 if(sharc!=null)sharc.record(cmd,width,height,reset,pipelineStage);
                 if(transport!=null)transport.beforeTrace(cmd,historyState<2,pipelineStage);
             }
