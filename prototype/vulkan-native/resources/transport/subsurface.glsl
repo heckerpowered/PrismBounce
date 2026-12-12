@@ -56,13 +56,8 @@ vec3 diffuseExit(CameraRay ray,float radius,uint group,uint seed){
 
 float scatterFraction(uint id){return uintBitsToFloat(material[surfaceTable(id)+4u]);}
 
-#ifdef PASS_VCM_CAMERA
-// The photo samples the same material mixture independently at every
-// iteration. There is no temporal or interactive reservoir in this pass.
-vec3 photograph(CameraRay ray,uint stream,uint index,uint pixelSeed){
-    float radius=ray.hit?scatterRadius(ray.surface.id):0.;
-    if(radius<=0. || sobol(index,pixelSeed^0x2375b3adu).x>=scatterFraction(ray.surface.id))
-        return tracePath(ray,false,stream,index,pixelSeed);
+// The caller has already selected the diffusion branch of the material.
+vec3 scatteringPath(CameraRay ray,float radius,uint stream){
     Hit h=ray.surface;
     float d=distance(ray.origin,h.point);
     uint fogRng=hash(hash(stream)^0x6e624eb7u);
@@ -74,4 +69,3 @@ vec3 photograph(CameraRay ray,uint stream,uint index,uint pixelSeed){
         scattered+=contribution(initialWeight(stream),prismEmittedRadiance(h.id,h.uv));
     return fog.addedRadiance+fog.transmittance*(air+transmittance*scattered);
 }
-#endif

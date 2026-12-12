@@ -39,7 +39,7 @@
 | 选择 | 生效方式 |
 | --- | --- |
 | 原有渲染模式 | 只给场景路径，默认 `legacy`。无需移除新 JAR。 |
-| 合并采样 | `-Dprism.transport=unified`，默认 `combined`。用 `-Dprism.restir=independent` 单独运行材质、光源和大气采样。 |
+| 合并采样 | `-Dprism.transport=unified`，默认 `combined`。用 `-Dprism.restir=independent` 单独运行材质、光源和大气采样。独立模式保留相同的次表面散射比例，也可开启 `area=true` 使用同一光圈。 |
 | 波前调度 | `wavefront` 需要 `combined`。初始间接路径按反弹分阶段处理，复用和额外样本留在最终着色器。 |
 | 严格硬件 | `-Dprism.native.rays=hardware` 要求匹配的场景元数据和设备。默认 `auto` 在不可用时允许软件 BVH。 |
 | SER | 关闭 CLAS、PTLAS 后选择 `ser`。不支持时改走 compute。直接指定 `-Dprism.rt.dispatch=compute` 可固定计算路径。 |

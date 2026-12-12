@@ -71,7 +71,7 @@ vec3 renderCombined(CameraRay pinhole,uint pixelSeed,uint samples){
 #else
             CameraRay extra=cameraSegment(pinhole.pixel,cameraDirection(pinhole.pixel,film));
 #endif
-            result+=tracePath(extra,false,stream,index+i,pixelSeed);
+            result+=independentCameraSample(extra,stream,index+i,pixelSeed);
         }
         result/=float(samples);
     }

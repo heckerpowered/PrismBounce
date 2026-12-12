@@ -1873,11 +1873,23 @@ vec3 resampleScene(CameraRay ray,uint stream) {
     return reservoir.radiance*(reservoir.weightSum/(groups*reservoir.target));
 }
 
-#if defined(PRISM_COMBINED) || defined(PRISM_PHOTO)
+#if defined(PRISM_COMBINED) || defined(PRISM_PHOTO) || defined(PRISM_INDEPENDENT)
 #include "transport/lens.glsl"
 #ifdef PRISM_SSS
 #include "transport/subsurface.glsl"
 #endif
+// Extra samples, independent mode and F2 draw the same mixture used by
+// the first combined sample. Diffusion exit paths never recurse here.
+vec3 independentCameraSample(CameraRay ray,uint stream,uint index,uint pixelSeed){
+#ifdef PRISM_SSS
+    if(ray.hit){
+        float radius=scatterRadius(ray.surface.id);
+        if(radius>0. && sobol(index,pixelSeed^0x2375b3adu).x<scatterFraction(ray.surface.id))
+            return scatteringPath(ray,radius,stream);
+    }
+#endif
+    return tracePath(ray,false,stream,index,pixelSeed);
+}
 #endif
 
 #ifdef PRISM_COMBINED
@@ -1939,11 +1951,7 @@ void main(){
     vec2 film=sobol(index,pixelSeed^0x31bc729du).xy;
     vec2 lens=sobol(index,pixelSeed^0xd34579aau).xy;
     CameraRay ray=lensRay(p,film,lens);
-#ifdef PRISM_SSS
-    vec3 value=photograph(ray,hash(pixelSeed^hash(index)),index,pixelSeed);
-#else
-    vec3 value=tracePath(ray,false,hash(pixelSeed^hash(index)),index,pixelSeed);
-#endif
+    vec3 value=independentCameraSample(ray,hash(pixelSeed^hash(index)),index,pixelSeed);
     if(any(isnan(value)) || any(isinf(value)))value=vec3(0);
     vec3 sum=index==0u?vec3(0):photoSamples[address].rgb;
     sum+=value;
@@ -2006,7 +2014,8 @@ void main(){
     vec3 d0=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*(uv0.x*camera.forwardAspect.w*camera.right.xyz+uv0.y*camera.up.xyz));
 #ifdef PRISM_COMBINED
     CameraRay primary=visibleRay(p);
-#else
+#elif !defined(PRISM_INDEPENDENT) || !defined(PRISM_AREA) || !defined(PRISM_NATIVE_OUTPUT_ONLY)
+    // With a sampled lens only the RR guides need a separate pinhole hit.
     CameraRay primary=cameraSegment(p,d0);
 #endif
 #ifndef PRISM_NATIVE_OUTPUT_ONLY
@@ -2057,10 +2066,16 @@ void main(){
 #ifdef PRISM_COMBINED
     vec3 linear=renderCombined(primary,pixelSeed,samples);
 #else
+#ifndef PRISM_INDEPENDENT
     if(camera.restirMode>2)beginDirectHistory(primary);
+#endif
     for(uint sampleIndex=0u;sampleIndex<samples;sampleIndex++){
         uint index=(camera.seed-1u)*samples+sampleIndex;
         uint stream=hash(pixelSeed^hash(index));
+#if defined(PRISM_INDEPENDENT) && defined(PRISM_AREA)
+        vec2 film=sobol(index,pixelSeed^0x31bc729du).xy;
+        CameraRay ray=lensRay(p,film,sobol(index,pixelSeed^0xd34579aau).xy);
+#else
         CameraRay ray=primary;
         if(sampleIndex>0u){
             vec2 uv=2.*((vec2(p)+sobol(index,pixelSeed^0x31bc729du).xy)/vec2(size))-1.;
@@ -2068,10 +2083,15 @@ void main(){
                 (uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
             ray=cameraSegment(p,direction);
         }
+#endif
+#ifdef PRISM_INDEPENDENT
+        sum+=independentCameraSample(ray,stream,index,pixelSeed);
+#else
         if((camera.restirMode==1 || camera.restirMode==2) && sampleIndex==0u)
             sum+=resampleScene(ray,stream);
         else
             sum+=tracePath(ray,sampleIndex==0u,stream,index,pixelSeed);
+#endif
     }
     vec3 linear=sum/float(samples);
 #endif

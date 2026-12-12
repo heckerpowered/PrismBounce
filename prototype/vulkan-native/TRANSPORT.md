@@ -10,7 +10,7 @@ shader features. Check `PRISM_NATIVE_RAYS` for the actual traversal and dispatch
 | Launch options added to the scene switch | Path |
 | --- | --- |
 | `-Dprism.transport=legacy` | Standalone DI, scene, fog or independent mode. Includes the common hit reconstruction and origin offset changes. |
-| `-Dprism.transport=unified -Dprism.restir=independent` | Independent paths with the new material, light and atmosphere sampling. |
+| `-Dprism.transport=unified -Dprism.restir=independent` | Independent paths with the new material, light and atmosphere sampling. Uses the same scattering mixture and, with `-Dprism.area=true`, the same lens as combined mode. |
 | `-Dprism.transport=unified -Dprism.restir=di` | Same lighting with direct sample reuse. |
 | `-Dprism.transport=unified -Dprism.spectral=true` | Four wavelengths per path, RGB2Spec surface response. |
 | `-Dprism.transport=unified -Dprism.rt.compact=true -Dprism.rt.opacity=true -Dprism.rt.dispatch=compute` | Standard KHR geometry with compacted BLAS and PBO2 cutouts. |
@@ -60,7 +60,8 @@ There is no measured spectral material library.
 
 `-Dprism.transport=unified -Dprism.restir=combined` is the main integration path.
 Use `samples=1` first. The first sample uses the reservoirs, and additional samples
-trace independent paths. `PRISM_PASSES` reports effective shader defines. This
+trace independent paths. On a scattering material every extra camera sample
+chooses surface or diffusion with the configured probability. `PRISM_PASSES` reports effective shader defines. This
 path targets frozen PBM1 scenes. Every reuse decision assumes that mesh indices,
 material numbers and the coordinate origin stay fixed for the entire dispatch stream.
 

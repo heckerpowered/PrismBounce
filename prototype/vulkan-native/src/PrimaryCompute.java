@@ -357,6 +357,9 @@ final class PrimaryCompute implements AutoCloseable {
         if(transport!=null){
             transport.compile(compute,sdk,this::computePass);
             active=transport.specialize(active,"PASS_SHADE");
+        }else if(!reservoirs.definitions().isEmpty()){
+            int start=active.indexOf('\n')+1;
+            active=active.substring(0,start)+reservoirs.definitions()+active.substring(start);
         }
         String name=dispatch.isRayGen()?"prism-primary.rgen":"prism-primary.comp";
         return compileModule(s,active,name,hardware!=null||transport!=null||sdk!=null,dispatch.isRayGen());

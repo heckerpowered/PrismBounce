@@ -65,7 +65,15 @@ record ReservoirLayout(Mode mode, int tileSize, long bytes, String definitions) 
             }
             throw new IllegalArgumentException("Combined reservoir history exceeds the device or historyMiB budget");
         }
-        if (mode == Mode.DI && !hasEmitters) return new ReservoirLayout(Mode.INDEPENDENT, 0, 16);
+        if (mode == Mode.INDEPENDENT || (mode == Mode.DI && !hasEmitters)) {
+            var defines = new StringBuilder();
+            if (TransportSettings.UNIFIED) {
+                TransportSettings.define(defines, "PRISM_INDEPENDENT", true);
+                TransportSettings.define(defines, "PRISM_AREA", TransportSettings.AREA);
+                TransportSettings.define(defines, "PRISM_SSS", TransportTables.hasSubsurface(scene));
+            }
+            return new ReservoirLayout(Mode.INDEPENDENT, 0, 16, defines.toString());
+        }
         if (mode == Mode.FOG) {
             long bytes = 32L * ((width + 1L) / 2) * ((height + 1L) / 2);
             boolean enabled = oldFogSwitch == null || Boolean.parseBoolean(oldFogSwitch);
