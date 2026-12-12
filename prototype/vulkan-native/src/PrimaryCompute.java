@@ -32,6 +32,7 @@ final class PrimaryCompute implements AutoCloseable {
     private record Guide(long image,long memory,long view,int format,int bytesPerPixel){}
     private final Guide[] guide;
     private final VcmPass photo;
+    private final GpuLightTree lightTree;
     private final byte[] cameraSnapshot=new byte[128];
     private static final int PROBE_BYTES=3*144*8*4;
 
@@ -120,7 +121,7 @@ final class PrimaryCompute implements AutoCloseable {
                 : ReservoirLayout.choose(width,height,maxRange,map[emission + 3] > 0);
             String sdk = capturing ? null : SharcSources.load(device);
             photo=capturing ? new VcmPass(width,height,maxRange,this::storageBuffer) : null;
-            transport = reservoirs.combined() ? new TransportPasses(device,width,height,maxRange,this::storageBuffer) : null;
+            transport = reservoirs.combined() ? new TransportPasses(device,width,height,map[emission+3],maxRange,this::storageBuffer) : null;
             var extra=photo!=null?photo.storage():transport!=null?transport.storage():java.util.List.<TransportPasses.Storage>of();
             int cacheIndex=historyIndex+1+extra.size();
             int bindingCount=cacheIndex+(sdk==null?0:2);
@@ -162,6 +163,8 @@ final class PrimaryCompute implements AutoCloseable {
                 .pSetLayouts(s.longs(layout)).pPushConstantRanges(push),null,out),"pipeline layout");
             pipelineLayout=out.get(0);
             handles.add(()->vkDestroyPipelineLayout(device,pipelineLayout,null));
+            lightTree=!capturing && TransportSettings.GPU_LIGHT_TREE && map[emission+3]>0 ?
+                new GpuLightTree(map[emission+3],this::computePass) : null;
             pipeline=compile(s,sdk);
             if(rayGen!=null)handles.add(rayGen::close);
             else handles.add(()->vkDestroyPipeline(device,pipeline,null));
@@ -358,6 +361,7 @@ final class PrimaryCompute implements AutoCloseable {
         float px,float py,float pz,float prevFov,Vector3fc prevForward,int index,float near,float far,float cloudBase,float drift,int seed,int samples,float skyScale){
         try(var s=MemoryStack.stackPush()){
             if(hardware!=null)hardware.recordScene(cmd);
+            if(first && lightTree!=null)lightTree.record(cmd,set,pipelineLayout,shaderStage,pipelineStage);
             var start=VkImageMemoryBarrier.calloc(1+guide.length,s);
             for(int i=0;i<=guide.length;i++){
                 start.get(i).sType$Default().srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)

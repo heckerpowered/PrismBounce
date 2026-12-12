@@ -752,7 +752,6 @@ mat2x3 tangentFrame(vec3 n) {
 #else
 float continuationPdf(vec3 p,Diffuse b,vec3 wi){return diffusePdf(b,wi);}
 vec3 continuationSample(vec3 p,Diffuse b,vec2 u){return sampleDiffuse(b,u);}
-uint feedbackTriangle(vec3 p,vec3 normal){return 0xffffffffu;}
 #endif
 
 // The two columns differentiate position/direction w.r.t. orthonormal angular
@@ -1005,6 +1004,9 @@ uint lightLeaf(uint triangle){
     if(material[tree]==0u)return 0u;
     return material[material[tree+1u]+triangle];
 }
+#ifdef PRISM_NEE_AT
+#include "transport/light-feedback.glsl"
+#endif
 mat2 uvEdges(uint i,vec2 uv0){
     return mat2(prismReadMeshVec2(i+11u)-uv0,prismReadMeshVec2(i+13u)-uv0);
 }
@@ -1054,8 +1056,9 @@ float lightAreaPdf(uint triangle,vec2 uv,vec3 point,vec3 p,vec3 normal){
         pdf*=node==material[parent+8u]?left:1.-left;
         node=parent;
     }
-    uint preferred=feedbackTriangle(p,normal);
-    if(preferred!=0xffffffffu)pdf=.75*pdf+(triangle==preferred?.25:0.);
+#ifdef PRISM_NEE_AT
+    pdf=guidedProbability(lookupLights(p,normal),lightLeaf(triangle),pdf);
+#endif
     return pdf*conditionalAreaPdf(lightLeaf(triangle),uv,point,p,normal);
 }
 
@@ -1088,17 +1091,25 @@ bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     uint node=material[lightTable()];
     if(node==0u)return false;
     float pdf=1., x=randoms.x;
-    uint preferred=feedbackTriangle(p,normal);
-    if(preferred!=0xffffffffu){
-        if(x<.25){node=lightLeaf(preferred);x*=4.;}
-        else x=(x-.25)/.75;
-    }
+#ifdef PRISM_NEE_AT
+    LightGuide guide=lookupLights(p,normal);
+    bool useLocal=x<guide.localShare;
+    bool useGlobal=!useLocal && x<guide.localShare+guide.globalShare;
+    if(useLocal)node=sampleLocal(guide,x);
+    else if(useGlobal)x=(x-guide.localShare)/guide.globalShare;
+    else x=(x-guide.localShare-guide.globalShare)/(1.-guide.localShare-guide.globalShare);
+    x=clamp(x,0.,.99999994);
+#endif
     while(material[node+8u]!=0u){
-        float left=leftProbability(node,p,normal);
+        float ordinaryLeft=leftProbability(node,p,normal);
+        float left=ordinaryLeft;
+#ifdef PRISM_NEE_AT
+        if(useGlobal)left=feedbackSplit(node);
+#endif
         bool first=x<left;
         float probability=first?left:1.-left;
         x=clamp((first?x:x-left)/probability,0.,.99999994);
-        pdf*=probability;
+        pdf*=first?ordinaryLeft:1.-ordinaryLeft;
         node=material[node+(first?8u:9u)];
     }
     uint triangle=material[node+10u], i=meshTriangle(triangle);
@@ -1120,8 +1131,14 @@ bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
         if(!geometrySample(i,p,normal,u,bary))return false;
     }
     light=emitterAt(triangle,bary);
-    light.areaPdf=preferred==0xffffffffu ? pdf*conditionalAreaPdf(node,light.uv,light.p,p,normal)
-        : lightAreaPdf(triangle,light.uv,light.p,p,normal);
+#ifdef PRISM_NEE_AT
+    if(useLocal){
+        light.areaPdf=lightAreaPdf(triangle,light.uv,light.p,p,normal);
+        return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
+    }
+    pdf=guidedProbability(guide,node,pdf);
+#endif
+    light.areaPdf=pdf*conditionalAreaPdf(node,light.uv,light.p,p,normal);
     return light.areaPdf>0. && any(greaterThan(light.radiance,vec3(0)));
 }
 vec3 estimateEmitter(vec3 p,Diffuse bsdf,EmitterPoint light,uint connectionRng,bool continuation,float straightScale) {
@@ -1642,7 +1659,7 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     eye=surfaceOrigin(h);
     direction=continuationSample(eye,bsdf,sobol(index,dimension+4u).xy);
     state.prevBsdf=continuationPdf(eye,bsdf,direction);
-    if(state.prevBsdf<=0.)return false;
+    if(state.prevBsdf<=0. || dot(h.normal,direction)<=0.)return false;
     attenuate(state.throughput,reflected(bsdf,direction));
     state.throughput.beta/=state.prevBsdf;
     scatterCone(state.cone,bsdf.roughness);
@@ -1805,6 +1822,9 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 
 #ifdef PRISM_COMBINED
 #include "transport/visibility.glsl"
+#ifdef PASS_FEEDBACK
+#include "transport/feedback-pass.glsl"
+#endif
 #include "transport/regir.glsl"
 #include "transport/budget.glsl"
 #include "transport/direct.glsl"
@@ -1854,6 +1874,8 @@ void main(){shadeWave();}
 void main(){visibilityPass();}
 #elif defined(PASS_PREPARE)
 void main(){preparePass(gl_WorkGroupID.x*64u+gl_LocalInvocationIndex);}
+#elif defined(PASS_FEEDBACK)
+void main(){feedbackPass();}
 #elif defined(PASS_TRAIN)
 void main(){trainPass();}
 #else

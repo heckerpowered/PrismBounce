@@ -18,6 +18,7 @@ final class TransportSettings {
     static final boolean MIPMAPS = option("rayCone", UNIFIED);
     static final boolean EON = option("eon", UNIFIED);
     static final boolean SKY = option("skySampling", UNIFIED);
+    static final boolean GPU_LIGHT_TREE = option("gpuLightTree", UNIFIED);
     static final boolean PRODUCT = option("warpProduct", UNIFIED);
     static final boolean HALF = option("halfState", WAVEFRONT);
     static final boolean COLLABORATIVE = option("collaborative", UNIFIED);
@@ -26,6 +27,7 @@ final class TransportSettings {
     static final boolean TWO_LEVEL = option("twoLevel", false);
     static final boolean AREA = option("area", false);
     static final boolean SSS = option("sss", true);
+    static final boolean NEE_AT = option("neeAT", true);
     static final boolean F2_VCM = option("f2Vcm", UNIFIED);
     static final boolean MCMC = option("mcmc", false);
 
@@ -65,7 +67,6 @@ final class TransportSettings {
         define(result, "PRISM_DI", option("di", true));
         define(result, "PRISM_GRADIENT", option("temporalGradient", true));
         define(result, "PRISM_PERSIST", option("worldReservoirs", true));
-        define(result, "PRISM_NEE_AT", option("neeAT", true));
         define(result, "PRISM_PG", option("guiding", true));
         define(result, "PRISM_GI", option("gi", true));
         define(result, "PRISM_PT", option("pt", true));

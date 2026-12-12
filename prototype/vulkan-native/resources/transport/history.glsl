@@ -74,34 +74,101 @@ uint duplicateAddress(uint lineage,int bank){
     return DUPLICATE_START+uint(bank)*DUPLICATION_SLOTS+hash(lineage)%DUPLICATION_SLOTS;
 }
 
-uint feedbackTriangle(vec3 p,vec3 n){
-#ifdef PRISM_NEE_AT
-    uint at=previousCell(p,n);
-    if(at!=0u && spatial[at+7u]!=0u && spatial[at+18u]!=0u)return spatial[at+4u];
-#endif
-    return 0xffffffffu;
-}
-
-float guideMix(vec3 p,vec3 n,out vec3 axis){
-    axis=n;
+// Fit up to three lobes per receiver cell to directions accepted by ReSTIR.
+// Each component stores an octahedral axis and its decayed count and mean
+// resultant length. Only the owning writer updates it, in the new bank.
 #ifdef PRISM_PG
-    uint at=previousCell(p,n);
-    if(at!=0u && spatial[at+17u]!=0u){
-        axis=decodeNormal(spatial[at+16u]);
-        if(dot(axis,n)>0.)return .3;
+struct PathGuide {
+    mat3 axes;
+    vec3 mass,resultant;
+};
+PathGuide readGuide(uint at,vec3 n){
+    PathGuide g=PathGuide(mat3(n,n,n),vec3(0),vec3(0));
+    if(at==0u)return g;
+    for(uint k=0u;k<3u;k++){
+        vec2 info=unpackHalf2x16(spatial[at+17u+2u*k]);
+        if(info.x<.01)continue;
+        vec3 axis=decodeNormal(spatial[at+16u+2u*k]);
+        if(dot(axis,n)<=0.)continue;
+        g.axes[k]=axis;
+        g.mass[k]=info.x;
+        g.resultant[k]=clamp(info.y,0.,1.);
+    }
+    return g;
+}
+void fitGuide(uint at,uint old,vec3 n,vec3 wi,float energy){
+    PathGuide g=readGuide(old,n);
+    if(old!=0u)g.mass*=exp2(-.125*float(camera.seed-spatial[old+2u]));
+    if(energy>0. && !isinf(energy) && dot(n,wi)>0.){
+        int closest=-1,weakest=0;
+        float best=.65;
+        for(int k=0;k<3;k++){
+            if(g.mass[k]<g.mass[weakest])weakest=k;
+            float alignment=dot(g.axes[k],wi);
+            if(g.mass[k]>.01 && alignment>best){closest=k;best=alignment;}
+        }
+        float w=energy/(energy+.05);
+        if(closest>=0){
+            vec3 sum=g.axes[closest]*(g.mass[closest]*g.resultant[closest])+wi*w;
+            g.mass[closest]+=w;
+            g.resultant[closest]=min(1.,length(sum)/g.mass[closest]);
+            g.axes[closest]=normalize(sum);
+        }else if(g.mass[weakest]<1.5*w){
+            g.mass[weakest]=w;
+            g.resultant[weakest]=1.;
+            g.axes[weakest]=wi;
+        }
+    }
+    for(uint k=0u;k<3u;k++){
+        spatial[at+16u+2u*k]=encodeNormal(g.axes[k]);
+        spatial[at+17u+2u*k]=packHalf2x16(vec2(g.mass[k],g.resultant[k]));
+    }
+}
+// A normalized power-cosine lobe has mean cosine (a+1)/(a+2).
+// Broad priors keep a single accepted sample from creating a needle lobe.
+float guideExponent(float mass,float resultant){
+    float mean=(mass*resultant+1.5)/(mass+2.);
+    return clamp(1./max(1.e-4,1.-mean)-2.,1.,64.);
+}
+float guideShare(float total){return .5*total/(total+1.5);}
+#endif
+
+float continuationPdf(vec3 p,Diffuse b,vec3 wi){
+    float density=diffusePdf(b,wi);
+#ifdef PRISM_PG
+    PathGuide g=readGuide(previousCell(p,b.n),b.n);
+    float total=dot(g.mass,vec3(1));
+    if(total>0.){
+        float guided=0.;
+        for(int k=0;k<3;k++){
+            if(g.mass[k]<=0.)continue;
+            float a=guideExponent(g.mass[k],g.resultant[k]);
+            guided+=g.mass[k]*(a+1.)/twoPi*pow(max(0.,dot(g.axes[k],wi)),a);
+        }
+        density=mix(density,guided/total,guideShare(total));
     }
 #endif
-    return 0.;
-}
-float continuationPdf(vec3 p,Diffuse b,vec3 wi){
-    vec3 axis;
-    float weight=guideMix(p,b.n,axis);
-    return mix(diffusePdf(b,wi),9./twoPi*pow(max(dot(axis,wi),0.),8.),weight);
+    return density;
 }
 vec3 continuationSample(vec3 p,Diffuse b,vec2 u){
-    vec3 axis;
-    float weight=guideMix(p,b.n,axis);
-    if(u.x>=weight)return sampleDiffuse(b,vec2((u.x-weight)/(1.-weight),u.y));
-    float z=pow(u.x/weight,1./9.);
-    return axis*z+tangentFrame(axis)*vec2(cos(twoPi*u.y),sin(twoPi*u.y))*sqrt(max(0.,1.-z*z));
+#ifdef PRISM_PG
+    PathGuide g=readGuide(previousCell(p,b.n),b.n);
+    float total=dot(g.mass,vec3(1)),share=guideShare(total);
+    if(u.x<share){
+        float x=u.x*total/share;
+        for(int k=0;k<3;k++){
+            if(x<g.mass[k]){
+                float exponent=guideExponent(g.mass[k],g.resultant[k]);
+                float z=pow(x/g.mass[k],1./(exponent+1.));
+                vec3 axis=g.axes[k];
+                vec2 tangent=vec2(cos(twoPi*u.y),sin(twoPi*u.y))*sqrt(max(0.,1.-z*z));
+                return axis*z+tangentFrame(axis)*tangent;
+            }
+            x-=g.mass[k];
+        }
+        return b.n;
+    }
+    u.x=(u.x-share)/(1.-share);
+#endif
+    return sampleDiffuse(b,u);
 }

@@ -38,6 +38,9 @@ vec3 combinedLighting(CameraRay ray,uint stream){
 }
 
 vec3 renderCombined(CameraRay pinhole,uint pixelSeed,uint samples){
+#ifdef PRISM_NEE_AT
+    recordLight(pinhole.pixel,0u,0.);
+#endif
     Budget budget=pixelBudget(pinhole);
     vec3 result=budget.previous;
     if(budget.shade){

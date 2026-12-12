@@ -35,7 +35,10 @@ final class LightTree {
             int at = emission + 8 + 4*i;
             if (data[at+3] != 0) average[i] = buildAliases(data[at+2], Math.multiplyExact(data[at], data[at+1]));
         }
-        Light[] lights = new Light[count];
+        boolean gpu = TransportSettings.GPU_LIGHT_TREE;
+        Light[] lights = gpu ? null : new Light[count];
+        data[base+1] = reverse;
+        data[base+2] = aliases;
         for (int i = 0; i < count; i++) {
             int triangle = data[emission + 8 + 4*(materials+i)];
             if (triangle < 0 || triangle >= scene[4]) throw new IllegalArgumentException("Invalid PBE1 triangle");
@@ -43,11 +46,17 @@ final class LightTree {
             float area = area(at);
             float power = area * average[data[at+15]];
             if (!(power > 0) || !Float.isFinite(power)) throw new IllegalArgumentException("Invalid PBE1 emitter power");
-            lights[i] = new Light(triangle, center(at), center(at+1), center(at+2), area, power);
+            if (gpu) {
+                // The upload carries only the ordered inputs. The first compute
+                // dispatch replaces this scratch space with the actual hierarchy.
+                data[next+3*i+1] = triangle;
+                put(next+3*i+2, average[data[at+15]]);
+            } else {
+                lights[i] = new Light(triangle, center(at), center(at+1), center(at+2), area, power);
+            }
         }
-        data[base] = build(lights, 0, count, 0);
-        data[base+1] = reverse;
-        data[base+2] = aliases;
+        data[base] = gpu ? next : build(lights, 0, count, 0);
+        if (!gpu) System.out.printf("PRISM_LIGHT_TREE build=cpu emitters=%d%n", count);
     }
 
     private float get(int i) { return Float.intBitsToFloat(data[i]); }

@@ -47,6 +47,9 @@ void buildGridSlot(uint slot){
     storeSpatial(at,choice);
 }
 void preparePass(uint slot){
+#ifdef PRISM_NEE_AT
+    for(uint i=slot;i<FEEDBACK_NODES;i+=DUPLICATION_SLOTS)spatial[FEEDBACK_ROOT+i]=0u;
+#endif
 #ifdef PRISM_NEURAL
     if(!haveHistory() && slot<64u)spatial[slot]=floatBitsToUint(float(hash(slot)>>8)/16777216.-.5);
 #endif

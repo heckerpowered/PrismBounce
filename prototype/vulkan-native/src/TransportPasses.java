@@ -18,25 +18,31 @@ final class TransportPasses {
     private static final int GRID_SAMPLES = 16*16*16*4;
     private static final int DUPLICATION_SLOTS = 65536;
     private static final int HEADER_WORDS = 4096;
-    private static final int WORLD_WORDS = 20;
+    private static final int WORLD_WORDS = 22;
     private final int width,height;
     private final List<Storage> storage = new ArrayList<>();
     private final String definitions;
     private final Wavefront wave;
-    private long visibility, prepare, train;
+    private long visibility, prepare, feedback, train;
+    private final boolean feedbackEnabled;
 
-    TransportPasses(VkDevice device, int width, int height, long maxRange, Allocator allocator) {
+    TransportPasses(VkDevice device, int width, int height, int emitters, long maxRange, Allocator allocator) {
         this.width=width;
         this.height=height;
         boolean subgroup = subgroupAvailable(device);
         long pixels = (long)width*height;
         long worldWords = HEADER_WORDS + 2L*WORLD_CELLS*WORLD_WORDS + 4L*GRID_SAMPLES + 2L*DUPLICATION_SLOTS;
+        feedbackEnabled = TransportSettings.NEE_AT && emitters>0;
+        long nodes=feedbackEnabled ? 2L*emitters-1 : 0;
+        long tiles=Math.ceilDiv(width,8)*(long)Math.ceilDiv(height,8);
+        if(feedbackEnabled)worldWords+=nodes+8*tiles+2*pixels;
         add(12, 4L*worldWords, maxRange, allocator);
         add(13, (TransportSettings.ADAPTIVE || TransportSettings.NEURAL ? 64L : 32L)*pixels, maxRange, allocator);
         wave=TransportSettings.WAVEFRONT ? new Wavefront(width,height,maxRange,subgroup,allocator) : null;
         if(wave!=null)storage.add(wave.storage());
         definitions=TransportSettings.combinedDefinitions(subgroup)
             +(wave==null?"":wave.definitions())
+            +(feedbackEnabled?"#define PRISM_NEE_AT 1\n#define FEEDBACK_NODES "+nodes+"u\n":"")
             +"#define WORLD_CELLS "+WORLD_CELLS+"u\n#define GRID_SAMPLES "+GRID_SAMPLES+"u\n"
             +"#define DUPLICATION_SLOTS "+DUPLICATION_SLOTS+"u\n#define HEADER_WORDS "+HEADER_WORDS+"u\n"
             +"#define WORLD_WORDS "+WORLD_WORDS+"u\n";
@@ -77,6 +83,8 @@ final class TransportPasses {
     void compile(String source,String sdk,Compiler compiler) throws java.io.IOException {
         visibility=compiler.create(specialize(source,"PASS_VISIBILITY"),"visibility.comp");
         prepare=compiler.create(specialize(source,"PASS_PREPARE"),"prepare-lighting.comp");
+        if(feedbackEnabled)
+            feedback=compiler.create(specialize(source,"PASS_FEEDBACK"),"light-feedback.comp");
         if(wave!=null){
             String shading=sdk==null ? source : SharcSources.query(source,sdk);
             wave.compile(source,shading,this,compiler);
@@ -96,6 +104,11 @@ final class TransportPasses {
         sync(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,prepare);
         vkCmdDispatch(cmd,(Math.max(WORLD_CELLS,DUPLICATION_SLOTS)+63)/64,1,1);
+        if(feedback!=0){
+            sync(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,feedback);
+            vkCmdDispatch(cmd,(width+7)/8,(height+7)/8,1);
+        }
         sync(cmd,stages);
     }
 

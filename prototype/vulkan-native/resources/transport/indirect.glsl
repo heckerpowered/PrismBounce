@@ -234,7 +234,7 @@ vec3 indirectLight(CameraRay ray,Diffuse b,ivec2 sources,uint seed,DirectReservo
         historyRecords[dst]=packedPath(pt);
         historyRecords[dst+1]=floatBitsToUint(vec4(p,cameraCone().spread*distance(p,ray.origin)));
         atomicAdd(spatial[duplicateAddress(lineage(pt.selected.seeds),writeBank())],1u);
-        publishWorld(p,b.n,direct,packedPath(pt),pt.selected.direction,pathTarget(pt.selected.value));
+        publishWorld(p,b.n,direct,packedPath(pt),pt.selected.direction,pathTarget(abs(finishLeg(pt))));
     }
     return result/estimators+twoLevelCorrection(ray,b,fresh,hash(seed^0x76d14623u));
 }

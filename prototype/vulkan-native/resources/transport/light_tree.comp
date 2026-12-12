@@ -1,0 +1,97 @@
+#version 450
+layout(local_size_x=64) in;
+layout(std430,set=0,binding=1) buffer Scene { uint words[]; };
+layout(push_constant) uniform Build {
+    uint phase, count, padded, span, stride;
+} build;
+
+vec3 point(uint at){
+    return uintBitsToFloat(uvec3(words[at],words[at+1u],words[at+2u]));
+}
+void storePoint(uint at,vec3 p){
+    uvec3 bits=floatBitsToUint(p);
+    words[at]=bits.x;words[at+1u]=bits.y;words[at+2u]=bits.z;
+}
+uint triangle(uint id){return 6u+10u*words[3]+16u*id;}
+uint spreadBits(uint v){
+    v=(v|(v<<16u))&0x030000ffu;
+    v=(v|(v<<8u))&0x0300f00fu;
+    v=(v|(v<<4u))&0x030c30c3u;
+    return (v|(v<<2u))&0x09249249u;
+}
+uint morton(vec3 p){
+    vec3 lo=point(6u),hi=point(9u);
+    vec3 relative=(p-lo)/max(hi-lo,vec3(1.e-8));
+    uvec3 q=uvec3(clamp(relative*1024.,vec3(0),vec3(1023)));
+    return spreadBits(q.x)|(spreadBits(q.y)<<1u)|(spreadBits(q.z)<<2u);
+}
+
+// Reuse the space reserved for internal nodes for the temporary sort keys.
+// For n >= 2, 3*nextPowerOfTwo(n) <= 12*(n-1).
+void makeKey(uint base,uint i){
+    uint a=base+3u*i;
+    if(i>=build.count){
+        words[a]=0xffffffffu;
+        words[a+1u]=0xffffffffu;
+        words[a+2u]=0u;
+        return;
+    }
+    uint t=triangle(words[a+1u]);
+    words[a]=morton((point(t)+point(t+3u)+point(t+6u))/3.);
+}
+void comparePair(uint base,uint i){
+    uint j=i^build.stride;
+    if(j<=i)return;
+    uint a=base+3u*i,b=base+3u*j;
+    bool greater=words[a]>words[b] || (words[a]==words[b] && words[a+1u]>words[b+1u]);
+    if(greater==((i&build.span)==0u)){
+        for(uint k=0u;k<3u;k++){
+            uint x=words[a+k];
+            words[a+k]=words[b+k];
+            words[b+k]=x;
+        }
+    }
+}
+void buildLeaf(uint base,uint reverseIndex,uint i){
+    uint record=base+3u*i;
+    uint id=words[record+1u],t=triangle(id);
+    float intensity=uintBitsToFloat(words[record+2u]);
+    vec3 a=point(t),b=point(t+3u),c=point(t+6u);
+    float area=.5*length(cross(b-a,c-a));
+    // Complete binary heap. The deepest level precedes shallower leaves
+    // in spatial order even when the number of emitters is not a power of 2.
+    uint node=build.padded-1u+i;
+    if(node>=2u*build.count-1u)node-=build.count;
+    uint at=base+12u*node;
+    storePoint(at,min(a,min(b,c)));
+    words[at+3u]=floatBitsToUint(area*intensity);
+    storePoint(at+4u,max(a,max(b,c)));
+    words[at+7u]=node==0u?0u:base+12u*((node-1u)/2u);
+    words[at+8u]=0u;
+    words[at+9u]=0u;
+    words[at+10u]=id;
+    words[at+11u]=floatBitsToUint(1./area);
+    words[reverseIndex+id]=at;
+}
+void reduceNode(uint base,uint i){
+    uint node=build.span-1u+i;
+    if(node>=build.count-1u)return;
+    uint at=base+12u*node;
+    uint left=base+12u*(2u*node+1u),right=left+12u;
+    storePoint(at,min(point(left),point(right)));
+    words[at+3u]=floatBitsToUint(uintBitsToFloat(words[left+3u])+uintBitsToFloat(words[right+3u]));
+    storePoint(at+4u,max(point(left+4u),point(right+4u)));
+    words[at+7u]=node==0u?0u:base+12u*((node-1u)/2u);
+    words[at+8u]=left;
+    words[at+9u]=right;
+}
+void main(){
+    uint header=words[words.length()-3],base=words[header];
+    uint end=build.phase==3u?build.span:build.phase==2u?build.count:build.padded;
+    for(uint i=gl_GlobalInvocationID.x;i<end;i+=64u*gl_NumWorkGroups.x){
+        if(build.phase==0u)makeKey(base,i);
+        else if(build.phase==1u)comparePair(base,i);
+        else if(build.phase==2u)buildLeaf(base,words[header+1u],i);
+        else reduceNode(base,i);
+    }
+}

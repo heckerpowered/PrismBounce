@@ -105,7 +105,11 @@ vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uint seed,out DirectRe
         historyRecords[dst]=encodeDirect(r);
         historyRecords[dst+1]=encodePartition(r);
     }
-    return r.estimate*(r.sum/(r.target*max(1.,r.count)));
+    vec3 result=r.estimate*(r.sum/(r.target*max(1.,r.count)));
+#ifdef PRISM_NEE_AT
+    recordLight(ray.pixel,r.endpoint.x,pathTarget(result));
+#endif
+    return result;
 }
 
 void publishWorld(vec3 p,vec3 n,DirectReservoir direct,uvec4 path,vec3 direction,float energy){
@@ -119,7 +123,7 @@ void publishWorld(vec3 p,vec3 n,DirectReservoir direct,uvec4 path,vec3 direction
     storeSpatial(at+4u,encodeDirect(direct));
     storeSpatial(at+8u,encodePartition(direct));
     storeSpatial(at+12u,path);
-    spatial[at+16u]=encodeNormal(direction);
-    spatial[at+17u]=floatBitsToUint(max(0.,energy));
-    spatial[at+18u]=floatBitsToUint(pathTarget(direct.estimate));
+#ifdef PRISM_PG
+    fitGuide(at,previousCell(p,n),n,direction,energy);
+#endif
 }

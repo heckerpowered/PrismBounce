@@ -20,6 +20,7 @@ The unified preset enables the following boolean properties. Override a property
 
 | NAME | Scope |
 | --- | --- |
+| `gpuLightTree` | GPU Morton ordering, bottom-up light hierarchy and reverse emitter indices, once per renderer. Set false for CPU median splits. Traversal and density evaluation run on the GPU in both cases. |
 | `hashedAlpha` | Stable per-sprite subtexel thresholds for fractional coverage. Fully opaque and transparent texels stay exact. |
 | `rayCone` | Propagated ray footprint and linear-light MTL1 mipmaps. Color filtering does not change the intersection policy. |
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
@@ -59,7 +60,8 @@ material numbers and the coordinate origin stay fixed for the entire dispatch st
 
 The visibility pass writes primitive ID, barycentrics and material color at camera
 resolution. The frame starts with 32 bytes per pixel, or 64 with adaptive sampling
-or neural training. Each renderer also owns its own light grid, world hash and two
+or neural training. With local emitters, NEE-AT adds eight bytes per pixel, 32 bytes per 8×8 tile
+and one counter per light tree node. Each renderer also owns its own light grid, world hash and two
 history banks totaling 416 bytes per tile plus 128 bytes. `-Dprism.historyMiB=272`
 limits those banks. Tile widths grow in powers of two from 1 to 16 to respect
 that limit and the storage descriptor limit. Adaptive sampling starts at width 2.
@@ -72,7 +74,7 @@ the requested byte count. Async RR uses two renderers.
 | `di`, `gi`, `pt` | true | DI re-evaluates emitter points, GI reconnects secondary endpoints with a visibility and footprint test, PT replays a packed 16-byte prefix and suffix record. Reprojection uses a reciprocal neighbor pair. Duplicate PT lineages receive lower mass. |
 | `conditional` | true | Integrates reused suffixes with the current receiver's prefix. |
 | `worldReservoirs` | true | Adds direct and path candidates from a persistent, double-buffered world-space hash with half-block cells. Entries expire after 32 frame indices. |
-| `guiding`, `neeAT` | true | Use previous world cells to steer the BSDF mixture and adapt tree sampling toward a useful emitter. Both proposals include their ordinary defensive component in the PDF. |
+| `guiding`, `neeAT` | true | Fit three directional lobes to resampled paths per world cell. Adaptive NEE combines the ordinary light tree with a global contribution histogram and four reprojected local picks per 8×8 tile. Both mixtures retain the original proposal in their PDFs. |
 | `volumeReuse`, `sms` | true | Reuse local fog samples and ordered support IDs for specular light connections. Glass needs a matching `fog-optics.bin`. The manifold solver handles one pair of smooth interfaces. |
 | `temporalGradient` | true | Re-shades one representative with a common seed, rejects rapidly changing history and controls the sparse shading probability. |
 | `collaborative` | true | Cooperating subgroup lanes share four bilinear taps on a common footprint. Other footprints fetch their own taps. Without subgroup support the renderer uses the original material fetch. |
@@ -180,6 +182,7 @@ leaves ordinary shader coverage active. Check `PRISM_RT_OPACITY_MICROMAP` and
 - [Triangle solid angle](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) and [product warps](https://doi.org/10.1111/cgf.14060)
 - [EON and CLTC](https://jcgt.org/published/0014/01/06/), including the published fit coefficients
 - [Hillaire atmosphere](https://doi.org/10.1111/cgf.14050), [RGB2Spec](https://github.com/mitsuba-renderer/rgb2spec) and [analytic observer](https://jcgt.org/published/0002/02/01/)
+- [Adaptive NEE feedback in RTXPT](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/Design.md)
 - [Enhanced ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/), [path guiding](https://research.nvidia.com/labs/rtr/publication/zeng2025restirpg/) and [conditional reuse](https://research.nvidia.com/labs/rtr/publication/kettunen2023conditional/)
 - [Area ReSTIR](https://research.nvidia.com/publication/2024-07_area-restir-resampling-real-time-defocus-and-antialiasing), [path mutations](https://research.nvidia.com/labs/prl/sawhney2024decorrelating/restirmcmc2024.pdf) and [subsurface scattering](https://cg.ivd.kit.edu/publications/2024/restir-sss/restir-sss.pdf)
 - [Specular partitions](https://research.nvidia.com/labs/rtr/publication/hong2025partition/), [collaborative texture filtering](https://research.nvidia.com/labs/rtr/publication/akeninemoller2025collaborative/) and [SHaRC integration](https://github.com/NVIDIA-RTX/SHARC/blob/4e21b585c33c83d723ca9a1e11bbb1090d145793/docs/Integration.md)
