@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "prism_far_test_fog",
+  "version": "1.0",
+  "name": "Prism Far Terrain Test Fog",
+  "environment": "client",
+  "entrypoints": {"client": ["prism.fartest.NoFog"]},
+  "depends": {"fabricloader": ">=0.19.5", "minecraft": "26.3", "java": ">=25"}
+}

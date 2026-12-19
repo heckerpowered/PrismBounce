@@ -223,7 +223,7 @@ public final class FarRenderer implements ClientModInitializer {
         return r.x<r.z && r.y<r.w?r:null;
     }
     public static void draw(RenderTarget target,SkyRenderState sky,GpuBufferSlice fog){
-        if(MODE.equals("off")&&!PROFILE)return;
+        if(ExactTerrain.selected() || (MODE.equals("off")&&!PROFILE))return;
         var mc=Minecraft.getInstance();
         if(mc.level==null)return;
         try {
@@ -289,6 +289,7 @@ public final class FarRenderer implements ClientModInitializer {
     }
 
     public static void close(){
+        ExactTerrain.close();
         if(compiled!=null){compiled.close();compiled=null;}
         if(terrain!=null){terrain.close();terrain=null;}
         if(surfaceBuffer!=null){surfaceBuffer.close();surfaceBuffer=null;}
