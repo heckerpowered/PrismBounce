@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba16f) readonly uniform image2D hdrImage;
+layout(set=0,binding=1,rgba32f) writeonly uniform image2D bitReversedSignal;
+layout(push_constant) uniform TilePack { ivec4 readOrigin; vec4 weights; } settings;
+
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), extent=imageSize(bitReversedSignal);
+    if(any(greaterThanEqual(p,extent)))return;
+    int shift=32-findMSB(extent.x);
+    ivec2 source=(ivec2(bitfieldReverse(uvec2(p))>>uint(shift)))+settings.readOrigin.xy-ivec2(settings.readOrigin.z);
+    vec3 linear=vec3(0);
+    if(all(greaterThanEqual(source,ivec2(0)))&&all(lessThan(source,imageSize(hdrImage))))
+        linear=imageLoad(hdrImage,source).rgb;
+    imageStore(bitReversedSignal,p,vec4(dot(linear,settings.weights.rgb),0.,linear.g*settings.weights.a,0.));
+}

@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba32f) readonly uniform image2D inputPrefix;
+layout(set=0,binding=1,rgba32f) writeonly uniform image2D outputPrefix;
+layout(push_constant) uniform Axis { int vertical; } settings;
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(outputPrefix))))return;
+    float sum=0.;
+    if(settings.vertical!=0) {
+        for(int y=0;y<=p.y;y++)sum+=imageLoad(inputPrefix,ivec2(p.x,y)).r;
+    } else {
+        for(int x=0;x<=p.x;x++)sum+=imageLoad(inputPrefix,ivec2(x,p.y)).r;
+    }
+    imageStore(outputPrefix,p,vec4(sum,0,0,0));
+}

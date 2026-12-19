@@ -33,7 +33,9 @@ public final class BloomSettingsTest {
         check(BloomSettings.current()==BloomSettings.Mode.OFF,"invalid stored mode safe");
         check(NativeBloom.fftExtent(960,540)==1024,"960p padded extent");
         check(NativeBloom.fftExtent(1920,1080)==2048,"1080p padded extent");
-        for(int[] size:new int[][]{{0,1080},{2560,1440},{1989,540}}){
+        check(NativeBloom.fftExtent(2560,1440)==2048,"1440p overlap-save does not grow FFT");
+        check(NativeBloom.fftExtent(3840,2160)==2048,"4K overlap-save does not grow FFT");
+        for(int[] size:new int[][]{{0,1080},{1989,0}}){
             try{NativeBloom.fftExtent(size[0],size[1]);throw new AssertionError("unsupported extent accepted");}
             catch(RuntimeException expected){}
         }

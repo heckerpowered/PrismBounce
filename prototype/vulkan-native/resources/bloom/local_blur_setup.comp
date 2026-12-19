@@ -1,0 +1,13 @@
+#version 450
+/* SPDX-License-Identifier: MIT. Adapted from Lethal exposure, copyright (c) 2026 heckerpowered. */
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba32f) readonly uniform image2D field;
+layout(set=0,binding=1,rgba16f) writeonly uniform image2D reduced;
+void main(){
+ ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+ if(any(greaterThanEqual(p,imageSize(reduced))))return;
+ float sum=0.;
+ for(int y=0;y<8;++y)for(int x=0;x<8;++x)
+  sum+=imageLoad(field,min(p*8+ivec2(x,y),imageSize(field)-1)).g;
+ imageStore(reduced,p,vec4(log2(max(sum/64.,exp2(-8.))),0.,0.,0.));
+}

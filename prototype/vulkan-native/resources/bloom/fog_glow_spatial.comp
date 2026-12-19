@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba32f) writeonly uniform image2D twiddleImage;
+layout(set=0,binding=1,rgba32f) writeonly uniform image2D bitReversedPsf;
+layout(set=0,binding=2,rgba32f) writeonly uniform image2D naturalPsf;
+layout(push_constant) uniform OpticalScale { vec4 optical; } settings;
+
+ivec2 wrappedPsfOffset(ivec2 texel,int extent) {
+    int shiftCount = 32 - findMSB(extent);
+    ivec2 ordered=ivec2(bitfieldReverse(uvec2(texel))>>uint(shiftCount));
+    return (ordered+extent/2)%extent-extent/2;
+}
+
+float response(float angle){
+    float core=50.*angle;
+    float inv=1./(angle+.02);
+    return 1002240.*exp(-core*core)+inv*inv*(9.98706+9.99498*inv);
+}
+
+float tap(ivec2 offset){
+    int distanceSquared=offset.x*offset.x+offset.y*offset.y;
+    return float(distanceSquared)>settings.optical.z?0.:
+        response(settings.optical.x*sqrt(float(distanceSquared)))*settings.optical.y;
+}
+void main(){
+    ivec2 texel=ivec2(gl_GlobalInvocationID.xy);
+    int extent=imageSize(bitReversedPsf).x;
+    if(any(greaterThanEqual(texel,ivec2(extent))))return;
+    if(texel.y==0){
+        float phase=-6.283185307179586*float(texel.x)/float(extent);
+        imageStore(twiddleImage,texel,vec4(cos(phase),sin(phase),0,0));
+    }
+    imageStore(bitReversedPsf,texel,vec4(tap(wrappedPsfOffset(texel,extent)),0,0,0));
+    if(all(lessThan(texel,imageSize(naturalPsf))))
+        imageStore(naturalPsf,texel,vec4(tap(texel-ivec2(int(settings.optical.w))),0,0,0));
+}

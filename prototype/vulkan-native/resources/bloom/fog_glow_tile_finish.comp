@@ -1,0 +1,30 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba32f) readonly uniform image2D transformedBlue;
+layout(set=0,binding=1,rgba16f) readonly uniform image2D hdrImage;
+layout(set=0,binding=2,rgba32f) readonly uniform image2D weightPrefix;
+layout(set=0,binding=3,rgba32f) uniform image2D outputDelta;
+layout(push_constant) uniform TileFinish { ivec4 area; int radius; float intensity; } settings;
+
+float cumulative(ivec2 p){
+    return any(lessThan(p,ivec2(0)))?0.:imageLoad(weightPrefix,p).r;
+}
+void main(){
+    ivec2 local=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(local,settings.area.zw)))return;
+    ivec2 p=local+settings.area.xy;
+    int radius=settings.radius;
+    ivec2 last=imageSize(outputDelta)-1;
+    float admitted=1.;
+    if(any(lessThan(min(p,last-p),ivec2(radius)))){
+        ivec2 lower=max(ivec2(radius)+p-last,ivec2(0))-1;
+        ivec2 upper=min(ivec2(radius)+p,ivec2(2*radius));
+        admitted=clamp(cumulative(upper)-cumulative(ivec2(upper.x,lower.y))
+            -cumulative(ivec2(lower.x,upper.y))+cumulative(lower),0.,1.);
+    }
+    float blue=imageLoad(transformedBlue,local+radius).r*settings.intensity;
+    vec3 filtered=vec3(imageLoad(outputDelta,p).rg,blue);
+    vec3 original=imageLoad(hdrImage,p).rgb;
+    // Tile interiors partition the frame; only this invocation owns p in this pass.
+    imageStore(outputDelta,p,vec4(filtered-settings.intensity*admitted*original,0.));
+}

@@ -1,0 +1,7 @@
+# Local Exposure
+Opt in at launch with `-Dprism.localExposure=true`; default off. Independent of Bloom mode.
+Adapted under MIT from heckerpowered/Lethal (710ed31b), `render/render-engine`, with existing Prism resource/command management rather than copying a graphics API or proprietary Unreal implementation.
+Runs on current full linear HDR after DLSS Ray Reconstruction and before Bloom and display mapping. Uses no frame history, no automatic/global exposure or pre-tonemap LDR extraction. Bloom receives corrected radiance but Fog Glow parameters do not change.
+The defaults match Lethal's local unit-exposure preset: contrast 0.8/0.8, detail 1, blurred mix 0.6, kernel size 50%, gray .18, thresholds 0, no exposure compensation. All RGB channels use one common gain; alpha passes through. FP16 output saturates only at representable limits; highlights above 1 are not clipped to display white.
+Quarter-resolution area luminance metering, 64x64 quarter-res tiles and 32 range bins, 1/32-resolution wide separable mirror Gaussian, then range-aware base/detail gain. Independent signed 1/512 fixed-point sums avoid wrap/carry present in the packed emulation on out-of-range samples; odd last rows/columns are included. Uses complete current HDR rather than the one-frame split effect/background LDR proxy from Lethal.
+Unavailability disables this pass and reports a reason. The output and graph are fenced on the same native RR frame as Bloom. No raster or CPU image readback is involved in the effect.

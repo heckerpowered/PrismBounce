@@ -1,0 +1,13 @@
+# Native-resolution Fog Glow above 1988 pixels
+
+Fog Glow at ordinary extents keeps the preset's existing monolithic FFT graph. When a film axis exceeds 1988 px, split the native film into overlap-save tiles with a 30-pixel read halo on each edge of a 2048² FFT. Interior stride is 1988. No resizing or quality fallback is introduced. Each tile reads the same full-resolution post-RR HDR film, accumulates RGB into a distinct interior region, and applies the same local edge mass compensation as the already validated preset. Internal tile borders are not image borders: coverage is computed using the original full film dimensions, and film-edge halo reads are zero with mass returned to the source pixel.
+
+- UHD 3840×2160 = four tiles, 40 normal compute dispatches.
+- DCI 4096×2160 = six tiles, 60 normal compute dispatches.
+- Three shared RGBA32F 2048² FFT work/spectrum images plus one native full-film RGBA32F output (~319 MiB nominal at UHD before driver alignment and tiny buffers); the existing 512 MiB graph budget and device checks remain. No extra full-film scatter intermediates in the tiled path.
+- The initial PSF/twiddle/prefix processing is identical to the preset. Descriptor bindings and scratch are reused across tiles with barriers between passes. Output is the existing energy-preserving signed delta in the display graph; no alpha changes or changes upstream of actual RR.
+- Unsupported capability/extent/allocation still reports the existing explicit Bloom OFF fallback. Standard and Off remain unchanged. Runs should verify the Convolution mode report includes *native 3840×2160 / 4 overlap-save tiles / FFT 2048 / halo 30* and actual RR callback. No GPU timing or runtime outcome is implied by the CPU tests.
+
+Verification on Mac: full native UHD and DCI double-precision overlap-save compared at every pixel against a direct spatial convolution with a nonzero constant field plus HDR, seam and corner impulses, including tests across both interior boundary directions. Max abs difference 7.22e-13 / 1.82e-12 and impulse-energy error 3.46e-11 / 6.01e-11. Shaderc and glslc each compiled 20 Bloom shaders. The exact 4K Java Bloom implementation and planner compiled against local LWJGL and an ImageBinding interface witness; this is not a full Minecraft build. The full profile and RR need runtime verification on Windows.
+
+Mode: set `mode=convolution` in the isolated capture's `prismbounce-bloom.properties` or use `/prismbloom convolution`. Do not change global or original worlds/settings. Preserve exact central lounge camera, exposure, scene and DLAA natively at 3840×2160 for the requested estate render.

@@ -13,17 +13,19 @@ import static org.lwjgl.util.shaderc.Shaderc.*;
 /** Render-thread-owned optional bloom graphs. Frame leases retire them through the native renderer's fences. */
 final class NativeBloom {
     private static final System.Logger LOG=System.getLogger(NativeBloom.class.getName());
-    private static final int LANES=128, PUSH_BYTES=32, HALO_PADDING=60;
+    private static final int LANES=128, PUSH_BYTES=32;
     private static final long LIVE_BUDGET=512L<<20;
     private static final float THRESHOLD=1;
     private static final float[] WIDTHS={.3f,1,2,10,30,64}, WEIGHTS={.3465f,.138f,.1176f,.066f,.066f,.061f};
     private static final float[] ZERO=new float[8];
     private static final Set<Graph> live=new HashSet<>();
-    private static Graph current; private static BloomSettings.Mode selected=BloomSettings.Mode.OFF; private static long retryAfter;
+    private static Graph exposure, current;
+    private static boolean exposureUnavailable; private static BloomSettings.Mode selected=BloomSettings.Mode.OFF; private static long retryAfter;
     private static String lastStatus="OFF";
     private static VkDevice device;
     private static int width,height;
     private static long allocatedBytes;
+    private enum Work {STANDARD, CONVOLUTION, LOCAL_EXPOSURE}
     private record Surface(int width,int height,long image,long memory,long view,long bytes) {}
     private record Pipeline(long descriptors,long layout,long pipeline,int count) {}
     private record Pass(Pipeline pipeline,long set,int x,int y,float[] constants,long[] externalViews) {
@@ -38,6 +40,7 @@ final class NativeBloom {
         private boolean closed;
         Frame(Graph graph,long pool,List<Dispatch> dispatches){this.graph=graph;this.pool=pool;this.dispatches=dispatches;}
         long outputView(){return graph.output.view();}
+        ImageBinding outputBinding(){return new ImageBinding(graph.output.view(),graph.output.image(),graph.outputFormat());}
         void record(VkCommandBuffer cmd){
             try(var stack=MemoryStack.stackPush()){
                 if(!graph.initialized){
@@ -62,6 +65,8 @@ final class NativeBloom {
                     vkCmdDispatch(cmd,pass.x(),pass.y(),1);
                     barrier(cmd,stack,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
                 }
+                if(!graph.initialized&&graph.work==Work.LOCAL_EXPOSURE)
+                    LOG.log(System.Logger.Level.INFO,"PrismBounce Local Exposure: ACTIVE native "+graph.width+"x"+graph.height+" before Bloom");
                 graph.initialized=true;
             }
         }
@@ -75,7 +80,12 @@ final class NativeBloom {
     }
 
     static String status(){return lastStatus;}
-    static void reportActive(BloomSettings.Mode mode){report(mode.name(),false);}
+    static void reportActive(BloomSettings.Mode mode){
+        var graph=current;
+        if(mode==BloomSettings.Mode.CONVOLUTION&&graph!=null&&graph.tileCount>0)
+            report("CONVOLUTION (native "+graph.width+"x"+graph.height+", "+graph.tileCount+" overlap-save tiles, FFT "+graph.tileFft+", halo "+FogGlowKernel.RADIUS_PIXELS+", "+graph.normal.size()+" dispatches)",false);
+        else report(mode.name(),false);
+    }
     static void reportDisplayFallback(BloomSettings.Mode mode,int width,int height,String reason){
         retryAfter=System.nanoTime()+2_000_000_000L;
         report("OFF ("+mode+" display unavailable at "+width+"x"+height+": "+reason+")",true);
@@ -91,7 +101,7 @@ final class NativeBloom {
         if(retryAfter!=0&&System.nanoTime()-retryAfter<0)return null;
         try{
             if(current==null){
-                current=new Graph(requestedDevice,w,h,mode);
+                current=new Graph(requestedDevice,w,h,mode==BloomSettings.Mode.CONVOLUTION?Work.CONVOLUTION:Work.STANDARD);
                 live.add(current);
             }
             return current.prepare(source.view());
@@ -101,6 +111,24 @@ final class NativeBloom {
             return null;
         }
     }
+    // Uses the same compute image lifetime, descriptors and fence retirement as Bloom.
+    static Frame prepareLocalExposure(VkDevice device,ImageBinding source,int w,int h){
+        if(!Boolean.getBoolean("prism.localExposure"))return null;
+        if(exposure!=null&&(exposure.device!=device||exposure.width!=w||exposure.height!=h))retireExposure();
+        if(exposureUnavailable)return null;
+        try{
+            if(exposure==null){exposure=new Graph(device,w,h,Work.LOCAL_EXPOSURE);live.add(exposure);}
+            return exposure.prepare(source.view());
+        }catch(BloomUnavailable failure){
+            exposureUnavailable=true;retireExposure();
+            LOG.log(System.Logger.Level.WARNING,"PrismBounce Local Exposure unavailable: "+failure.getMessage());
+            return null;
+        }
+    }
+    private static void retireExposure(){
+        if(exposure!=null){var old=exposure;exposure=null;old.retired=true;old.disposeIfRetired();}
+    }
+
     private static void report(String value,boolean warning){
         if(value.equals(lastStatus))return;
         lastStatus=value;
@@ -111,7 +139,7 @@ final class NativeBloom {
         if(old!=null){old.retired=true;old.disposeIfRetired();}
     }
     static void close(){
-        retireCurrent();
+        retireCurrent();retireExposure();exposureUnavailable=false;
         // PrimaryWorld waits the device idle, then drains frame leases before calling RrDisplay.close().
         device=null;width=height=0;retryAfter=0;
         lastStatus="OFF (no native RR frame)";
@@ -120,35 +148,36 @@ final class NativeBloom {
     private static final class Graph {
         final VkDevice device;
         final int width,height,maxX,maxY;
-        final BloomSettings.Mode mode;
+        final Work work;
         final List<Surface> images=new ArrayList<>();
         final Map<String,Pipeline> pipelines=new HashMap<>();
         final List<Pass> normal=new ArrayList<>(),initial=new ArrayList<>();
         final long descriptors;
         Surface output;
         boolean initialized,retired;
-        int frameCount;
+        int frameCount,tileCount,tileFft;
 
-        Graph(VkDevice device,int w,int h,BloomSettings.Mode mode){
-            this.device=device;this.width=w;this.height=h;this.mode=mode;
+        Graph(VkDevice device,int w,int h,Work work){
+            this.device=device;this.width=w;this.height=h;this.work=work;
             try(var stack=MemoryStack.stackPush()){
                 var props=VkPhysicalDeviceProperties.calloc(stack);
                 vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),props);
                 var lim=props.limits();
                 maxX=lim.maxComputeWorkGroupCount(0);maxY=lim.maxComputeWorkGroupCount(1);
-                boolean convolution=mode==BloomSettings.Mode.CONVOLUTION;
+                boolean localExposure=work==Work.LOCAL_EXPOSURE;
+                boolean convolution=work==Work.CONVOLUTION;
                 int fft=convolution?fftExtent(w,h):0;
                 if(w<1||h<1||Math.max(w,h)>lim.maxImageDimension2D()
                     ||lim.maxComputeWorkGroupInvocations()<LANES||lim.maxComputeWorkGroupSize(0)<LANES
-                    ||lim.maxComputeWorkGroupSize(1)<8||lim.maxPerStageDescriptorStorageImages()<(convolution?4:3)
-                    ||lim.maxDescriptorSetStorageImages()<(convolution?4:3)
-                    ||lim.maxComputeSharedMemorySize()<(convolution?16*fft:12288))
+                    ||lim.maxComputeWorkGroupSize(1)<8||lim.maxPerStageDescriptorStorageImages()<((convolution||localExposure)?4:3)
+                    ||lim.maxDescriptorSetStorageImages()<((convolution||localExposure)?4:3)
+                    ||lim.maxComputeSharedMemorySize()<(convolution?16*fft:localExposure?16384:12288))
                     throw new BloomUnavailable("insufficient compute or image limits");
                 requireStorage(stack,VK_FORMAT_R16G16B16A16_SFLOAT);
-                if(convolution)requireStorage(stack,VK_FORMAT_R32G32B32A32_SFLOAT);
+                if(convolution||localExposure)requireStorage(stack,VK_FORMAT_R32G32B32A32_SFLOAT);
                 descriptors=createPool(device,32,96);
                 try {
-                    if(convolution)convolution(fft);else standard();
+                    if(localExposure)localExposure();else if(convolution)convolution(fft);else standard();
                 }catch(RuntimeException failure){dispose();throw failure;}
             }
         }
@@ -160,6 +189,23 @@ final class NativeBloom {
                 throw new BloomUnavailable("storage image format "+format+" unavailable");
         }
 
+        int outputFormat(){return work==Work.CONVOLUTION?VK_FORMAT_R32G32B32A32_SFLOAT:VK_FORMAT_R16G16B16A16_SFLOAT;}
+        private void localExposure(){
+            int fw=(width+3)/4,fh=(height+3)/4;
+            var field=floatSurface(fw,fh);
+            var grid=floatSurface(((fw+63)/64)*32,(fh+63)/64);
+            var reduced=halfSurface((fw+7)/8,(fh+7)/8);
+            float radius=Math.clamp(reduced.width()*50f*.005f,.0001f,127f);
+            var horizontal=halfSurface(radius>=7?half(reduced.width()):reduced.width(),reduced.height());
+            var blurred=halfSurface(reduced.width(),reduced.height());
+            output=halfSurface(width,height);
+            add(normal,"local_meter",tiles(field.width()),tiles(field.height()),ZERO,0,field.view());
+            add(normal,"local_bilateral",grid.width()/32,grid.height(),ZERO,field.view(),grid.view());
+            add(normal,"local_blur_setup",tiles(reduced.width()),tiles(reduced.height()),ZERO,field.view(),reduced.view());
+            add(normal,"local_blur",tiles(horizontal.width()),tiles(horizontal.height()),new float[]{1,radius,0,0,0,0,0,0},reduced.view(),horizontal.view());
+            add(normal,"local_blur",tiles(blurred.width()),tiles(blurred.height()),new float[]{0,radius,0,0,0,0,0,0},horizontal.view(),blurred.view());
+            add(normal,"local_apply",tiles(output.width()),tiles(output.height()),new float[]{.8f,.8f,1,.6f,0,0,0,0},0,grid.view(),blurred.view(),output.view());
+        }
         private void standard(){
             var half=halfSurface(half(width),half(height));
             var setup=halfSurface(half.width(),half.height());
@@ -189,26 +235,77 @@ final class NativeBloom {
         private void convolution(int fft){
             if(fft>maxX)throw new BloomUnavailable("FFT dispatch exceeds device limits");
             var a=floatSurface(fft,fft);var b=floatSurface(fft,fft);
-            var rg=floatSurface(fft,fft);var blue=floatSurface(fft,fft);var twiddle=floatSurface(fft,1);
-            var scatterRG=floatSurface(width,height);var scatterRGB=floatSurface(width,height);
+            var spectrum=floatSurface(fft,fft);var twiddle=floatSurface(fft,1);
             output=floatSurface(width,height);
             String prefix="fft_"+fft+"_";
-            add(initial,prefix+"psf",fft/8,fft/8,ZERO,twiddle.view(),rg.view(),blue.view());
+            float angle=FogGlowKernel.degreesPerPixel(height);
+            float norm=FogGlowKernel.inverseMass(angle);
+            int radius=FogGlowKernel.RADIUS_PIXELS;
+            int taps=radius*2+1;
+            var prefixMass=floatSurface(taps,taps);var rowMass=floatSurface(taps,taps);
+            add(initial,"fog_glow_spatial",fft/8,fft/8,new float[]{angle,norm,radius*radius,radius,0,0,0,0},twiddle.view(),a.view(),prefixMass.view());
+            add(initial,"fog_glow_prefix",tiles(taps),tiles(taps),ZERO,prefixMass.view(),rowMass.view());
+            add(initial,"fog_glow_prefix",tiles(taps),tiles(taps),new float[]{Float.intBitsToFloat(1),0,0,0,0,0,0,0},rowMass.view(),prefixMass.view());
+            add(initial,prefix+"h_forward",fft,1,ZERO,a.view(),twiddle.view(),b.view());
+            add(initial,"fog_glow_transpose",fft/8,fft/8,ZERO,b.view(),a.view());
+            add(initial,prefix+"h_forward",fft,1,ZERO,a.view(),twiddle.view(),b.view());
+            add(initial,"fog_glow_transpose",fft/8,fft/8,ZERO,b.view(),spectrum.view());
+            if(Math.max(width,height)>fft-FogGlowKernel.FFT_PADDING){
+                convolutionTiled(FogGlowTilePlan.over(width,height,fft,radius),prefix,a,b,twiddle,spectrum,prefixMass);
+                return;
+            }
+            var scatterRG=floatSurface(width,height);var scatterRGB=floatSurface(width,height);
             for(int pair=0;pair<2;pair++){
                 boolean first=pair==0;
-                float[] pack=first?new float[]{7,15000,15,0,1,0,0,1}:new float[]{7,15000,15,0,0,0,1,0};
+                // Fog Glow preset processes the entire HDR signal without highlight boost or a threshold.
+                float[] pack=first?new float[]{0,0,0,0,1,0,0,1}:new float[]{0,0,0,0,0,0,1,0};
                 add(normal,"convolution_pack",fft/8,fft/8,pack,0,a.view());
                 add(normal,prefix+"h_forward",fft,1,ZERO,a.view(),twiddle.view(),b.view());
-                add(normal,prefix+"fused_v",fft,1,ZERO,b.view(),twiddle.view(),first?rg.view():blue.view(),a.view());
+                add(normal,prefix+"fused_v",fft,1,ZERO,b.view(),twiddle.view(),spectrum.view(),a.view());
                 add(normal,prefix+"h_inverse",fft,1,ZERO,a.view(),twiddle.view(),b.view());
-                float[] crop=first?new float[]{0,0,0,0,.10f,.10f,0,0}:new float[]{0,0,Float.intBitsToFloat(1),0,0,0,.10f,0};
+                float gain=FogGlowKernel.INTENSITY;
+                float[] crop=first?new float[]{0,0,0,0,gain,gain,0,0}:new float[]{0,0,Float.intBitsToFloat(1),0,0,0,gain,0};
                 add(normal,"convolution_crop",tiles(width),tiles(height),crop,b.view(),
                     first?output.view():scatterRG.view(),first?scatterRG.view():scatterRGB.view());
             }
-            add(normal,"convolution_residual",tiles(width),tiles(height),new float[]{-.10f,-.10f,-.10f,0,0,0,0,0},
-                0,scatterRGB.view(),output.view());
+            add(normal,"fog_glow_delta",tiles(width),tiles(height),new float[]{Float.intBitsToFloat(radius),FogGlowKernel.INTENSITY,0,0,0,0,0,0},
+                0,scatterRGB.view(),prefixMass.view(),output.view());
         }
 
+        private void convolutionTiled(FogGlowTilePlan plan,String prefix,Surface a,Surface b,
+                                      Surface twiddle,Surface spectrum,Surface prefixMass){
+            tileCount=plan.tiles().size();tileFft=plan.fft();
+            int fft=plan.fft(),radius=plan.radius();
+            int start=normal.size();
+            for(var tile:plan.tiles()){
+                boolean firstTile=normal.size()==start;
+                float[] region={bits(tile.x()),bits(tile.y()),bits(tile.width()),bits(tile.height()),
+                    bits(radius),FogGlowKernel.INTENSITY,0,0};
+                int gx=tiles(tile.width()),gy=tiles(tile.height());
+                for(int pair=0;pair<2;pair++){
+                    boolean first=pair==0;
+                    int templateSlot=start+pair*5;
+                    float[] pack={bits(tile.x()),bits(tile.y()),bits(radius),0,
+                        first?1:0,0,first?0:1,first?1:0};
+                    if(firstTile){
+                        add(normal,"fog_glow_tile_pack",fft/8,fft/8,pack,0,a.view());
+                        add(normal,prefix+"h_forward",fft,1,ZERO,a.view(),twiddle.view(),b.view());
+                        add(normal,prefix+"fused_v",fft,1,ZERO,b.view(),twiddle.view(),spectrum.view(),a.view());
+                        add(normal,prefix+"h_inverse",fft,1,ZERO,a.view(),twiddle.view(),b.view());
+                        if(first)add(normal,"fog_glow_tile_rg",gx,gy,region,b.view(),output.view());
+                        else add(normal,"fog_glow_tile_finish",gx,gy,region,b.view(),0,prefixMass.view(),output.view());
+                    }else{
+                        var packPass=normal.get(templateSlot);
+                        normal.add(new Pass(packPass.pipeline(),packPass.set(),packPass.x(),packPass.y(),pack,packPass.externalViews()));
+                        for(int i=1;i<=3;i++)normal.add(normal.get(templateSlot+i));
+                        var crop=normal.get(templateSlot+4);
+                        normal.add(new Pass(crop.pipeline(),crop.set(),gx,gy,region,crop.externalViews()));
+                    }
+                }
+            }
+        }
+
+        private static float bits(int value){return Float.intBitsToFloat(value);}
         private void addFlat(String name,Surface surface,float[] constants,long... views){
             addGroups(name,groups(checkedArea(surface.width(),surface.height())),constants,views);
         }
@@ -224,15 +321,22 @@ final class NativeBloom {
         }
         private Frame prepare(long sourceView){
             var pool=createPool(device,3,8);
+            var reuse=tileCount>0?new IdentityHashMap<long[],Long>():null;
             try{
                 var dispatches=new ArrayList<Dispatch>(initial.size()+normal.size());
                 if(!initialized)for(var pass:initial)dispatches.add(new Dispatch(pass,pass.set()));
                 for(var pass:normal){
                     long set=pass.set();
                     if(pass.dynamic()){
-                        var views=pass.externalViews().clone();
-                        for(int i=0;i<views.length;i++)if(views[i]==0)views[i]=sourceView;
-                        set=bind(device,pool,pass.pipeline(),views);
+                        var reuseKey=pass.externalViews();
+                        Long cached=reuse==null?null:reuse.get(reuseKey);
+                        if(cached!=null)set=cached;
+                        else{
+                            var views=reuseKey.clone();
+                            for(int i=0;i<views.length;i++)if(views[i]==0)views[i]=sourceView;
+                            set=bind(device,pool,pass.pipeline(),views);
+                            if(reuse!=null)reuse.put(reuseKey,set);
+                        }
                     }
                     dispatches.add(new Dispatch(pass,set));
                 }
@@ -304,9 +408,8 @@ final class NativeBloom {
     static int fftExtent(int w,int h){
         if(w<1||h<1)throw new BloomUnavailable("invalid render extent");
         int longest=Math.max(w,h);
-        if(longest<=1024-HALO_PADDING)return 1024;
-        if(longest<=2048-HALO_PADDING)return 2048;
-        throw new BloomUnavailable("no padded convolution variant; current maximum is 1988 pixels per axis");
+        if(longest<=1024-FogGlowKernel.FFT_PADDING)return 1024;
+        return 2048; // Larger extents use overlap-save, not a larger FFT or a downsample.
     }
     private static float radius(Surface level,int i){return Math.clamp(level.width()*WIDTHS[i]*4*.005f,.00001f,31f);}
     private static int half(int n){return 1+(n-1)/2;}

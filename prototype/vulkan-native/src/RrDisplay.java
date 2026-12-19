@@ -55,24 +55,33 @@ final class RrDisplay {
             src.image()==0||src.view()==0||dst.image()==0||dst.view()==0||w<1||h<1)
             throw new IllegalArgumentException("Unexpected RR storage images: "+src+" / "+dst);
         var device=cmd.getDevice();
+        var localExposure=NativeBloom.prepareLocalExposure(device,src,w,h);
+        if(localExposure!=null)src=localExposure.outputBinding();
         var requested=BloomSettings.current();
-        var bloom=NativeBloom.prepare(device,src,w,h,requested);
+        NativeBloom.Frame bloom=null;
         DisplayDispatch display;
-        boolean withBloom=bloom!=null;
         try{
-            display=prepare(device,src,dst,withBloom?requested:BloomSettings.Mode.OFF,withBloom?bloom.outputView():0);
-        }catch(DisplayUnavailable unavailable){
-            if(!withBloom)throw unavailable;
-            bloom.close();
-            NativeBloom.reportDisplayFallback(requested,w,h,unavailable.getMessage());
-            bloom=null;
-            display=prepare(device,src,dst,BloomSettings.Mode.OFF,0);
+            bloom=NativeBloom.prepare(device,src,w,h,requested);
+            try{
+                display=prepare(device,src,dst,bloom!=null?requested:BloomSettings.Mode.OFF,bloom!=null?bloom.outputView():0);
+            }catch(DisplayUnavailable unavailable){
+                if(bloom==null)throw unavailable;
+                bloom.close();
+                NativeBloom.reportDisplayFallback(requested,w,h,unavailable.getMessage());
+                bloom=null;
+                display=prepare(device,src,dst,BloomSettings.Mode.OFF,0);
+            }
+        }catch(RuntimeException failure){
+            if(bloom!=null)bloom.close();
+            if(localExposure!=null)localExposure.close();
+            throw failure;
         }
+        if(localExposure!=null)localExposure.record(cmd);
         if(bloom!=null){bloom.record(cmd);NativeBloom.reportActive(requested);}
         display.record(cmd,w,h);
         var frame=bloom;
         var recorded=display;
-        return ()->{recorded.close();if(frame!=null)frame.close();};
+        return ()->{recorded.close();if(frame!=null)frame.close();if(localExposure!=null)localExposure.close();};
     }
 
     private static DisplayDispatch prepare(VkDevice device,ImageBinding src,ImageBinding dst,BloomSettings.Mode mode,long glow){

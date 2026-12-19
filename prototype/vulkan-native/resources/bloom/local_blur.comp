@@ -1,0 +1,28 @@
+#version 450
+/* SPDX-License-Identifier: MIT. Adapted from Lethal exposure, copyright (c) 2026 heckerpowered. */
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,rgba16f) readonly uniform image2D source;
+layout(set=0,binding=1,rgba16f) writeonly uniform image2D outputField;
+layout(push_constant) uniform Settings { vec4 controls; } settings;
+float linearSample(vec2 uv){
+ vec2 q=uv*vec2(imageSize(source))-.5; ivec2 p=ivec2(floor(q)),hi=imageSize(source)-1;
+ vec2 f=fract(q);
+ float a=imageLoad(source,clamp(p,ivec2(0),hi)).r,b=imageLoad(source,clamp(p+ivec2(1,0),ivec2(0),hi)).r;
+ float c=imageLoad(source,clamp(p+ivec2(0,1),ivec2(0),hi)).r,d=imageLoad(source,clamp(p+ivec2(1),ivec2(0),hi)).r;
+ return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+void main(){
+ ivec2 p=ivec2(gl_GlobalInvocationID.xy), n=imageSize(outputField);
+ if(any(greaterThanEqual(p,n)))return;
+ vec2 coord=(vec2(p)+.5)/vec2(n); bool h=settings.controls.x>.5;
+ vec2 axis=(h?vec2(1,0):vec2(0,1))/vec2(imageSize(source));
+ float radius=settings.controls.y,sum=0.,weights=0.; int taps=int(ceil(radius));
+ for(int i=-taps;i<=taps;i+=2){
+  float a=float(i)/radius,b=float(i+1)/radius;
+  float first=exp(-16.7*a*a), second=i==taps?0.:exp(-16.7*b*b),w=first+second;
+  if(w==0.)continue;
+  vec2 uv=1.-abs(mod(coord+(float(i)+second/w)*axis,2.)-1.);
+  sum+=linearSample(uv)*w;weights+=w;
+ }
+ imageStore(outputField,p,vec4(sum/weights,0.,0.,0.));
+}

@@ -1,0 +1,27 @@
+#version 450
+/* SPDX-License-Identifier: MIT. Adapted from Lethal exposure, copyright (c) 2026 heckerpowered. */
+layout(local_size_x=64) in;
+layout(set=0,binding=0,rgba32f) readonly uniform image2D field;
+layout(set=0,binding=1,rgba32f) writeonly uniform image2D grid;
+shared ivec2 sums[32*64];
+void main(){
+ int lane=int(gl_LocalInvocationIndex); ivec2 tile=ivec2(gl_WorkGroupID.xy);
+ for(int s=0;s<32;++s)sums[s*64+lane]=ivec2(0);
+ ivec2 extent=imageSize(field), columns=imageSize(grid)/ivec2(32,1);
+ ivec2 within=ivec2(lane%8,lane/8)*2;
+ for(int gy=0;gy<64;gy+=16)for(int gx=0;gx<64;gx+=16)
+ for(int y=0;y<2;++y)for(int x=0;x<2;++x){
+  ivec2 p=tile*64+ivec2(gx+x,gy+y)+within;
+  if(any(greaterThanEqual(p,extent)))continue;
+  float value=imageLoad(field,p).r;
+  float n=(value+8.)/12., position=clamp(n,0.,1.)*31.;
+  int s=int(floor(position)); float t=fract(position), w=1.-t;
+  sums[s*64+lane]+=ivec2(int(n*w*512.),int(w*512.));
+  if(s<31)sums[(s+1)*64+lane]+=ivec2(int(n*t*512.),int(t*512.));
+ }
+ barrier();
+ if(lane<32){
+  ivec2 v=ivec2(0); for(int i=0;i<64;++i)v+=sums[lane*64+i];
+  imageStore(grid,ivec2(lane*columns.x+tile.x,tile.y),vec4(float(v.x*12-v.y*8)/512.,float(v.y)/512.,0.,0.));
+ }
+}
