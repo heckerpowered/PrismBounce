@@ -35,7 +35,10 @@ final class TransportTables {
         }
         var table = new TransportTables(scene.length, settings);
         int header = table.reserve(9);
-        table.put(header, table.materials(scene,header));
+        try (var archive = PbrMaterials.open(directory)) {
+            var library = archive == null ? null : new PbrMaterials(archive);
+            table.put(header, table.materials(scene, header, library));
+        }
         table.putFloat(header+5, table.number("seaLevel", 63, -4096, 4096) - originY);
         table.putFloat(header+6, table.number("apertureRadius", 0, 0, 2));
         table.putFloat(header+7, table.number("focusDistance", 8, .01, 1000000));
@@ -85,40 +88,57 @@ final class TransportTables {
         }
     }
 
-    private int materials(int[] scene, int header) {
+    private int materials(int[] scene, int header, PbrMaterials library) throws IOException {
         int mtl = 2 + scene[0];
         int count = scene[mtl+1];
-        int records = reserve(Math.multiplyExact(5, count));
+        // Keep in sync with surfaceTable() in prism-primary.comp.
+        int records = reserve(Math.multiplyExact(7, count));
+        int matched = 0;
         boolean[] scattering = new boolean[count];
         boolean hasScattering = false;
         double roughness = number("roughness", .6, 0, 1);
         for (int i = 0; i < count; i++) {
-            int at = mtl + 4 + i*8, entry = records + i*5;
+            int at = mtl + 4 + i*8, entry = records + i*7;
+            int width = scene[at], height = scene[at+1], offset = scene[at+2];
+            if (width <= 0 || height <= 0 || offset < 0 || offset + (long)width*height > scene[mtl+3])
+                throw new IllegalArgumentException("Invalid MTL1 texel range for material " + i);
+            int pixels = mtl + scene[mtl+2] + offset;
+            boolean cutout = scene[at+3] == 1;
+            var pbr = library == null ? null : library.bind(this, scene, pixels, width, height, cutout);
             String key = "material." + i + ".";
-            putFloat(entry+2, number(key+"roughness", roughness, 0, 1));
-            double radius = number(key+"scatterRadius", 0, 0, 64);
-            double weight = number(key+"scatterWeight", .5, 0, 1);
+            putFloat(entry+2, number(key+"roughness", pbr == null ? roughness : pbr.roughness(), 0, 1));
+            if (pbr != null) {
+                matched++;
+                put(entry+5, pbr.levelTable());
+                put(entry+6, settings.containsKey(key+"roughness") ? 1 : 0);
+            }
+            // Translucent layers are absent from the camera's surface query.
+            // They should not allocate a connected diffusion index on their own.
+            double defaultRadius = pbr == null || scene[at+3] == 2 ? 0 : pbr.scatterRadius();
+            double radius = number(key+"scatterRadius", defaultRadius, 0, 64);
+            double defaultWeight = pbr != null && pbr.scatterRadius() > 0 ? pbr.scatterWeight() : .5;
+            double weight = number(key+"scatterWeight", defaultWeight, 0, 1);
             scattering[i] = TransportSettings.SSS && radius > 0 && weight > 0;
             hasScattering |= scattering[i];
             putFloat(entry+3, scattering[i] ? radius : 0);
             putFloat(entry+4, weight);
-            int width = scene[at], height = scene[at+1];
-            int offset = scene[at+2];
-            if (width <= 0 || height <= 0 || offset < 0 || offset + (long)width*height > scene[mtl+3])
-                throw new IllegalArgumentException("Invalid MTL1 texel range for material " + i);
-            if (!TransportSettings.MIPMAPS) continue;
-            int pixels = mtl + scene[mtl+2] + offset;
-            mipChain(entry, width, height, scene, pixels, scene[at+3] == 1);
+            if (TransportSettings.MIPMAPS) mipChain(entry, width, height, scene, pixels, cutout);
         }
+        if (library != null) System.out.printf("PRISM_PBR matched=%d materials=%d fallback=%d%n",
+            matched, count, count-matched);
         if (hasScattering) put(header+8, SubsurfaceGroups.append(this, scene, scattering));
         return records;
+    }
+
+    static int mipLevels(int width, int height) {
+        return 32 - Integer.numberOfLeadingZeros(Math.max(width, height)-1);
     }
 
     // Each level has its own dimensions. Downsample in linear light and do not
     // bleed invisible sprite borders into cutouts, even for non-power-of-two sprites.
     private void mipChain(int entry, int w, int h, int[] scene, int pixels, boolean cutout) {
         int baseWidth = w, baseHeight = h;
-        int levels = 32 - Integer.numberOfLeadingZeros(Math.max(w,h)-1);
+        int levels = mipLevels(w, h);
         if (levels == 0) return;
         int descriptors = reserve(3*levels);
         put(entry, descriptors);

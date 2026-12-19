@@ -200,8 +200,9 @@ float guideExponent(float mass,float resultant){
 float guideShare(float total){return .5*total/(total+1.5);}
 #endif
 
-float continuationPdf(vec3 p,Diffuse b,vec3 wi){
-    float density=diffusePdf(b,wi);
+float continuationPdf(vec3 p,SurfaceBsdf b,vec3 wi){
+    if(dot(b.n,wi)<=0. || dot(b.shadingNormal,wi)<=0.)return 0.;
+    float density=bsdfPdf(b,wi);
 #ifdef PRISM_PG
     PathGuide g=readGuide(previousCell(p,b.n),b.n);
     float total=dot(g.mass,vec3(1));
@@ -217,7 +218,7 @@ float continuationPdf(vec3 p,Diffuse b,vec3 wi){
 #endif
     return density;
 }
-vec3 continuationSample(vec3 p,Diffuse b,vec2 u){
+vec3 continuationSample(vec3 p,SurfaceBsdf b,vec2 u){
 #ifdef PRISM_PG
     PathGuide g=readGuide(previousCell(p,b.n),b.n);
     float total=dot(g.mass,vec3(1)),share=guideShare(total);
@@ -237,5 +238,5 @@ vec3 continuationSample(vec3 p,Diffuse b,vec2 u){
     }
     u.x=(u.x-share)/(1.-share);
 #endif
-    return sampleDiffuse(b,u);
+    return sampleBsdf(b,u);
 }

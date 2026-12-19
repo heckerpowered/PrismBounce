@@ -16,7 +16,7 @@ vec3 combinedLighting(CameraRay ray,uint stream){
     vec3 p=surfaceOrigin(h);
     RayCone cone=cameraCone();
     advanceCone(cone,distanceToSurface);
-    Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
+    SurfaceBsdf b=surfaceBsdf(h,ray.direction,cone);
     vec3 emission=vec3(0);
     if(h.triangle<PRISM_MESH_WORD(2u) && dot(h.geometricNormal,-ray.direction)>0.)
         emission=contribution(weight,prismEmittedRadiance(h.id,h.uv));

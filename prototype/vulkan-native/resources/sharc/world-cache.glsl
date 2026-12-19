@@ -19,6 +19,12 @@ SharcParameters prismSharcParameters() {
 }
 bool prismSharcEligible(SharcParameters p, Hit hit, vec3 incomingOrigin) {
     if (hit.triangle >= PRISM_MESH_WORD(2u) || hit.surface.alphaMode != 0 || any(greaterThan(prismEmittedRadiance(hit.id, hit.uv), vec3(0)))) return false;
+    // A cache keyed only by position and normal cannot reproduce sharp,
+    // view-dependent reflections, including metal inlays in rough rock.
+    if (hasPbr(hit.id)) {
+        mat2x4 local = pbrLevel(hit.id, hit.uv, 0u);
+        if (materialRoughness(hit.id) < .55 || local[0].z < .55 || local[0].w > .05) return false;
+    }
     uint level = HashGridGetLevel(hit.point, p.hashGridParameters);
     return distance(incomingOrigin, hit.point) > 2. * HashGridGetVoxelSize(level, p.hashGridParameters);
 }

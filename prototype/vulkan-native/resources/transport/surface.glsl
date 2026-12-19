@@ -36,11 +36,14 @@ bool shadowBlocked(vec3 source,vec3 destination,vec3 normal) {
     return traceOccluded(source,segment/lengthToEnd,0.,lengthToEnd,surfaceShadow);
 }
 
+bool hasPbr(uint id){
+    return id!=0xffffffffu && material[surfaceTable(id)+5u]!=0u;
+}
 float materialRoughness(uint id) {
 #ifdef PRISM_EON
     return id==0xffffffffu?.65:uintBitsToFloat(material[surfaceTable(id)+2u]);
 #else
-    return 0.;
+    return hasPbr(id)?uintBitsToFloat(material[surfaceTable(id)+2u]):0.;
 #endif
 }
 float scatterRadius(uint id){
@@ -53,9 +56,6 @@ RayCone cameraCone() {
 }
 void advanceCone(inout RayCone cone,float distanceAlongRay){
     cone.diameter+=cone.spread*distanceAlongRay;
-}
-void scatterCone(inout RayCone cone,float roughness){
-    cone.spread=min(2.,cone.spread+.5+.5*roughness);
 }
 
 float texelDensity(uint triangle,uint id){
@@ -84,10 +84,9 @@ vec4 mipColor(uint id,vec2 uv,uint level){
     vec4 value=sampleLevel(id,mipLevel(id,level),uv);
     return vec4(value.rgb*tintColor(id),value.a);
 }
-vec3 surfaceColor(Hit h,vec3 direction,RayCone cone){
+vec3 surfaceColor(Hit h,float level){
     vec3 rgb=h.surface.albedo;
 #ifdef PRISM_RAY_CONE
-    float level=footprintLevel(h,direction,cone.diameter);
     if(level>0.){
         uint upper=uint(ceil(level));
 #ifdef PRISM_BILINEAR
@@ -99,7 +98,7 @@ vec3 surfaceColor(Hit h,vec3 direction,RayCone cone){
         rgb=unassociatedColor(mix(low,mipColor(h.id,h.uv,upper),level-float(upper-1u)));
     }
 #endif
-    return rgb*.86;
+    return rgb;
 }
 
 float coverageMip(uint id,vec2 uv,uint level){

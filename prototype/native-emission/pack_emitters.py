@@ -1,6 +1,7 @@
 """Pack optional texture radiance and scene-global light selection for PBM1/MTL1."""
-import argparse,json,math,struct
+import argparse,csv,hashlib,io,json,math,struct
 from pathlib import Path
+from zipfile import ZipFile
 from PIL import Image
 
 LUMA=(.2126,.7152,.0722)
@@ -13,7 +14,26 @@ def t_area(p):
     e,f=[tuple(b-a for a,b in zip(p[:3],p[k:k+3])) for k in (3,6)]
     return .5*math.hypot(*cross(e,f))
 
-def texture(m, native_rgba, w, h, state, policy, authored, fallback_strength):
+def pbr_masks(path):
+    """Read potential emission only. State and radiance belong to this capture."""
+    masks = {}
+    with ZipFile(path) as archive:
+        table = archive.read("materials.tsv").decode("utf-8")
+        for row in csv.DictReader(io.StringIO(table), delimiter="\t"):
+            if not row["emission"]:
+                continue
+            sprite = row["sprite"]
+            w, h = int(row["frameWidth"]), int(row["frameHeight"])
+            with archive.open("surface/" + sprite.removeprefix("minecraft:") + ".png") as file:
+                with Image.open(file) as image:
+                    if w <= 0 or h <= 0 or image.mode != "RGB" or image.width % w or image.height % h:
+                        raise ValueError(f"Invalid PBR emission mask for {sprite}")
+                    alpha = image.crop((0, 0, w, h)).getchannel("B").tobytes()
+            masks[sprite] = (row["frameSha256"], alpha)
+    return masks
+
+
+def texture(m, native_rgba, w, h, state, policy, authored, fallback_strength, pbr=None):
     """Authored inputs override all fallback including explicit zero radiance.
     Vanilla fallback whitelist is an approximation, not a canonical emissive mask.
     Native atlas alpha gates all emitting texels for cutout surfaces.
@@ -33,10 +53,23 @@ def texture(m, native_rgba, w, h, state, policy, authored, fallback_strength):
     elif state:
         scale=fallback_strength*state/15.
         pixels=[]
-        for r,g,b,a in struct.iter_unpack('4B',native_rgba):
+        mask = None
+        if pbr is not None:
+            expected, values = pbr
+            # Match the anonymous MTL1 lookup even when an atlas discards
+            # unpainted RGB beneath transparent texels.
+            encoded = bytearray(native_rgba)
+            for i in range(0, len(encoded), 4):
+                if encoded[i+3] == 0:
+                    encoded[i:i+4] = b'\0\0\0\0'
+            if hashlib.sha256(struct.pack("<II", w, h) + encoded).hexdigest() == expected:
+                mask = values
+        for i,(r,g,b,a) in enumerate(struct.iter_unpack('4B',native_rgba)):
             # Heuristic fallback for captured vanilla lantern flame/window and torch flame.
             # Body pixels have lower R than flame in these particular vanilla sprites.
-            if key in ('minecraft:block/lantern','minecraft:block/torch','minecraft:block/wall_torch'):
+            if mask is not None:
+                alpha=mask[i]
+            elif key in ('minecraft:block/lantern','minecraft:block/torch','minecraft:block/wall_torch'):
                 alpha=255 if r>=185 and r>g*.91 and g>b*1.06 else 0
             elif key in ('minecraft:block/soul_lantern','minecraft:block/soul_torch','minecraft:block/soul_wall_torch'):
                 alpha=255 if b>=155 and g>r*1.3 else 0
@@ -53,7 +86,7 @@ def texture(m, native_rgba, w, h, state, policy, authored, fallback_strength):
         out.append(tuple(s2l(v/255.)*coeff for v in (r,g,b)))
     return tuple(out)
 
-def pack(mesh,mtl,metadata,authored,fallback_strength=12.):
+def pack(mesh,mtl,metadata,authored,fallback_strength=12.,*,masks=None):
     if not math.isfinite(fallback_strength) or fallback_strength<0:raise ValueError('invalid fallback strength')
     mm,n,t,mat=struct.unpack_from('<4sIII',mesh); ms,c,first,texels=struct.unpack_from('<4sIII',mtl)
     if mm!=b'PBM1' or ms!=b'MTL1' or mat!=c or c!=len(metadata) or len(mesh)!=16+n*40+t*64 or len(mtl)!=(first+texels)*4 or first!=4+8*c:
@@ -63,7 +96,8 @@ def pack(mesh,mtl,metadata,authored,fallback_strength=12.):
         w,h,base,alpha,tint,state,baked,_=struct.unpack_from('<8I',mtl,16+32*i)
         if not w or not h or base+w*h>texels or state>15 or alpha>2:raise ValueError('invalid material')
         rgba=mtl[(first+base)*4:(first+base+w*h)*4]
-        values=texture(m,rgba,w,h,state,alpha,authored.get((m['atlas'],m['sprite'])),fallback_strength)
+        mask = masks.get(m['sprite']) if masks else None
+        values=texture(m,rgba,w,h,state,alpha,authored.get((m['atlas'],m['sprite'])),fallback_strength,mask)
         avg=sum(map(luminance,values))/(w*h)
         descriptors.append((w,h,len(colors),int(avg>0.)))
         if avg>0.: colors.extend(values)
@@ -96,6 +130,7 @@ def run():
     for name in ('mesh','materials','metadata','output','overrides'):
         p.add_argument('--'+name,type=Path,required=name!='overrides')
     p.add_argument('--fallback-strength',type=float,default=12.)
+    p.add_argument('--pbr',type=Path,help='Use matching PrismBounce PBR masks for state-lit sprites')
     a=p.parse_args()
     lut={}
     if a.overrides:
@@ -103,7 +138,9 @@ def run():
             q=(a.overrides.parent/r['path']).resolve()
             if not q.is_relative_to(a.overrides.parent.resolve()):raise ValueError('override path escaped')
             lut[(r['atlas'],r['sprite'])]={**r,'path':str(q)}
-    b=pack(a.mesh.read_bytes(),a.materials.read_bytes(),json.loads(a.metadata.read_text(encoding='utf-8')),lut,a.fallback_strength)
+    masks=pbr_masks(a.pbr) if a.pbr else None
+    b=pack(a.mesh.read_bytes(),a.materials.read_bytes(),json.loads(a.metadata.read_text(encoding='utf-8')),
+           lut,a.fallback_strength,masks=masks)
     with a.output.open('xb') as f:f.write(b)
     print('materials,triangles,emitters,firstColorWord,emittingTexels:',struct.unpack_from('<5I',b,4), 'bytes', len(b))
 if __name__=='__main__':run()

@@ -32,14 +32,29 @@ uint photonBucket(ivec3 cell){
 }
 
 struct CameraLink {
-    vec3 toEyeVertex;  // Y -> X
+    SurfaceBsdf receiver; // At Y, filtered for the camera, wo points to X
     float areaPdf;     // X sampling Y
     float projection;  // solid angle at Y per area at X
-    float roughness;
+    uint triangle;
+    vec2 uv;
 };
-CameraLink eyeLink(vec3 wi,float pdf,float d2,vec3 nx,vec3 ny,float roughness){
+CameraLink eyeLink(float pdf,float d2,vec3 nx,SurfaceBsdf by,uint triangle,vec2 uv){
     float invD2=1./max(1.e-12,d2);
-    return CameraLink(-wi,pdf*max(0.,-dot(ny,wi))*invD2,max(0.,dot(nx,wi))*invD2,roughness);
+    return CameraLink(by,pdf*max(0.,dot(by.n,by.wo))*invD2,max(0.,-dot(nx,by.wo))*invD2,triangle,uv);
+}
+
+// The photon was emitted before its camera footprint was known. Use the
+// same level-zero proposal in both directions of the MIS calculation.
+SurfaceBsdf photonProposal(uint triangle,vec2 uv,vec3 ny,vec3 toLight){
+    if(triangle>=PRISM_MESH_WORD(2u))return diffuseOnly(ny,toLight,vec3(1),materialRoughness(0xffffffffu));
+    uint id=PRISM_MESH_WORD(meshTriangle(triangle)+15u);
+    if(!hasPbr(id))return diffuseOnly(ny,toLight,vec3(1),materialRoughness(id));
+    Hit h=Hit(vec3(0),ny,prismSampleNativeMaterial(id,uv),id,triangle,uv,ny,vec2(0));
+    return surfaceBsdf(h,-toLight,RayCone(0.,0.));
+}
+float photonDensity(CameraLink link,vec3 toLight){
+    SurfaceBsdf b=photonProposal(link.triangle,link.uv,link.receiver.n,toLight);
+    return bsdfPdf(b,link.receiver.wo)*link.projection;
 }
 
 // Split the light paths between finite emitters and the visible hemisphere.
@@ -81,17 +96,15 @@ vec3 connectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 light,vec3 nl,uint tr
     float d2=dot(offset,offset);
     if(d2<1.e-12)return vec3(1,0,0);
     vec3 wi=offset*inversesqrt(d2);
-    Diffuse fromLight=Diffuse(ny,wi,vec3(1),link.roughness);
-    float scatter=diffusePdf(fromLight,link.toEyeVertex)*link.projection;
+    float scatter=photonDensity(link,wi);
     float connections=1.;
     vec2 cameraDensities=vec2(0);
     if(cameraPair){
         float projectedLight=max(0.,-dot(nl,wi))/d2;
         float lightPdf=lightAreaPdf(triangle,uv,light,camera.eyeFov.xyz,vec3(0));
         connections=localLightProbability()*lightPdf*max(0.,dot(ny,wi))*invPi*projectedLight;
-        Diffuse fromEye=Diffuse(ny,link.toEyeVertex,vec3(1),link.roughness);
         cameraDensities=link.areaPdf*vec2(lightAreaPdf(triangle,uv,light,y,ny),
-                                            diffusePdf(fromEye,wi)*projectedLight);
+                                            bsdfPdf(link.receiver,wi)*projectedLight);
     }
     return splitWeights(cameraDensities,connections,scatter);
 }
@@ -106,14 +119,12 @@ vec3 skyConnectionWeights(CameraLink link,vec3 y,vec3 ny,vec3 wi,bool fromDisk,i
     float direct=fromDisk?1.:environmentPdf(y,wi);
     float emitted=fromDisk?diskLaunchProbability():(1.-diskLaunchProbability())*skyDomePdf(wi);
     float connections=(1.-localLightProbability())*emitted*LAUNCH_AREA_PDF*max(0.,dot(ny,wi));
-    Diffuse fromEye=Diffuse(ny,link.toEyeVertex,vec3(1),link.roughness);
-    float bsdf=fromDisk || eyeDepth==2?0.:diffusePdf(fromEye,wi);
-    Diffuse fromLight=Diffuse(ny,wi,vec3(1),link.roughness);
-    float scatter=diffusePdf(fromLight,link.toEyeVertex)*link.projection;
+    float bsdf=fromDisk || eyeDepth==2?0.:bsdfPdf(link.receiver,wi);
+    float scatter=photonDensity(link,wi);
     return splitWeights(link.areaPdf*vec2(direct,bsdf),connections,scatter);
 }
 
-vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int depth,bool fromDisk,uint rng){
+vec3 photoDistant(PathWeight throughput,vec3 p,SurfaceBsdf b,CameraLink link,int depth,bool fromDisk,uint rng){
     float pdf=1.;
     vec3 outside=fromDisk?sampleCelestialDisk(rng):sampleEnvironment(p,rng,pdf);
     if(pdf<=0. || outside.y<=0.)return vec3(0);
@@ -127,12 +138,12 @@ vec3 photoDistant(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,int dep
     float weight=1./pmf;
     if(!refracted){
         if(depth>0)weight*=skyConnectionWeights(link,p,b.n,wi,fromDisk,depth).x;
-        if(!fromDisk && depth<2)weight*=prismEmitterPowerWeight(pdf,diffusePdf(b,wi));
+        if(!fromDisk && depth<2)weight*=prismEmitterPowerWeight(pdf,bsdfPdf(b,wi));
     }
     return illuminate(throughput,b,wi,incident)*(weight/pdf);
 }
 
-vec3 photoDirect(PathWeight throughput,vec3 p,Diffuse b,CameraLink link,vec3 draws,uint rng){
+vec3 photoDirect(PathWeight throughput,vec3 p,SurfaceBsdf b,CameraLink link,vec3 draws,uint rng){
     EmitterPoint l;
     if(!sampleEmitter(p,b.n,draws,l))return vec3(0);
     float cameraShare=connectionWeights(link,p,b.n,l.p,l.normal,l.triangle,l.uv,true).x;
@@ -208,7 +219,7 @@ void traceLightPath(){
         if(!launchLocal(rng,at,localPmf,y,toLight,flux))return;
     }else if(!launchDistant(rng,at,1.-localPmf,y,toLight,flux))return;
 
-    Diffuse materialY=Diffuse(y.normal,toLight,vec3(1),materialRoughness(y.id));
+    SurfaceBsdf materialY=photonProposal(y.triangle,y.uv,y.normal,toLight);
     vec3 p=surfaceOrigin(y);
     storeLightVector(at+1u,p);
     storeLightVector(at+4u,y.normal);
@@ -217,19 +228,19 @@ void traceLightPath(){
     lightPaths[at+7u]=y.triangle;
     lightPaths[at+8u]=floatBitsToUint(y.id==0xffffffffu?y.bary.x:y.uv.x);
     lightPaths[at+9u]=floatBitsToUint(y.uv.y);
-    lightPaths[at+10u]=floatBitsToUint(materialY.roughness);
     storeLightVector(at+11u,flux);
 
     float u=sample01(rng),v=sample01(rng);
-    vec3 next=sampleDiffuse(materialY,vec2(u,v));
-    float pdf=diffusePdf(materialY,next);
+    vec3 next=sampleBsdf(materialY,vec2(u,v));
+    float pdf=bsdfPdf(materialY,next);
     if(pdf<=0.)return;
+    lightPaths[at+10u]=floatBitsToUint(pdf);
     Hit x;
     if(!trace(p,next,sceneRayLimit(p),x))return;
     float extent=distance(p,x.point);
     vec3 planet;
     aerialPerspective(p,next,extent,planet);
-    // Delay both diffuse factors until the camera path supplies its wavelengths.
+    // Delay both BSDF factors until the camera path supplies its wavelengths.
     storeLightVector(at+16u,x.point);
     storeLightVector(at+19u,x.normal);
     storeLightVector(at+22u,planet*airTransmittance(p,next,extent));
@@ -285,17 +296,16 @@ void indexPhoton(){
 }
 #endif
 
-vec3 vertexReflectance(uint at,vec3 y,vec3 ny,vec3 wi,RayCone cone,float extent){
-    uint triangle=lightPaths[at+7u];
-    vec2 uv=uintBitsToFloat(uvec2(lightPaths[at+8u],lightPaths[at+9u]));
-    if(triangle>=PRISM_MESH_WORD(2u))return farAlbedo(uv.x)*.86;
+SurfaceBsdf vertexBsdf(uint triangle,vec2 uv,vec3 y,vec3 ny,vec3 wi,RayCone cone,float extent){
+    if(triangle>=PRISM_MESH_WORD(2u))
+        return diffuseOnly(ny,-wi,farAlbedo(uv.x)*.86,materialRoughness(0xffffffffu));
     uint id=PRISM_MESH_WORD(meshTriangle(triangle)+15u);
     Hit h=Hit(y,ny,prismSampleNativeMaterial(id,uv),id,triangle,uv,ny,vec2(0));
     advanceCone(cone,extent);
-    return surfaceColor(h,wi,cone);
+    return surfaceBsdf(h,wi,cone);
 }
 
-vec3 vertexEstimate(PathWeight w,RayCone cone,uint at,vec3 x,Diffuse bx,int depth,bool merge){
+vec3 vertexEstimate(PathWeight w,RayCone cone,uint at,vec3 x,SurfaceBsdf bx,int depth,bool merge){
     uint source=lightPaths[at];
     bool distant=(source&DISTANT_VERTEX)!=0u;
     if(source==0u || (distant && depth>=2))return vec3(0);
@@ -305,8 +315,13 @@ vec3 vertexEstimate(PathWeight w,RayCone cone,uint at,vec3 x,Diffuse bx,int dept
     if(d2<1.e-8)return vec3(0);
     vec3 wi=delta*inversesqrt(d2);
     if(dot(wi,bx.n)<=0. || dot(wi,ny)>=0.)return vec3(0);
-    float roughness=uintBitsToFloat(lightPaths[at+10u]);
-    CameraLink link=eyeLink(wi,diffusePdf(bx,wi),d2,bx.n,ny,roughness);
+    float extent=sqrt(d2);
+    if(!merge && traceOccluded(x,wi,0.,extent,cameraRay))return vec3(0);
+    uint primitive=lightPaths[at+7u];
+    vec2 chart=uintBitsToFloat(uvec2(lightPaths[at+8u],lightPaths[at+9u]));
+    scatterCone(cone,bx,wi);
+    SurfaceBsdf by=vertexBsdf(primitive,chart,y,ny,wi,cone,extent);
+    CameraLink link=eyeLink(bsdfPdf(bx,wi),d2,bx.n,by,primitive,chart);
     vec2 parameters=uintBitsToFloat(uvec2(lightPaths[at+14u],lightPaths[at+15u]));
     vec3 toLight,shares;
     if(distant){
@@ -321,32 +336,33 @@ vec3 vertexEstimate(PathWeight w,RayCone cone,uint at,vec3 x,Diffuse bx,int dept
         shares=connectionWeights(link,y,ny,light,nl,triangle,uv,depth==0);
         toLight=normalize(light-y);
     }
-    float extent=sqrt(d2);
-    if(!merge && traceOccluded(x,wi,0.,extent,cameraRay))return vec3(0);
-    Diffuse by=Diffuse(ny,toLight,vertexReflectance(at,y,ny,wi,cone,extent),roughness);
-    float scale=uintBitsToFloat(lightPaths[at+27u]);
+    // Evaluate Y in radiance order even for a light-side sample. Convert
+    // the launch's geometric projection to the projection toward X.
+    float incidentCosine=dot(ny,toLight);
+    if(incidentCosine<=0.)return vec3(0);
+    float scale=uintBitsToFloat(lightPaths[at+27u])/incidentCosine;
     if(merge){
         vec3 d=normalize(y-lightVector(at+16u));
-        float pdf=diffusePdf(by,-d),cosine=dot(bx.n,d);
-        if(pdf<=0. || cosine<=0.)return vec3(0);
+        float pdf=uintBitsToFloat(lightPaths[at+10u]),cosine=dot(bx.n,d);
+        if(pdf<=0. || cosine<=0. || dot(ny,-d)<=0.)return vec3(0);
+        by.wo=-d;
         scatterWeight(w,bx,d);
-        scatterWeight(w,by,-d);
+        scatterWeight(w,by,toLight);
         attenuate(w,lightVector(at+22u));
-        return contribution(w,lightVector(at+11u))*(scale*shares.z/(cosine*pdf));
+        return contribution(w,lightVector(at+11u))*(scale*dot(ny,-d)*shares.z/(cosine*pdf));
     }
-    // Match the capture's ordinary diffuse continuation policy on X -> Y.
+    // Match the capture's ordinary continuation policy on X -> Y.
     // Smooth glass connections to L stay in the explicit manifold estimator.
     vec3 planet;
     aerialPerspective(x,wi,extent,planet);
     scatterWeight(w,bx,wi);
-    scatterWeight(w,by,-wi);
+    scatterWeight(w,by,toLight);
     attenuate(w,planet);
-    return contribution(w,lightVector(at+11u))*(scale*airTransmittance(x,wi,extent)*shares.y/d2);
+    return contribution(w,lightVector(at+11u))*(scale*dot(ny,-wi)*airTransmittance(x,wi,extent)*shares.y/d2);
 }
 
-vec3 connectAndMerge(PathWeight w,RayCone cone,Hit hit,Diffuse b,int depth,uint stream){
+vec3 connectAndMerge(PathWeight w,RayCone cone,Hit hit,SurfaceBsdf b,int depth,uint stream){
     if(PRISM_EMITTER_WORD(3u)==0u && (camera.skyScale<=0. || depth>=2))return vec3(0);
-    scatterCone(cone,b.roughness);
     uint path=hash(stream^0xa0e2841u)&(VCM_PATHS-1u);
     vec3 p=surfaceOrigin(hit);
     vec3 connect=vertexEstimate(w,cone,lightVertex(path),p,b,depth,false);

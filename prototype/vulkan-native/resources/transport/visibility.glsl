@@ -123,7 +123,9 @@ float pilot(CameraRay ray,uint seed){
     if(!ray.hit)return pathTarget(skyLight(ray.origin,ray.direction,true))*camera.skyScale;
     Hit h=ray.surface;
     vec3 p=surfaceOrigin(h);
-    Diffuse b=Diffuse(h.normal,-ray.direction,h.surface.albedo*.86,materialRoughness(h.id));
+    RayCone cone=cameraCone();
+    advanceCone(cone,distance(h.point,ray.origin));
+    SurfaceBsdf b=surfaceBsdf(h,ray.direction,cone);
     vec3 wi,diskDir=sampleCelestialDisk(seed);
     vec3 incident=distantLight(p,diskDir,true,seed,wi);
     vec3 estimate=reflected(b,wi)*incident;

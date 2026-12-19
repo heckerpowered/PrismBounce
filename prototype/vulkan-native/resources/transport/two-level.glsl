@@ -18,14 +18,14 @@ IncidentCube readIncidentCube(uint base){
     mat3 negative=mat3(predictedAxis(base,3u),predictedAxis(base,4u),predictedAxis(base,5u));
     return IncidentCube(positive,negative);
 }
-vec3 coarseSample(IncidentCube cube,Diffuse b,vec3 wi,float pdf){
+vec3 coarseSample(IncidentCube cube,SurfaceBsdf b,vec3 wi,float pdf){
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return vec3(0);
     vec3 pos=max(wi,vec3(0)),neg=min(wi,vec3(0));
     vec3 incoming=cube.positive*(pos*pos)+cube.negative*(neg*neg);
     return incoming*reflected(b,wi)/pdf;
 }
 
-void trainIncidentCube(uint dst,uint src,Diffuse b,vec3 direction,float pdf,vec3 value,
+void trainIncidentCube(uint dst,uint src,SurfaceBsdf b,vec3 direction,float pdf,vec3 value,
                        vec4 moments,float coarse,float full){
     float decay=src==0u?0.:exp2(-float(camera.seed-spatial[src+2u])/16.);
     vec3 response=reflected(b,direction);
@@ -54,7 +54,7 @@ void trainIncidentCube(uint dst,uint src,Diffuse b,vec3 direction,float pdf,vec3
 // Estimate E[F] as E[F - a G] + a E[G]. The paired term follows the
 // actual BSDF/guide proposal. The independent, inexpensive integral uses
 // cosine samples. Both evaluate exactly the same G from the previous bank.
-vec3 twoLevelCorrection(uint src,uint dst,Diffuse b,vec3 direction,float pdf,vec3 value,
+vec3 twoLevelCorrection(uint src,uint dst,SurfaceBsdf b,vec3 direction,float pdf,vec3 value,
                         vec3 full,uint seed){
     vec4 moments=vec4(0);
     IncidentCube cube;

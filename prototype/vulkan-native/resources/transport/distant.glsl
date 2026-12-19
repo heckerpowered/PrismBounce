@@ -3,7 +3,7 @@
 // solve those same constraints at the new surface, including visibility.
 const uint DISK_TAG=0x80000000u, SKY_SEED=0x0fffffffu;
 
-vec3 resampleDistantSurface(CameraRay ray,Diffuse b,PathWeight throughput,ivec2 sources,uint stream){
+vec3 resampleDistantSurface(CameraRay ray,SurfaceBsdf b,PathWeight throughput,ivec2 sources,uint stream){
     if(camera.skyScale<=0.)return vec3(0);
     vec3 p=surfaceOrigin(ray.surface);
     uint count=material[glassTable()];

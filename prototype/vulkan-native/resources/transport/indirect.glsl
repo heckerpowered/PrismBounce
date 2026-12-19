@@ -31,18 +31,18 @@ uvec2 legSeeds(uint seed){
 }
 uint indirectSeed(uint stream){return hash(stream^0x194abd21u);}
 
-PathState initialPath(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf){
+PathState initialPath(CameraRay ray,SurfaceBsdf b,uvec2 seeds,vec3 wi,float pdf){
     vec3 p=surfaceOrigin(ray.surface);
     RayCone cone=cameraCone();
     advanceCone(cone,length(p-ray.origin));
-    scatterCone(cone,b.roughness);
+    scatterCone(cone,b,wi);
     PathWeight weight=initialWeight(seeds.y);
     scatterWeight(weight,b,wi);
     weight.beta/=pdf;
     return PathState(p,wi,b.n,pdf,cone,weight,vec3(0),vec3(0),vec3(0));
 }
 #ifdef PRISM_WAVE
-PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds);
+PathCandidate queuedLeg(CameraRay ray,SurfaceBsdf b,uvec2 seeds);
 #endif
 vec3 reflectedIncident(vec3 value,vec3 added,vec3 beta){
 #if defined(PRISM_GI) && !defined(PRISM_SPECTRAL)
@@ -54,7 +54,7 @@ vec3 reflectedIncident(vec3 value,vec3 added,vec3 beta){
     return vec3(-1);
 }
 
-PathCandidate evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,bool hit,Hit next,vec3 incident){
+PathCandidate evaluateLeg(CameraRay ray,SurfaceBsdf b,uvec2 seeds,vec3 wi,float pdf,bool hit,Hit next,vec3 incident){
     vec3 p=surfaceOrigin(ray.surface);
     PathCandidate leg=PathCandidate(seeds,vec3(0),wi,vec3(0),vec3(0),pdf,0u,vec2(0),vec3(-1),false);
     if(pdf<=1.e-9 || dot(wi,b.n)<=0.)return leg;
@@ -80,7 +80,7 @@ PathCandidate evaluateLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi,float pdf,
     return leg;
 }
 
-PathCandidate sampleLeg(CameraRay ray,Diffuse b,uvec2 seeds,vec3 wi){
+PathCandidate sampleLeg(CameraRay ray,SurfaceBsdf b,uvec2 seeds,vec3 wi){
     vec3 p=surfaceOrigin(ray.surface);
     float pdf=continuationPdf(p,b,wi);
     Hit next;
@@ -105,7 +105,7 @@ bool firstIntersection(ivec2 pixel,vec3 origin,vec3 direction,out Hit hit){
 }
 
 #ifndef PRISM_WAVE
-PathCandidate initialLegSample(CameraRay ray,Diffuse b,uvec2 seeds){
+PathCandidate initialLegSample(CameraRay ray,SurfaceBsdf b,uvec2 seeds){
     vec3 p=surfaceOrigin(ray.surface);
     vec3 wi=continuationSample(p,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(p,b,wi);
@@ -117,14 +117,14 @@ PathCandidate initialLegSample(CameraRay ray,Diffuse b,uvec2 seeds){
 
 // Conditional candidates have the same prefix and therefore the same first
 // intersection. Only the new suffix and its wavelength packet are replayed.
-PathCandidate replaySuffix(CameraRay ray,Diffuse b,PathCandidate prefix,uint suffix){
+PathCandidate replaySuffix(CameraRay ray,SurfaceBsdf b,PathCandidate prefix,uint suffix){
     uvec2 seeds=uvec2(prefix.seeds.x,suffix);
     if(prefix.triangle==0xffffffffu)return sampleLeg(ray,b,seeds,prefix.direction);
     Hit h;
     if(prefix.triangle!=0u)h=decodeTriangle(prefix.triangle-1u,prefix.bary,prefix.direction);
     return evaluateLeg(ray,b,seeds,prefix.direction,prefix.pdf,prefix.triangle!=0u,h,vec3(-1));
 }
-PathCandidate replayLeg(CameraRay ray,Diffuse b,uvec2 seeds){
+PathCandidate replayLeg(CameraRay ray,SurfaceBsdf b,uvec2 seeds){
     return sampleLeg(ray,b,seeds,continuationSample(surfaceOrigin(ray.surface),b,unitSquare16(seeds.x)));
 }
 TransportReservoir initialLeg(PathCandidate leg){
@@ -150,7 +150,7 @@ vec3 finishLeg(TransportReservoir r){return r.selected.value*(r.total/(r.mass*r.
 PathCandidate emitterLeg(uvec2 seeds,vec3 estimate){
     return PathCandidate(seeds,estimate,vec3(0),vec3(0),vec3(0),0.,0u,vec2(0),vec3(-1),true);
 }
-PathCandidate replayTransport(CameraRay ray,Diffuse b,uvec2 seeds,bool direct){
+PathCandidate replayTransport(CameraRay ray,SurfaceBsdf b,uvec2 seeds,bool direct){
 #ifdef PRISM_JOINT_PT
     if(direct){
         DirectReservoir r;
@@ -160,7 +160,7 @@ PathCandidate replayTransport(CameraRay ray,Diffuse b,uvec2 seeds,bool direct){
     return replayLeg(ray,b,seeds);
 }
 
-void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 record,
+void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,SurfaceBsdf b,uvec4 record,
                     bool suffixOnly,PathCandidate prefix,uint newOrigin,inout uint rng){
     uint age=(record.w>>28u)&7u,ancestor=record.w&ORIGIN_MASK;
     if(record.z==0u || age>=7u)return;
@@ -179,7 +179,7 @@ void mergeReplayLeg(inout TransportReservoir r,CameraRay ray,Diffuse b,uvec4 rec
         r.ancestor=origin;
 }
 
-vec3 mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,inout uint rng){
+vec3 mutatePath(inout TransportReservoir r,CameraRay ray,SurfaceBsdf b,bool joint,inout uint rng){
     vec3 current=finishLeg(r);
 #ifdef PRISM_MCMC
     // Every move has an equally likely reverse, including switching the
@@ -221,16 +221,26 @@ vec3 mutatePath(inout TransportReservoir r,CameraRay ray,Diffuse b,bool joint,in
 #endif
 }
 
+// A shared edge must be above both normals even at the old receiver,
+// whose UV and shading frame are no longer available. For a unit ray,
+// dot(wi, center) - radius bounds both cosines from below. Keep the
+// existing one-word record. The .02 grazing margin covers SNORM8 rounding.
+uint receiverSupport(SurfaceBsdf b){
+    vec3 center=.5*(b.n+b.shadingNormal);
+    return packSnorm4x8(vec4(center,.5*length(b.n-b.shadingNormal)));
+}
+
 #ifdef PRISM_GI
 // Project one solid-angle sample onto the other receiver. Reject grazing,
 // overly concentrated or subpixel footprints symmetrically in both directions.
 const int knownVisible=-1;
-bool reconnectible(vec3 origin,vec3 n,vec3 endpoint,vec3 endpointNormal,float footprint,int query){
+bool reconnectible(vec3 origin,uint receiver,vec3 endpoint,vec3 endpointNormal,float footprint,int query){
     vec3 d=endpoint-origin;
     float d2=dot(d,d);
     if(d2<1.e-8)return false;
     vec3 wi=d*inversesqrt(d2);
-    if(dot(wi,n)<.02 || -dot(wi,endpointNormal)<.02)return false;
+    vec4 support=unpackSnorm4x8(receiver);
+    if(dot(wi,support.xyz)<.02+support.w || -dot(wi,endpointNormal)<.02)return false;
     if(d2<footprint*footprint)return false;
     if(query==knownVisible)return true;
     vec3 delta=offsetPlane(endpoint,endpointNormal,1.)-origin;
@@ -260,8 +270,9 @@ bool coveredAtSource(PathCandidate fresh,int query){
     return true;
 }
 
-vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout uint rng){
+vec3 resampleGI(CameraRay ray,SurfaceBsdf b,PathCandidate fresh,ivec2 sources,inout uint rng){
     vec3 origin=surfaceOrigin(ray.surface);
+    uint receiver=receiverSupport(b);
     float footprint=cameraCone().spread*distance(origin,ray.origin);
     TransportReservoir result=initialLeg(fresh);
     float canonical=1.,groups=1.;
@@ -296,22 +307,22 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
             secondary=historyRecords[src+1];
             meta=historyRecords[src+2];
         }
-        vec3 oldNormal=decodeNormal(secondary.x);
+        uint previousReceiver=secondary.x;
         if(meta.x==0u || meta.y>=6u)continue;
         float minDiameter=max(footprint,oldOrigin.w);
         // Pairwise balance. Both leaders have already tested the same two
         // cross edges. All other receivers must test their own connections.
         if(!paired)sharedPath=fresh.triangle-1u<PRISM_MESH_WORD(2u) &&
-            reconnectible(origin,b.n,fresh.endpoint,fresh.normal,minDiameter,knownVisible) &&
+            reconnectible(origin,receiver,fresh.endpoint,fresh.normal,minDiameter,knownVisible) &&
             coveredAtSource(fresh,sourceQuery) &&
-            reconnectible(oldOrigin.xyz,oldNormal,fresh.endpoint,fresh.normal,minDiameter,sourceQuery);
+            reconnectible(oldOrigin.xyz,previousReceiver,fresh.endpoint,fresh.normal,minDiameter,sourceQuery);
         groups+=1.;
         canonical+=sharedPath?.5:1.;
         if(endpoint.w-1u>=PRISM_MESH_WORD(2u))continue;
         vec2 bary=uintBitsToFloat(endpoint.xy);
         vec3 point=trianglePoint(endpoint.w-1u,bary),normal=decodeNormal(endpoint.z);
-        if(!paired)canShift=reconnectible(origin,b.n,point,normal,minDiameter,cameraRay) &&
-            reconnectible(oldOrigin.xyz,oldNormal,point,normal,minDiameter,knownVisible);
+        if(!paired)canShift=reconnectible(origin,receiver,point,normal,minDiameter,cameraRay) &&
+            reconnectible(oldOrigin.xyz,previousReceiver,point,normal,minDiameter,knownVisible);
         if(!canShift)continue;
         vec3 wi=normalize(point-origin);
         Hit hit=decodeTriangle(endpoint.w-1u,bary,wi);
@@ -322,7 +333,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         // directions and refresh frequently. Re-evaluate all emissive MIS.
         vec4 cached=vec4(unpackHalf2x16(meta.z),unpackHalf2x16(meta.w));
         float alignment=dot(wi,normalize(point-oldOrigin.xyz));
-        bool compatible=materialRoughness(hit.id)==0. || (alignment>.995 && meta.y<2u);
+        bool compatible=!hasPbr(hit.id) && (materialRoughness(hit.id)==0. || (alignment>.995 && meta.y<2u));
         if(cached.w>0. && compatible && PRISM_EMITTER_WORD(11u+4u*hit.id)==0u)incident=cached.rgb;
 #endif
         PathCandidate shifted=evaluateLeg(ray,b,secondary.zw,wi,continuationPdf(origin,b,wi),true,hit,incident);
@@ -338,7 +349,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
         historyRecords[at+3]=floatBitsToUint(vec4(origin,footprint));
         PathCandidate chosen=result.selected;
         historyRecords[at]=uvec4(floatBitsToUint(chosen.bary),encodeNormal(chosen.normal),chosen.triangle);
-        historyRecords[at+1]=uvec4(encodeNormal(b.n),floatBitsToUint(chosen.pdf),chosen.seeds);
+        historyRecords[at+1]=uvec4(receiver,floatBitsToUint(chosen.pdf),chosen.seeds);
         historyRecords[at+2]=uvec4(floatBitsToUint(result.total/(result.mass*result.target)),result.age,
             packHalf2x16(chosen.incident.xy),packHalf2x16(vec2(chosen.incident.z,float(chosen.incident.x>=0.))));
     }
@@ -347,7 +358,7 @@ vec3 resampleGI(CameraRay ray,Diffuse b,PathCandidate fresh,ivec2 sources,inout 
 
 #endif
 
-vec3 resampledLighting(CameraRay ray,Diffuse b,ivec2 sources,uint stream){
+vec3 resampledLighting(CameraRay ray,SurfaceBsdf b,ivec2 sources,uint stream){
     uint seed=indirectSeed(stream),rng=hash(seed^0x71422536u);
     uvec2 seeds=legSeeds(seed),lightSeeds=uvec2(hash(stream^0x9f4dff5u),stream);
     vec3 p=surfaceOrigin(ray.surface);

@@ -13,22 +13,23 @@ void main(){
     Hit primary;
     if(!trace(camera.eyeFov.xyz,direction,sceneRayLimit(camera.eyeFov.xyz),primary))return;
     vec3 p=surfaceOrigin(primary);
-    Diffuse first=Diffuse(primary.normal,-direction,primary.surface.albedo*.86,materialRoughness(primary.id));
-    direction=sampleDiffuse(first,sobol(rng,0xf109ca31u).xy);
+    RayCone cone=cameraCone();
+    advanceCone(cone,length(p-camera.eyeFov.xyz));
+    SurfaceBsdf first=surfaceBsdf(primary,direction,cone);
+    direction=sampleBsdf(first,sobol(rng,0xf109ca31u).xy);
+    if(bsdfPdf(first,direction)<=0.)return;
 
     SharcParameters params=prismSharcParameters();
     SharcState state;
     SharcInit(state);
-    RayCone cone=cameraCone();
-    advanceCone(cone,length(p-camera.eyeFov.xyz));
-    scatterCone(cone,first.roughness);
+    scatterCone(cone,first,direction);
     Hit h;
     if(!trace(p,direction,sceneRayLimit(p),h) || !prismSharcEligible(params,h,p))return;
     for(int depth=0;depth<5;depth++){
         bool cacheable=prismSharcEligible(params,h,p);
         bool continuation=depth<4 && cacheable;
         advanceCone(cone,distance(p,h.point));
-        Diffuse bsdf=Diffuse(h.normal,-direction,surfaceColor(h,direction,cone),materialRoughness(h.id));
+        SurfaceBsdf bsdf=surfaceBsdf(h,direction,cone);
         p=surfaceOrigin(h);
         vec3 wi,diskDir=sampleCelestialDisk(rng);
         vec3 diskLight=distantLight(p,diskDir,true,rng,wi);
@@ -47,8 +48,8 @@ void main(){
         vec3 beta=vec3(0);
         bool found=false;
         if(continuation){
-            direction=sampleDiffuse(bsdf,sobol(rng,0x397ad179u).xy);
-            float pdf=diffusePdf(bsdf,direction);
+            direction=sampleBsdf(bsdf,sobol(rng,0x397ad179u).xy);
+            float pdf=bsdfPdf(bsdf,direction);
             if(pdf>0.){
                 beta=reflected(bsdf,direction)/pdf;
                 found=trace(p,direction,sceneRayLimit(p),next);
@@ -76,7 +77,7 @@ void main(){
         if(!SharcUpdateHit(params,state,SharcHitData(h.point,h.normal),light,0.))return;
         if(!found)return;
         SharcSetThroughput(state,beta);
-        scatterCone(cone,bsdf.roughness);
+        scatterCone(cone,bsdf,direction);
         h=next;
     }
 }

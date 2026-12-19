@@ -6,7 +6,6 @@
 #endif
 const float invPi=.3183098861837907;
 const float twoPi=6.283185307179586;
-struct Diffuse { vec3 n,wo,rho; float roughness; };
 
 float directionalLoss(float mu,float r){
     float t=1.-clamp(mu,0.,1.);
@@ -15,8 +14,8 @@ float directionalLoss(float mu,float r){
 }
 
 // Returns f * |n.wi|. Both wo and wi point away from the surface.
-vec4 diffuseResponse(Diffuse b,vec3 wi,vec4 rho){
-    float ci=max(0.,dot(wi,b.n)),co=max(0.,dot(b.wo,b.n));
+vec4 diffuseResponse(SurfaceBsdf b,vec3 wi,vec4 rho){
+    float ci=max(0.,dot(wi,b.shadingNormal)),co=max(0.,dot(b.wo,b.shadingNormal));
     vec4 lambert=rho*(invPi*ci);
 #ifdef PRISM_EON
     float r=b.roughness;
@@ -32,42 +31,18 @@ vec4 diffuseResponse(Diffuse b,vec3 wi,vec4 rho){
 #endif
 }
 
-vec3 reflected(Diffuse b,vec3 wi){
-    return diffuseResponse(b,wi,vec4(b.rho,0)).xyz;
-}
-
-void scatterWeight(inout PathWeight w,Diffuse b,vec3 wi){
-#ifdef PRISM_SPECTRAL
-    // Upsample material reflectance before the nonlinear multiple scattering
-    // term. Angular factors and sampling densities are wavelength independent.
-    w.beta*=diffuseResponse(b,wi,upsample(b.rho,w.hero));
-#else
-    w.beta.rgb*=reflected(b,wi);
-#endif
-}
-
-vec3 illuminate(PathWeight w,Diffuse b,vec3 wi,vec3 incident){
-#if SHARC_UPDATE || defined(PASS_VISIBILITY)
-    // Both training targets and the temporal-gradient pilot are RGB.
-    return reflected(b,wi)*incident;
-#else
-    scatterWeight(w,b,wi);
-    return contribution(w,incident);
-#endif
-}
-
 #ifdef PRISM_CLTC
 struct Lobe { mat3 frame,warp; float diskScale,uniformPart; };
-Lobe fittedLobe(Diffuse b){
-    float r=b.roughness,mu=clamp(dot(b.n,b.wo),0.,1.);
-    vec3 t=b.wo-b.n*mu;
-    t=dot(t,t)>1.e-9?normalize(t):tangentFrame(b.n)[0];
+Lobe fittedLobe(SurfaceBsdf b){
+    float r=b.roughness,mu=clamp(dot(b.shadingNormal,b.wo),0.,1.);
+    vec3 t=b.wo-b.shadingNormal*mu;
+    t=dot(t,t)>1.e-9?normalize(t):tangentFrame(b.shadingNormal)[0];
     float a=1.+r*(.303392+mu*(-.518982+.111709*mu)+r*(-.276266+.335918*mu));
     float shift=r*(-1.16407+1.15859*mu+r*(.150815-.150105*mu))/(mu*mu*mu-1.43545);
     float c=1.+r*(.20013+mu*(-.506373+.261777*mu));
     float d=r*(.540852+mu*(-1.01625+.475392*mu))/(mu*(mu+.0725628)-1.0743);
     float defensive=pow(r,.1)*(.162925+mu*(-.372058+mu*(.538233-.290822*mu)));
-    return Lobe(mat3(t,cross(b.n,t),b.n),mat3(a,0,d, 0,c,0, shift,0,1),inversesqrt(1.+d*d),defensive);
+    return Lobe(mat3(t,cross(b.shadingNormal,t),b.shadingNormal),mat3(a,0,d, 0,c,0, shift,0,1),inversesqrt(1.+d*d),defensive);
 }
 
 float lobeDensity(Lobe l,vec3 wi){
@@ -81,13 +56,13 @@ float lobeDensity(Lobe l,vec3 wi){
 }
 #endif
 
-float diffusePdf(Diffuse b,vec3 wi){
+float diffusePdf(SurfaceBsdf b,vec3 wi){
 #ifdef PRISM_CLTC
     if(b.roughness>0.)return lobeDensity(fittedLobe(b),wi);
 #endif
-    return max(dot(wi,b.n),0.)*invPi;
+    return max(dot(wi,b.shadingNormal),0.)*invPi;
 }
-vec3 sampleDiffuse(Diffuse b,vec2 u){
+vec3 sampleDiffuse(SurfaceBsdf b,vec2 u){
 #ifdef PRISM_CLTC
     if(b.roughness>0.){
         Lobe l=fittedLobe(b);
@@ -106,5 +81,5 @@ vec3 sampleDiffuse(Diffuse b,vec2 u){
         return normalize(l.frame*(l.warp*v));
     }
 #endif
-    return cosineRay(b.n,u);
+    return cosineRay(b.shadingNormal,u);
 }

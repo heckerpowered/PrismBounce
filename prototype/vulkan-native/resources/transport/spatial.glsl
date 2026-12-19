@@ -12,8 +12,8 @@ void spatialPass(){
     vec3 p=surfaceOrigin(ray.surface);
     RayCone cone=cameraCone();
     advanceCone(cone,distance(ray.origin,ray.surface.point));
-    Diffuse b=Diffuse(ray.surface.normal,-ray.direction,surfaceColor(ray.surface,ray.direction,cone),
-                      materialRoughness(ray.surface.id));
+    SurfaceBsdf b=surfaceBsdf(ray.surface,ray.direction,cone);
+    uint receiver=receiverSupport(b);
     uint stream=primaryStream(pixel);
     uvec2 lightSeeds=uvec2(hash(stream^0x9f4dff5u),stream);
     DirectReservoir direct;
@@ -35,14 +35,17 @@ void spatialPass(){
         if(hit.id!=0xffffffffu && spatialPartner(ray)>=0){
             CameraRay other=visibleRay(pairedTile(tile)*tileWidth());
             vec3 q=surfaceOrigin(other.surface);
+            RayCone otherCone=cameraCone();
+            advanceCone(otherCone,distance(other.origin,other.surface.point));
+            SurfaceBsdf neighbor=surfaceBsdf(other.surface,other.direction,otherCone);
             float diameter=cameraCone().spread*max(distance(p,ray.origin),distance(q,other.origin));
-            sharedEdge=reconnectible(p,b.n,hit.point,hit.normal,diameter,knownVisible) &&
-                       reconnectible(q,other.surface.normal,hit.point,hit.normal,diameter,cameraRay);
+            sharedEdge=reconnectible(p,receiver,hit.point,hit.normal,diameter,knownVisible) &&
+                       reconnectible(q,receiverSupport(neighbor),hit.point,hit.normal,diameter,cameraRay);
         }
 #endif
     }
     historyRecords[at+CURRENT_END]=endpoint;
-    historyRecords[at+CURRENT_PREFIX]=uvec4(encodeNormal(b.n),floatBitsToUint(pdf),seeds);
+    historyRecords[at+CURRENT_PREFIX]=uvec4(receiver,floatBitsToUint(pdf),seeds);
     historyRecords[at+CURRENT_META]=uvec4(direct.planes,uint(direct.count),uint(sharedEdge));
 
     // Resample in primary sample space using an inexpensive suffix proxy.

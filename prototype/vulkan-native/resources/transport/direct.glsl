@@ -11,7 +11,7 @@ DirectReservoir emptyDirect(){
     return DirectReservoir(uvec3(0),uvec2(0),vec3(0),1.,0.,0.,0u);
 }
 
-vec3 evaluateConnection(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint light,uvec2 planes){
+vec3 evaluateConnection(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,EmitterPoint light,uvec2 planes){
     if(!any(greaterThan(light.radiance,vec3(0))))return vec3(0);
     vec3 wi=light.p-p;
     float d=length(wi);
@@ -30,7 +30,7 @@ vec3 evaluateConnection(PathWeight throughput,vec3 p,Diffuse bsdf,EmitterPoint l
     float weight=prismEmitterPowerWeight(density,continuationPdf(p,bsdf,wi));
     return illuminate(throughput,bsdf,wi,light.radiance)*(areaToSolidAngle*airTransmittance(p,wi,d)*weight);
 }
-void offerDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,EmitterPoint light,float inverseDensity,
+void offerDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,SurfaceBsdf b,EmitterPoint light,float inverseDensity,
                  uvec2 planes,float count,uint age,bool propose,inout uint rng){
     r.count+=count;
     uint planeCount=material[glassTable()];
@@ -53,7 +53,7 @@ void offerDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,
         r.age=age;
     }
 }
-void updateDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uvec4 record,uvec2 planes,float count,uint age,
+void updateDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,SurfaceBsdf b,uvec4 record,uvec2 planes,float count,uint age,
                   bool propose,inout uint rng){
     if(record.w==0u){
         r.count+=count;
@@ -69,7 +69,7 @@ uvec4 encodeDirect(DirectReservoir r){
 uvec4 encodePartition(DirectReservoir r){
     return uvec4(r.planes,min(8u,uint(r.count)),r.age);
 }
-void reuseDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uvec4 endpoint,uvec4 meta,bool temporal,inout uint rng){
+void reuseDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,SurfaceBsdf b,uvec4 endpoint,uvec4 meta,bool temporal,inout uint rng){
     if(meta.z==0u || meta.w>=12u)return;
     bool resamplePlanes=false;
 #ifndef PRISM_SMS
@@ -86,7 +86,7 @@ void reuseDirect(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,
 vec3 finishDirect(DirectReservoir r){
     return r.estimate*(r.sum/(r.target*max(1.,r.count)));
 }
-void insertEmitter(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse b,uint seed,inout uint rng){
+void insertEmitter(inout DirectReservoir r,PathWeight throughput,vec3 p,SurfaceBsdf b,uint seed,inout uint rng){
     EmitterPoint light;
     if(!sampleEmitterPoint(p,b.n,sobol(seed,0xdc35be3du),light)){
         r.count+=1.;
@@ -97,7 +97,7 @@ void insertEmitter(inout DirectReservoir r,PathWeight throughput,vec3 p,Diffuse 
 
 // The first DI proposal is also the direct stratum of the joint PT stream.
 // It must be replayable before any receiver- or history-dependent selections.
-vec3 directStratum(vec3 p,Diffuse b,uvec2 seeds,out DirectReservoir r){
+vec3 directStratum(vec3 p,SurfaceBsdf b,uvec2 seeds,out DirectReservoir r){
     r=emptyDirect();
     if(PRISM_EMITTER_WORD(3u)==0u)return vec3(0);
     uint rng=hash(seeds.y^0x250e273bu);
@@ -105,7 +105,7 @@ vec3 directStratum(vec3 p,Diffuse b,uvec2 seeds,out DirectReservoir r){
     return finishDirect(r);
 }
 
-vec3 resampleDirect(CameraRay ray,Diffuse b,ivec2 sources,uvec2 seeds,out DirectReservoir r,out vec3 fresh){
+vec3 resampleDirect(CameraRay ray,SurfaceBsdf b,ivec2 sources,uvec2 seeds,out DirectReservoir r,out vec3 fresh){
     vec3 p=surfaceOrigin(ray.surface);
 #ifdef PRISM_SPATIAL
     if(canUseLeader(ray.pixel)){

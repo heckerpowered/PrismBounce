@@ -114,7 +114,7 @@ CameraRay waveCamera(CameraRay pinhole,out float correction){
     return pinhole;
 #endif
 }
-PathCandidate queuedLeg(CameraRay ray,Diffuse b,uvec2 seeds){
+PathCandidate queuedLeg(CameraRay ray,SurfaceBsdf b,uvec2 seeds){
     vec3 p=surfaceOrigin(ray.surface);
     vec3 wi=continuationSample(p,b,unitSquare16(seeds.x));
     uint at=waveAddress(waveJob(ray.pixel));
@@ -144,7 +144,7 @@ uint directionBin(vec3 d){
 }
 uint materialBin(Hit h){
 #ifdef PRISM_SPECIALIZE
-    if(h.id!=0xffffffffu && PRISM_EMITTER_WORD(11u+4u*h.id)==0u)
+    if(h.id!=0xffffffffu && !hasPbr(h.id) && PRISM_EMITTER_WORD(11u+4u*h.id)==0u)
         return materialRoughness(h.id)==0.?1u:2u;
 #endif
     return 0u;
@@ -223,7 +223,7 @@ bool startPath(ivec2 p,uint job,out uint bucket){
     vec3 origin=surfaceOrigin(h);
     RayCone cone=cameraCone();
     advanceCone(cone,distance(h.point,ray.origin));
-    Diffuse b=Diffuse(h.normal,-ray.direction,surfaceColor(h,ray.direction,cone),materialRoughness(h.id));
+    SurfaceBsdf b=surfaceBsdf(h,ray.direction,cone);
     uvec2 seeds=legSeeds(indirectSeed(stream));
     vec3 wi=continuationSample(origin,b,unitSquare16(seeds.x));
     float pdf=continuationPdf(origin,b,wi);
