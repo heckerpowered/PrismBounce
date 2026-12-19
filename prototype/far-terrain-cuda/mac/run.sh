@@ -30,7 +30,12 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 PY
 cd "$work"
 cp_arg="$work/classes:$work/server.jar:$work/lib/*"
-"$javac" -cp "$cp_arg" -d classes "$upstream"/oracle/src/main/java/mccuda/oracle/*.java "$here/DensityReference.java"
+"$javac" -cp "$cp_arg" -d classes "$upstream"/oracle/src/main/java/mccuda/oracle/*.java
+: "${KOTLIN_HOME:?Set KOTLIN_HOME to a Kotlin compiler distribution with JVM 25 support}"
+libraries=$(printf ':%s' "$work"/lib/*.jar)
+"$KOTLIN_HOME/bin/kotlinc" -jvm-target 25 -Xno-param-assertions -Xno-call-assertions \
+    -cp "$work/classes:$work/server.jar$libraries" -include-runtime -no-reflect \
+    -d "$work/density-reference.jar" "$here/DensityReference.kt"
 "$java" --enable-native-access=ALL-UNNAMED -cp "$cp_arg" mccuda.oracle.Main export-ir --data "$work/data"
 data="$work/data/gamedata/26.3"
 "$py" "$here/../generate.py" "$upstream/cuda/codegen" "$data/overworld_ir.json" "$data/overworld_terrain.json" \
@@ -41,7 +46,7 @@ xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fblocks -Igenerated -I"$upstream
 xcrun clang++ -std=c++20 -O2 "$here/project.cpp" -o project
 for region in a b; do
     if [[ $region == a ]]; then x=0; z=100352; else x=-1024; z=-1024; fi
-    "$java" -Xmx2g --enable-native-access=ALL-UNNAMED -cp "$cp_arg" mccuda.oracle.DensityReference \
+    "$java" -Xmx2g --enable-native-access=ALL-UNNAMED -cp "$work/density-reference.jar:$cp_arg" mccuda.oracle.DensityReference \
         123456789 "$x" "$z" 1024 "ref-$region.mask"
     for pitch in 1 2 4 8 16 32; do
         ./mac_proxy "$data/overworld_ir.json" "$here/proxy.cl" 123456789 "$x" "$z" 1024 "$pitch" \

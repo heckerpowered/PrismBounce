@@ -2,11 +2,11 @@ from pathlib import Path
 import numpy as np
 import sys
 base,candidate=map(Path,sys.argv[1:])
-for fn in ("src/RrDisplay.java","src/BloomSettings.java","src/BloomOptions.java","resources/bloom/bloom_resize.comp"):
+for fn in ("src/RrDisplay.kt","src/BloomSettings.kt","src/BloomOptions.kt","resources/bloom/bloom_resize.comp"):
     assert (base/fn).read_bytes()==(candidate/fn).read_bytes()
 def standard(infile):
-    return infile.read_text(encoding="utf-8").split("private void standard()",1)[1].split("private void convolution",1)[0]
-assert standard(base/"src/NativeBloom.java")==standard(candidate/"src/NativeBloom.java")
+    return infile.read_text(encoding="utf-8").split("private fun standard()",1)[1].split("private fun convolution",1)[0]
+assert standard(base/"src/NativeBloom.kt")==standard(candidate/"src/NativeBloom.kt")
 R=30
 for n,w,h in [(1024,640,480),(1024,960,540),(1024,540,960),(2048,1920,1080),(2048,1988,900)]:
     y,x=np.ogrid[-R:R+1,-R:R+1]

@@ -48,8 +48,8 @@ assert min(g*c for c in rgb)>0 and max(g*c for c in rgb)>1
 # Flat Bloom kernels use local_size_x=128; the exposure image kernels use 8x8.
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-source=(root/'src/NativeBloom.java').read_text()
-planner=source.split('private void localExposure(){',1)[1].split('private void standard(){',1)[0]
+source=(root/'src/NativeBloom.kt').read_text()
+planner=source.split('private fun localExposure() {',1)[1].split('private fun standard() {',1)[0]
 assert 'addFlat(' not in planner
 assert planner.count('tiles(')==10
 for name in ('meter','blur_setup','blur','apply'):

@@ -19,6 +19,7 @@
     "fabricloader": "*",
     "minecraft": "26.3",
     "java": ">=25",
+    "fabric-language-kotlin": "*",
     "mc-dlss": "*",
     "fabric-command-api-v2": "*"
   }

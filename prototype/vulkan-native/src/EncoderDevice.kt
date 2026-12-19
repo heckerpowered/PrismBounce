@@ -1,0 +1,10 @@
+package prism.primary.mixin
+
+import com.mojang.renderpearl.backend.vulkan.*
+import org.spongepowered.asm.mixin.Mixin
+import org.spongepowered.asm.mixin.gen.Accessor
+
+@Mixin(VulkanCommandEncoder::class)
+interface EncoderDevice {
+    @Accessor("device") fun prismPrefixDevice(): VulkanDevice
+}
