@@ -44,7 +44,10 @@ layout(push_constant) uniform CameraData {
 #else
     uint jitter;
 #endif
-    float cloudBase; float drift; uint seed; float skyScale;
+    float cloudBase;
+    float drift;
+    uint seed;
+    float skyScale;
     int historyState; // -1 disabled, otherwise write bank in bit 0 and prior bank valid in bit 1
     int restirMode;   // -1 fog, 0 independent, 1/2 scene, 3/4 DI, 4 + tile width combined
 } camera;
@@ -1980,128 +1983,145 @@ void main(){feedbackPass();}
 #elif defined(PASS_TRAIN)
 void main(){trainPass();}
 #else
-void main(){
+void main() {
 #if defined(PRISM_SWIZZLE_WIDTH) && PRISM_SWIZZLE_WIDTH > 0
-    uint stripWidth=uint(PRISM_SWIZZLE_WIDTH);
-    uint rows=gl_NumWorkGroups.y;
-    uint linearGroup=gl_WorkGroupID.y*gl_NumWorkGroups.x+gl_WorkGroupID.x;
-    uint firstColumn=(linearGroup/(stripWidth*rows))*stripWidth;
-    uint actualWidth=min(stripWidth,gl_NumWorkGroups.x-firstColumn);
-    uint groupInStrip=linearGroup-firstColumn*rows;
-    uvec2 logicalGroup=uvec2(firstColumn+groupInStrip%actualWidth,groupInStrip/actualWidth);
-    ivec2 p=ivec2(logicalGroup*gl_WorkGroupSize.xy+gl_LocalInvocationID.xy),size=imageSize(outputImage);
+    uint stripWidth = uint(PRISM_SWIZZLE_WIDTH);
+    uint rows = gl_NumWorkGroups.y;
+    uint linearGroup = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    uint firstColumn = (linearGroup / (stripWidth * rows)) * stripWidth;
+    uint actualWidth = min(stripWidth, gl_NumWorkGroups.x - firstColumn);
+    uint groupInStrip = linearGroup - firstColumn * rows;
+    uvec2 logicalGroup = uvec2(firstColumn + groupInStrip % actualWidth, groupInStrip / actualWidth);
+    ivec2 p = ivec2(logicalGroup * gl_WorkGroupSize.xy + gl_LocalInvocationID.xy),
+          size = imageSize(outputImage);
 #else
 #ifdef PRISM_SER
-    ivec2 p=ivec2(gl_LaunchIDEXT.xy),size=imageSize(outputImage);
+    ivec2 p = ivec2(gl_LaunchIDEXT.xy), size = imageSize(outputImage);
 #else
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=imageSize(outputImage);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = imageSize(outputImage);
 #endif
 #endif
 #ifdef PRISM_WAVE
-    p.y+=int(wave[0]);
+    p.y += int(wave[WAVE_FIRST_ROW]);
 #endif
-    if(any(greaterThanEqual(p,size)))return;
+    if (any(greaterThanEqual(p, size))) return;
 #if defined(PRISM_SER) && defined(PRISM_COMBINED)
     // Delay material and surface reconstruction until after scheduling.
-    uint key=pixels[frameAddress(p)].x;
-    uint materialKey=key>0u && key!=0xffffffffu?PRISM_MESH_WORD(meshTriangle(key-1u)+15u):key;
-    reorderThreadEXT(hash(materialKey)&31u,5u);
+    uint key = pixels[frameAddress(p)].x;
+    uint materialKey = key > 0u && key != 0xffffffffu ? PRISM_MESH_WORD(meshTriangle(key - 1u) + 15u) : key;
+    reorderThreadEXT(hash(materialKey) & 31u, 5u);
 #endif
-    uint samples=camera.samplesAndWitness&255u;
-    int witnessIndex=bitfieldExtract(int(camera.samplesAndWitness),8,8);
-    vec2 offset=(vec2(camera.jitter&65535u,camera.jitter>>16u)+.5)/65536.;
-    vec2 center=(vec2(p)+offset)/vec2(size);
-    vec2 uv0=2*center-1;
-    vec3 d0=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*(uv0.x*camera.forwardAspect.w*camera.right.xyz+uv0.y*camera.up.xyz));
+
+    uint samples = camera.samplesAndWitness & 255u;
+    int witnessIndex = bitfieldExtract(int(camera.samplesAndWitness), 8, 8);
+    vec2 offset = (vec2(camera.jitter & 65535u, camera.jitter >> 16u) + .5) / 65536.;
+
+    vec2 center = (vec2(p) + offset) / vec2(size);
+    vec2 primaryUv = 2 * center - 1;
+    vec3 primaryDirection =
+        normalize(camera.forwardAspect.xyz +
+                  camera.eyeFov.w * (primaryUv.x * camera.forwardAspect.w * camera.right.xyz +
+                                     primaryUv.y * camera.up.xyz));
 #ifdef PRISM_COMBINED
-    CameraRay primary=visibleRay(p);
+    CameraRay primary = visibleRay(p);
 #elif !defined(PRISM_INDEPENDENT) || !defined(PRISM_AREA) || !defined(PRISM_NATIVE_OUTPUT_ONLY)
     // With a sampled lens only the RR guides need a separate pinhole hit.
-    CameraRay primary=cameraSegment(p,d0);
+    CameraRay primary = cameraSegment(p, primaryDirection);
 #endif
 #ifndef PRISM_NATIVE_OUTPUT_ONLY
-    Hit h;
-    vec4 normal=vec4(0,0,0,1);
-    vec3 albedo=vec3(0),specularAlbedo=vec3(0);
-    vec2 motion=vec2(0);
-    float viewDepth=0., reversed=0.;
-    bool valid=false;
-    uint color=0;
-    if(primary.hit) {
-        h=primary.surface;
-        color=h.id;
-        RayCone cone=cameraCone();
-        advanceCone(cone,distance(h.point,camera.eyeFov.xyz));
-        SurfaceBsdf guide=surfaceBsdf(h,primary.direction,cone);
-        albedo=guide.rho;
-        specularAlbedo=guide.f0;
-        normal=vec4(guide.shadingNormal,hasPbr(h.id)?guide.roughness:1.);
-        viewDepth=dot(h.point-camera.eyeFov.xyz,camera.forwardAspect.xyz);
-        float nearZ=camera.right.w, farZ=camera.up.w;
+
+    Hit hit;
+    vec4 normal = vec4(0, 0, 0, 1);
+    vec3 albedo = vec3(0), specularAlbedo = vec3(0);
+    vec2 motionInPixels = vec2(0);
+    float viewDepth = 0., reverseDepth = 0.;
+    bool previousInFront = false;
+    uint color = 0;
+    if (primary.hit) {
+        hit = primary.surface;
+        color = hit.id;
+        RayCone cone = cameraCone();
+        advanceCone(cone, distance(hit.point, camera.eyeFov.xyz));
+        SurfaceBsdf guide = surfaceBsdf(hit, primary.direction, cone);
+        albedo = guide.rho;
+        specularAlbedo = guide.f0;
+        normal = vec4(guide.shadingNormal, hasPbr(hit.id) ? guide.roughness : 1.);
+        viewDepth = dot(hit.point - camera.eyeFov.xyz, camera.forwardAspect.xyz);
+        float nearZ = camera.right.w, farZ = camera.up.w;
         // Keep distant surfaces distinct from sky even beyond the host clip plane.
-        reversed=clamp(nearZ*(farZ/viewDepth-1.)/(farZ-nearZ),1.e-8,1.);
-        vec3 prevDelta=h.point-camera.prevEyeFov.xyz;
-        vec3 side=cross(camera.prevForward,vec3(0,1,0));
-        vec3 prevRight=dot(side,side)>.0000001?normalize(side):camera.right.xyz;
-        vec3 prevUp=cross(prevRight,camera.prevForward);
-        float prevZ=dot(prevDelta,camera.prevForward);
-        valid=prevZ>0.;
-        if(valid){
-            vec2 prevUV=.5+.5*vec2(dot(prevDelta,prevRight)/camera.forwardAspect.w,dot(prevDelta,prevUp))/(prevZ*camera.prevEyeFov.w);
-            motion=(prevUV-center)*size;
+        reverseDepth = clamp(nearZ * (farZ / viewDepth - 1.) / (farZ - nearZ), 1.e-8, 1.);
+
+        vec3 previousDelta = hit.point - camera.prevEyeFov.xyz;
+        vec3 side = cross(camera.prevForward, vec3(0, 1, 0));
+        vec3 prevRight = dot(side, side) > .0000001 ? normalize(side) : camera.right.xyz;
+        vec3 prevUp = cross(prevRight, camera.prevForward);
+        float previousDepth = dot(previousDelta, camera.prevForward);
+        previousInFront = previousDepth > 0.;
+        if (previousInFront) {
+            vec2 previousUv = .5 + .5 *
+                                       vec2(dot(previousDelta, prevRight) / camera.forwardAspect.w,
+                                            dot(previousDelta, prevUp)) /
+                                       (previousDepth * camera.prevEyeFov.w);
+            motionInPixels = (previousUv - center) * size;
         }
     }
-    imageStore(diffuse,p,vec4(albedo,1));
-    imageStore(specular,p,vec4(specularAlbedo,1));
-    imageStore(normalRoughness,p,normal);
-    imageStore(depthReverse,p,vec4(reversed));
-    imageStore(motionPixels,p,vec4(motion,0,0));
-    if(witnessIndex>=0 && witnessIndex<3 && all(equal(p%ivec2(60),ivec2(30)))){
-        int slot=((witnessIndex*144)+(p.y/60)*16+p.x/60)*2;
-        if(slot+1<witness.value.length()){
-            witness.value[slot]=vec4(viewDepth,normal.xyz);
-            witness.value[slot+1]=vec4(motion,valid?1.:0.,float(color));
+
+    // Guide motion points from this pixel to the previous frame, in render pixels.
+    imageStore(diffuse, p, vec4(albedo, 1));
+    imageStore(specular, p, vec4(specularAlbedo, 1));
+    imageStore(normalRoughness, p, normal);
+    imageStore(depthReverse, p, vec4(reverseDepth));
+    imageStore(motionPixels, p, vec4(motionInPixels, 0, 0));
+
+    if (witnessIndex >= 0 && witnessIndex < 3 && all(equal(p % ivec2(60), ivec2(30)))) {
+        int slot = ((witnessIndex * 144) + (p.y / 60) * 16 + p.x / 60) * 2;
+        if (slot + 1 < witness.value.length()) {
+            witness.value[slot] = vec4(viewDepth, normal.xyz);
+            witness.value[slot + 1] = vec4(motionInPixels, previousInFront ? 1. : 0., float(color));
         }
     }
 #endif
-    vec3 sum=vec3(0);
-    uint pixelSeed=hash(uint(p.x+p.y*size.x)+1u);
+
+    vec3 radianceSum = vec3(0);
+    uint pixelSeed = hash(uint(p.x + p.y * size.x) + 1u);
 #ifdef PRISM_COMBINED
-    vec3 linear=renderCombined(primary,pixelSeed,samples);
+    vec3 linear = renderCombined(primary, pixelSeed, samples);
 #else
 #ifndef PRISM_INDEPENDENT
-    if(camera.restirMode>2)beginDirectHistory(primary);
+    if (camera.restirMode > 2) beginDirectHistory(primary);
 #endif
-    for(uint sampleIndex=0u;sampleIndex<samples;sampleIndex++){
-        uint index=(camera.seed-1u)*samples+sampleIndex;
-        uint stream=hash(pixelSeed^hash(index));
+    for (uint sampleIndex = 0u; sampleIndex < samples; sampleIndex++) {
+        uint index = (camera.seed - 1u) * samples + sampleIndex;
+        uint stream = hash(pixelSeed ^ hash(index));
 #if defined(PRISM_INDEPENDENT) && defined(PRISM_AREA)
-        vec2 film=sobol(index,pixelSeed^0x31bc729du).xy;
-        CameraRay ray=lensRay(p,film,sobol(index,pixelSeed^0xd34579aau).xy);
+        vec2 film = sobol(index, pixelSeed ^ 0x31bc729du).xy;
+        CameraRay ray = lensRay(p, film, sobol(index, pixelSeed ^ 0xd34579aau).xy);
 #else
-        CameraRay ray=primary;
-        if(sampleIndex>0u){
-            vec2 uv=2.*((vec2(p)+sobol(index,pixelSeed^0x31bc729du).xy)/vec2(size))-1.;
-            vec3 direction=normalize(camera.forwardAspect.xyz+camera.eyeFov.w*
-                (uv.x*camera.forwardAspect.w*camera.right.xyz+uv.y*camera.up.xyz));
-            ray=cameraSegment(p,direction);
+        CameraRay ray = primary;
+        if (sampleIndex > 0u) {
+            vec2 uv = 2. * ((vec2(p) + sobol(index, pixelSeed ^ 0x31bc729du).xy) / vec2(size)) - 1.;
+            vec3 direction = normalize(
+                camera.forwardAspect.xyz +
+                camera.eyeFov.w * (uv.x * camera.forwardAspect.w * camera.right.xyz + uv.y * camera.up.xyz));
+            ray = cameraSegment(p, direction);
         }
 #endif
 #ifdef PRISM_INDEPENDENT
-        sum+=independentCameraSample(ray,stream,index,pixelSeed);
+        radianceSum += independentCameraSample(ray, stream, index, pixelSeed);
 #else
-        if((camera.restirMode==1 || camera.restirMode==2) && sampleIndex==0u)
-            sum+=resampleScene(ray,stream);
+        if ((camera.restirMode == 1 || camera.restirMode == 2) && sampleIndex == 0u)
+            radianceSum += resampleScene(ray, stream);
         else
-            sum+=tracePath(ray,sampleIndex==0u,stream,index,pixelSeed);
+            radianceSum += tracePath(ray, sampleIndex == 0u, stream, index, pixelSeed);
 #endif
     }
-    vec3 linear=sum/float(samples);
+    vec3 linear = radianceSum / float(samples);
 #endif
-    linear=clamp(linear,vec3(0),vec3(65504));
+
+    linear = clamp(linear, vec3(0), vec3(65504));
 #ifndef PRISM_NATIVE_OUTPUT_ONLY
-    imageStore(hdr,p,vec4(linear,1));
+    imageStore(hdr, p, vec4(linear, 1));
 #endif
-    storeDisplay(p,linear);
+    storeDisplay(p, linear);
 }
 #endif
