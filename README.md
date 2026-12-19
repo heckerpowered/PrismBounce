@@ -1,18 +1,31 @@
 # PrismBounce
 
-Minecraft 路径追踪实验项目。目标是用同一套光传输计算世界、光源和参与介质，只允许二维界面走光栅化。
+PrismBounce is an experimental path tracer for Minecraft Java Edition. The goal is to use a single light transport model for world geometry, light sources, and participating media, with rasterization reserved for the 2D interface.
 
-- `shaderpacks/`：历史 Iris、世界空间与 RR 导引用的 shaderpack 源码，不是严格路径追踪的现用入口。
-- `prototype/vulkan/`：Minecraft Java 26.3 Fabric 的隔离验证代码，含体素路径追踪、原版云图散射、DLSS RR 接口和独立 Compute 降噪。运行原型需要 Vulkan 环境、匹配的 Fabric / Minecraft、LWJGL、mc-dlss 与 NVIDIA 运行库。本仓库不包含第三方运行库，也不包含独立 Gradle 工程。
-- `prototype/vulkan-native/`：单独构建、显式启用的原生区块网格与纹理面光源渲染器，读取外置场景，不改变体素版默认行为。 支持 [Compute Bloom 三档](prototype/vulkan-native/BLOOM.md)，默认关闭。
-- `prototype/late-warp/`：旋转重投影参考和测试，尚未接入游戏送显。
-- `prototype/emissive/`：自发光贴图与状态发光数据的 CPU 参考。
-- `prototype/native-emission/`：从原生区块网格采样纹理面光源。Vulkan 隔离场景已验证屏外灯笼和遮挡；Vulkan 绑定与路径着色接线见该原型的 `vulkan/`；原有体素测试入口仍未替换。
+## Renderers
 
-生产目标：可用时优先 RR，否则走自研降噪；自动回退、实际插帧、完整材质与实时场景尚未验收。实时验收以画面和同帧 GPU 数据为准，不以配置显示为准。
+- [Native Vulkan renderer](prototype/vulkan-native/README.md) — An opt-in renderer for native chunk meshes and textured area lights. It builds separately, loads an external scene, and leaves the voxel renderer's defaults unchanged. The full build offers [three compute bloom modes](prototype/vulkan-native/BLOOM.md). Bloom is off by default.
+- [Voxel renderer](prototype/vulkan/) — An isolated Fabric prototype for Minecraft Java 26.3. It combines voxel path tracing, scattering through the vanilla cloud texture, a DLSS Ray Reconstruction (RR) interface, and a standalone compute denoiser. It requires Vulkan, matching Fabric and Minecraft versions, LWJGL, Fabric Language Kotlin, mc-dlss, and NVIDIA runtimes. The repository includes neither third-party runtimes nor a standalone Gradle project.
+- [Shader packs](shaderpacks/) — Earlier Iris, world-space lighting, and RR guide experiments. The current path tracer runs separately from these packs.
 
-## 快速验证
+## Supporting prototypes
 
-在对应子目录运行 Python 的 `test_*.py`；可用 `glslc` 编译 `prototype/vulkan/resources/` 下的 `*.comp`。
+- [Distant terrain on CUDA](prototype/far-terrain-cuda/README.md) samples the density field of a 26.3 Overworld seed at a spacing determined by screen projection and exports the exposed faces.
+- [Vanilla PBR material library](prototype/native-section/PBR.md) generates normal, roughness, metallic, F0, and emission maps from a local Java 26.3 client. The native path tracer can load the library for existing static scenes.
+- The [native area light prototype](prototype/native-emission/README.md) samples textured emitters on native chunk meshes. Tests in an isolated Vulkan scene verified off-screen lanterns and occlusion. See the [Vulkan integration](prototype/native-emission/vulkan/README.md) for resource bindings and path shading. The original voxel test entry point remains in place.
+- [Emission](prototype/emissive/README.md) provides a CPU reference for emissive textures and block-state emission.
+- [Late warp](prototype/late-warp/README.md) contains a reference implementation and tests for rotational reprojection. Integration with in-game presentation is still pending.
 
-发光模块的测试需要在 Python 环境安装 Pillow。
+## Project status
+
+The production goal is to use RR when available and fall back to the project's own denoiser. Automatic fallback, frame generation, full material coverage, and live scenes still need verification. Assess real-time rendering with captured images and GPU data from the same frames. Configuration flags alone cannot establish what ran.
+
+See [Rendering techniques and sources](TECHNIQUES.md) for implementation status, experiments, planned work, and links to the original papers and documentation.
+
+## Quick checks
+
+Run the Python `test_*.py` files from their respective directories. The emission tests require Pillow. Use `glslc` to compile the `*.comp` shaders in `prototype/vulkan/resources/`.
+
+## License
+
+PrismBounce's own code is available under the [MIT License](LICENSE). See [Third-party notices](THIRD_PARTY_NOTICES.md) for external code, runtimes, and assets.

@@ -1,6 +1,6 @@
 # Vulkan emitter binding
 
-Add the Java helper package to the Java adapter and use
+Compile `NativeEmissionSceneBuffer.kt` with the adapter and use
 `NativeEmissionSceneBuffer.pack(pbm1, mtl1, pbe1, cloudWords).words()` to
 upload the existing terrain SSBO (binding 1). Size from `words.remaining()*4`;
 copy via the existing coherent mapped memory (or staging upload), not via a
@@ -26,6 +26,12 @@ no proposal records (for vanilla fallback set strength 0 and omit
 authored maps), or set all authored strengths to 0. The renderer continues to
 consume the same RNG dimensions in every arm; no camera or world is overridden.
 
-Only pure Java and GLSL sources. Example tests run as:
-`javac -d tmp NativeEmissionSceneBuffer*.java` then
-`java -cp tmp prism.nativeemission.NativeEmissionSceneBufferTest`.
+Run the Java interoperability test with JDK 25 and the Kotlin command-line compiler.
+From this directory on macOS or Linux, run
+
+```sh
+mkdir -p tmp
+"$KOTLIN_HOME/bin/kotlinc" -jvm-target 25 -include-runtime -no-reflect -d tmp/emission.jar NativeEmissionSceneBuffer.kt
+javac --release 25 -cp tmp/emission.jar -d tmp NativeEmissionSceneBufferTest.java
+java -cp tmp:tmp/emission.jar prism.nativeemission.NativeEmissionSceneBufferTest
+```

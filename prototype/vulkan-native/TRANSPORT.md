@@ -48,10 +48,27 @@ portals=1
 portal.0=4 1 5, 2 0 0, 0 3 0
 ```
 
+The optional [26.3 PBR archive](../native-section/PBR.md) supplies a tangent
+normal, roughness, metallic fraction and linear RGB F0 at the albedo footprint.
+Set `-Dprism.pbr=/path/to/library.zip` or store it as `materials.pbr.zip` in
+the scene directory. The explicit path wins. A per-ID roughness replaces the
+texture value. Global roughness applies to unmatched materials. Per-ID
+scattering settings override the archive defaults in blocks.
+
+For matching surfaces the transport shader combines GGX reflection with the
+diffuse substrate. A pure conductor has zero diffuse reflectance. Light MIS,
+replay and continuation use the same mixture density. The geometric normal
+still defines visibility, offsets and conversions between area and solid
+angle. RR receives the mapped normal, roughness, diffuse color and F0.
+The material table gains two words per ID and each matched texel uses two
+words per level. MTL1 sprites shared by different tints reuse a PBR mip chain
+when their cutout policy matches.
+
 Spectral transport is opt-in. Supply an sRGB RGB2Spec model as `srgb.coeff` (little-endian
 SPEC format) or let the loader fit a small 12³ table per dominant channel. The observer
-uses analytic CIE fits with a white-balanced daylight approximation. The material reflectance is reconstructed before applying the EON multiple
-scattering term. Direct emitters, sky, sun, moon and the diffuse continuation
+uses analytic CIE fits with a white-balanced daylight approximation. Diffuse
+reflectance and F0 are reconstructed before EON and Fresnel evaluation.
+Direct emitters, sky, sun, moon and surface continuation
 are evaluated with the current wavelength packet. Light sources, atmosphere,
 the SHaRC cache, VCM photon flux and glass filter inputs are RGB models.
 There is no measured spectral material library.
@@ -60,7 +77,7 @@ There is no measured spectral material library.
 
 The renderer reads the current frame's sun angle, moon angle and Minecraft
 moon phase for Overworld skies. `-Dprism.moonPhase=auto` follows the world.
-An explicit [phase name](WINDOWS.md#日月与云层) overrides only the phase.
+An explicit [phase name](WINDOWS.md#sun-moon-and-clouds) overrides only the phase.
 `-Dprism.celestial=false` restores the fixed capture sun. Non-Overworld
 skyboxes keep the fixed source. The scene's `skyScale` multiplies all sky
 and celestial contributions, independently of the local emitters.
@@ -224,7 +241,7 @@ dispatch sizes, including zero for empty queues. No CPU readback is needed.
 | `halfState` | true | Pack throughput in FP16 and the previous normal into two signed 16-bit coordinates. Positions, directions, PDFs, footprint and accumulated radiance stay FP32. |
 | `subgroupQueue` | true | One reservation per participating subgroup, with histogram and scatter cursor updates grouped by bin. Unsupported devices use per-path atomics. |
 | `raySort` | true | Sort by octant and dominant axis before intersection. |
-| `materialShaders` | true | Launch separate Lambert, rough diffuse and general shaders. The general queue also handles emissive hits, misses and far terrain. Set false to use a single general shader. |
+| `materialShaders` | true | Launch separate Lambert, rough diffuse and general shaders. The general queue handles PBR surfaces, emissive hits, misses and far terrain. Set false to use a single general shader. |
 
 The [persistent workers](https://research.nvidia.com/publication/2009-08_understanding-efficiency-ray-traversal-gpus)
 claim work only after the previous dispatch has finalized the queue length.
@@ -291,7 +308,9 @@ the first vertex includes occluders beyond the launch disk. Distant vertices
 outside the sphere stay with the eye estimator. Sky launches use the dome
 CDF, while the eye proposal still includes the portals.
 
-Each path stores a diffuse vertex for connection and a second hit for merging.
+Each path stores a surface vertex for connection and a second hit for merging.
+Light paths sample the base level of the BSDF. Reverse density evaluation
+uses the same level and the photon record stores the actual sampled PDF.
 The camera path supplies the texture footprint and, in spectral mode, the
 wavelengths at both vertices. The power heuristic accounts for ordinary
 direct lighting, emitter hits and sky escapes where the strategies overlap.
@@ -300,7 +319,7 @@ all photon arrivals. Small buckets are evaluated in full. Larger buckets use
 a stratified subset weighted by the inverse sampling fraction. Merging checks
 actual cell coordinates after hashing, uses a finite disk and rejects mismatched
 normals and layers. The approximation can blur thin edges. In-scattered fog
-and specular connections stay on the eye paths. Scattering materials sample
+and smooth glass connections stay on the eye paths. Scattering materials sample
 a fresh surface or diffusion path per iteration.
 The screenshot renderer borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
 map, and releases them after the graphics fence for the final readback.
@@ -336,6 +355,7 @@ compilers and unavailable device features leave ordinary shader coverage active.
 - [Hashed alpha testing](https://casual-effects.com/research/Wyman2017Hashed/Wyman2017Hashed.pdf)
 - [Triangle solid angle](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) and [product warps](https://doi.org/10.1111/cgf.14060)
 - [EON and CLTC](https://jcgt.org/published/0014/01/06/), including the published fit coefficients
+- [Microfacet reflection and Smith masking](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory) and [GGX visible-normal sampling](https://jcgt.org/published/0007/04/01/)
 - [Hillaire atmosphere](https://doi.org/10.1111/cgf.14050), [RGB2Spec](https://github.com/mitsuba-renderer/rgb2spec) and [analytic observer](https://jcgt.org/published/0002/02/01/)
 - [Adaptive NEE feedback in RTXPT](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/Design.md)
 - [Enhanced ReSTIR PT](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/), [path guiding](https://research.nvidia.com/labs/rtr/publication/zeng2025restirpg/) and [conditional reuse](https://research.nvidia.com/labs/rtr/publication/kettunen2023conditional/)

@@ -1,22 +1,34 @@
 # Native textured Vulkan renderer (Fabric 26.3)
 
 Use one native JAR in a Fabric 26.3 instance without the voxel prototype.
-The renderer is inactive until you set the native scene flag. Both profiles
-use Java 25 and the named Minecraft 26.3 runtime classpath including LWJGL,
-JOML, Mixin and Fabric Loader. Set `PRISM_CLASSPATH` before building.
+The renderer is inactive until you set the native scene flag. Both profiles run on Java 25.
+
+## Build
+
+Use JDK 25 and a Kotlin compiler with JVM 25 support (tested with Kotlin 2.4.10).
+Set `KOTLIN_HOME` to the compiler directory containing `bin`, `lib`, and `license`.
+Set `PRISM_CLASSPATH` to the named Minecraft 26.3 runtime classpath with explicit
+JAR paths for LWJGL (including Vulkan and shaderc), JOML, Mixin, and Fabric Loader.
+Run the command for your profile from this directory. Both scripts compile the
+Kotlin sources first, then use `javac` for the two static Vulkan Mixin handlers.
+The completed JAR goes in `build/`.
 
 | Profile | Windows | Bash | Additional requirements |
 | --- | --- | --- | --- |
 | Native display | `.\build.ps1 -Standalone` | `bash build.sh --standalone` | No RR bindings. The output goes directly to the Vulkan framebuffer. |
-| Full | `.\build.ps1` | `bash build.sh` | The project's patched mc-dlss, nested Streamline JAR and Fabric Command API v2. |
+| Full | `.\build.ps1` | `bash build.sh` | Fabric Language Kotlin, the project's patched mc-dlss, nested Streamline JAR and Fabric Command API v2. |
 
-The standalone JAR omits DLSS, asynchronous RR, its guide buffers and Bloom.
+The standalone JAR includes the Kotlin standard library. It omits DLSS, asynchronous RR, its guide buffers and Bloom.
 The native transport, V-buffer, hardware geometry options, SHaRC integration
-and F2 renderer are shared. See [Windows 构建、启动与功能开关](WINDOWS.md).
+and F2 renderer are shared. See [Windows build instructions, launch options, and feature flags](WINDOWS.md).
+
+## Scene files
 
 Place the following files in one scene directory. No sample private world or SDK is bundled:
 - geometry.pbm: native-section PBM1 geometry
 - materials.mtl: matching MTL1 sprite/material payload
+- materials.pbr.zip (optional): [vanilla 26.3 PBR maps](../native-section/PBR.md).
+  Use `-Dprism.pbr=/path/to/materials.pbr.zip` to share a file across scenes.
 - emission.pbe: matching PBE1 emission weights and texture. Supply the all-off PBE1 for
   a control; production-style PBE1 uses the global, not QA-radius-limited, triangle proposal.
 - scene.properties: example below
@@ -120,12 +132,16 @@ History lasts one dispatch per renderer. Two banks use 64 bytes per tile plus
 Select `independent` to disable reuse while keeping the same light proposals.
 Scenes with no PBE1 emitters automatically use independent sampling in DI mode.
 
-All modes include diffuse sunlight and moonlight, PBE1 area lights,
-diffuse bounces, sky and clouds on escape, and single scattering along each of up
+All modes include sunlight and moonlight, PBE1 area lights, surface bounces,
+sky and clouds on escape, and single scattering along each of up
 to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Sunlight, moonlight and
-local lighting can connect to a surface or fog point through smooth glass. A diffuse hit on an emitter through such glass is excluded from the straight
-path estimate. Camera and ordinary diffuse continuation rays still use the
+local lighting can connect to a surface or fog point through smooth glass. A BSDF hit on an emitter through such glass is excluded from the straight
+path estimate. Camera and ordinary continuation rays still use the
 capture's opaque/cutout policy. The sky model and static scene limits above apply.
+
+Matched PBR surfaces use normal mapping and GGX reflection alongside the
+diffuse model. Unmatched frames retain the diffuse model. The `PRISM_PBR`
+line reports MTL1 records matched at load time. Emission still comes from PBE1.
 
 The optional `scene` mode uses random replay. All candidates share the current camera jitter
 and first intersection. A stored seed regenerates the lighting and bounce choices

@@ -17,10 +17,18 @@ front-face Le weighted by prismEmitterPowerWeight(prevBsdfPdf, prismEmitterHitPd
 before face-forward for front-face/cosLight. Save position and sampled PDF of
 the previous hit; preserve throughput and apply identical wavelength/color.
 Generator black authored maps suppress fallback. Explicit map RGB is sRGB and
-alpha is linear emission mask; alpha of the native underlying cutout serves
-as coverage. Vanilla fallback currently covers recognizable lantern/torch
-pixels only, with an intentionally provisional calibrated scale. No
-vanilla light-propagation data or baked quad brightness is added.
+alpha is a linear emission mask. Native cutout alpha supplies coverage.
+
+`pack_emitters.py --pbr /path/to/materials.pbr.zip` reads the blue channel
+of the [PrismBounce material library](../native-section/PBR.md). A mask
+requires a matching sprite ID, first-frame digest and positive state emission.
+Its linear RGB comes from MTL1, scaled by the mask and
+`--fallback-strength × state / 15`. Authored overrides take priority.
+Without a matching mask the lantern and torch heuristics still apply.
+Changing the material library at runtime leaves the existing PBE1 emitter
+table intact. Regenerate PBE1 to change the light distribution. The packer
+adds no vanilla light-propagation data or baked quad brightness.
+
 Existing mesh PrismMeshHit needs uint packed triangle ID, or use root's
 newer equivalent. Thin translucent alpha is approximate; do not equate
 it with actual light attenuation in shadows.

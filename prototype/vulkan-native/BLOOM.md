@@ -12,7 +12,7 @@ Source overlay for PrismBounce commit **257b2b8**. Apply into the repository roo
 
 ## Build
 
-Use the native prototype's `build.sh` with JDK 25 and your semicolon/colon-separated **named** Minecraft 26.3 classpath, including the patched mc-dlss and Streamline API, Fabric command API v2 and Fabric API base (nested in the Fabric API distribution), alongside Fabric Loader, Minecraft, JOML and LWJGL Vulkan/shaderc. This overlay bundles none of those dependencies. Runtime GLSL is compiled through shaderc.
+Use the native prototype's `build.sh` with JDK 25, [the Kotlin compiler](README.md#build), and your semicolon/colon-separated **named** Minecraft 26.3 classpath, including the patched mc-dlss and Streamline API, Fabric command API v2 and Fabric API base (nested in the Fabric API distribution), alongside Fabric Loader, Minecraft, JOML and LWJGL Vulkan/shaderc. This overlay bundles none of those dependencies. Runtime GLSL is compiled through shaderc.
 
 The simple CPU test at `test/BloomSettingsTest.java` takes a fresh temporary directory. It verifies the actual Brigadier literals, persistence/defaults and FFT bounds, and exports all three tone-map shader variants for compile validation. Named-classpath javac for the exact base plus overlay and 19 shaderc modules was verified without launching Minecraft. The earlier 1080p hardware fixture proved its graph and mode change, not this refactor's fresh resize/lifecycle. Re-test this particular overlay in game before claiming live resizing or merging to production.
 
