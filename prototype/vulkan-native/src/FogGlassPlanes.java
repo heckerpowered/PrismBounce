@@ -42,6 +42,34 @@ final class FogGlassPlanes {
         for (int i=0; i<count; i++) target.putInt(16+32*i+28, source.getInt());
     }
 
+    // Descriptor word 7 includes any sidecar override. Match glassOptics in the shader
+    // even when a triangle cannot serve as a representative of a support plane.
+    static int materialOptics(int[] scene, int materialBase, int material) {
+        return scene[materialBase + 4 + 8 * material + 7];
+    }
+
+    /**
+     * For axis-aligned panes with IOR greater than sqrt(2), a ray entering
+     * from air meets total internal reflection at every perpendicular face.
+     * The only possible exit into air is through a parallel plane.
+     */
+    static boolean onlyParallelTransmission(int[] scene) {
+        int table = scene.length - 1 - scene[scene.length - 1];
+        int triangleBase = 6 + 10 * scene[3];
+        for (int i = 1; i <= scene[table]; i++) {
+            int at = triangleBase + 16 * scene[table + i];
+            int optics = materialOptics(scene, 2 + scene[0], scene[at + 15]);
+            if ((optics >>> 24) < 42) return false;
+            boolean axial = false;
+            for (int axis = 0; axis < 3; axis++) {
+                int a = at + axis;
+                axial |= scene[a] == scene[a + 3] && scene[a] == scene[a + 6];
+            }
+            if (!axial) return false;
+        }
+        return true;
+    }
+
     static int[] append(int[] scene) {
         int materialBase = 2 + scene[0];
         int triangles = scene[4];
@@ -54,7 +82,7 @@ final class FogGlassPlanes {
             int material = scene[at + 15];
             if (material < 0 || material >= scene[materialBase + 1])
                 throw new IllegalArgumentException("Triangle references an unknown MTL1 material");
-            int optics = scene[materialBase + 4 + 8 * material + 7];
+            int optics = materialOptics(scene, materialBase, material);
             if (optics == 0) continue;
             if ((optics >>> 24) == 0) throw new IllegalArgumentException("Invalid MTL1 glass IOR");
             var plane = plane(scene, at, optics);

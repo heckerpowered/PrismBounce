@@ -23,6 +23,8 @@ final class PrimaryCompute implements AutoCloseable {
     private boolean first=true;
     private int writeBank;
     private final ReservoirLayout reservoirs;
+    private final int emitterGridOffset;
+    private final boolean parallelGlass;
     private final int[] imageFamilies;
     private final PathDispatch dispatch;
     private final int shaderStage,pipelineStage,bindPoint;
@@ -55,7 +57,7 @@ final class PrimaryCompute implements AutoCloseable {
             handles.add(()->vkDestroyImage(device,image,null));
             var req=VkMemoryRequirements.calloc(s);
             vkGetImageMemoryRequirements(device,image,req);
-            imageMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            imageMemory=allocate(s,req,MemoryPlacement.DEVICE);
             check(vkBindImageMemory(device,image,imageMemory,0),"image memory bind");
             var iv=VkImageViewCreateInfo.calloc(s).sType$Default().image(image).viewType(VK_IMAGE_VIEW_TYPE_2D).format(VK_FORMAT_R8G8B8A8_UNORM);
             iv.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1);
@@ -68,17 +70,26 @@ final class PrimaryCompute implements AutoCloseable {
             guide[3]=newGuide(s,VK_FORMAT_R16G16B16A16_SFLOAT,8);
             guide[4]=newGuide(s,VK_FORMAT_R32_SFLOAT,4);
             guide[5]=newGuide(s,VK_FORMAT_R16G16_SFLOAT,4);
-            long bytes=map.length*4L;
+            var deviceProps = VkPhysicalDeviceProperties.calloc(s);
+            vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
+            long maxBytes = Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange());
+            reservoirs = ReservoirLayout.choose(width, height, maxBytes);
+            boolean realtime = reservoirs.mode() == ReservoirLayout.Mode.REALTIME;
+            parallelGlass = realtime && FogGlassPlanes.onlyParallelTransmission(map);
+            int[] grid = realtime ? EmitterGrid.build(map, maxBytes / 4 - map.length) : new int[0];
+            emitterGridOffset = grid.length == 0 ? 0 : map.length;
+            if (realtime) System.out.printf("PRISM_REALTIME gridBytes=%d parallelGlass=%b%n",grid.length * 4L,parallelGlass);
+            long bytes=4L * (map.length + grid.length);
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(bytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"terrain buffer");
             voxels=out.get(0);
             handles.add(()->vkDestroyBuffer(device,voxels,null));
             vkGetBufferMemoryRequirements(device,voxels,req);
-            voxelMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            voxelMemory=allocate(s,req,MemoryPlacement.MAPPED_SCENE);
             check(vkBindBufferMemory(device,voxels,voxelMemory,0),"terrain bind");
             PointerBuffer address=s.mallocPointer(1);
             check(vkMapMemory(device,voxelMemory,0,bytes,0,address),"terrain map");
-            MemoryUtil.memIntBuffer(address.get(0),map.length).put(map);
+            MemoryUtil.memIntBuffer(address.get(0),map.length + grid.length).put(map).put(grid);
             vkUnmapMemory(device,voxelMemory);
 
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(PROBE_BYTES)
@@ -86,18 +97,15 @@ final class PrimaryCompute implements AutoCloseable {
             probe=out.get(0);
             handles.add(()->vkDestroyBuffer(device,probe,null));
             vkGetBufferMemoryRequirements(device,probe,req);
-            probeMemory=allocate(s,req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            probeMemory=allocate(s,req,MemoryPlacement.HOST);
             check(vkBindBufferMemory(device,probe,probeMemory,0),"probe bind");
-            var deviceProps = VkPhysicalDeviceProperties.calloc(s);
-            vkGetPhysicalDeviceProperties(device.getPhysicalDevice(),deviceProps);
-            reservoirs = ReservoirLayout.choose(width, height, Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()));
             long historyBytes = reservoirs.bytes();
             check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(historyBytes)
                 .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"reservoir buffer");
             long history=out.get(0);
             handles.add(()->vkDestroyBuffer(device,history,null));
             vkGetBufferMemoryRequirements(device,history,req);
-            long historyMemory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            long historyMemory=allocate(s,req,MemoryPlacement.DEVICE);
             check(vkBindBufferMemory(device,history,historyMemory,0),"reservoir memory");
             int asDescriptorType=hardware!=null&&hardware.partitioned()?VK_DESCRIPTOR_TYPE_PARTITIONED_ACCELERATION_STRUCTURE_NV:
                 VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
@@ -191,7 +199,7 @@ final class PrimaryCompute implements AutoCloseable {
         handles.add(()->vkDestroyImage(device,imageHandle,null));
         var req=VkMemoryRequirements.calloc(s);
         vkGetImageMemoryRequirements(device,imageHandle,req);
-        long memory=allocate(s,req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        long memory=allocate(s,req,MemoryPlacement.DEVICE);
         check(vkBindImageMemory(device,imageHandle,memory,0),"guide image bind");
         var viewInfo=VkImageViewCreateInfo.calloc(s).sType$Default().image(imageHandle).viewType(VK_IMAGE_VIEW_TYPE_2D).format(format);
         viewInfo.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1);
@@ -201,18 +209,10 @@ final class PrimaryCompute implements AutoCloseable {
         return new Guide(imageHandle,memory,viewHandle,format,stride);
     }
 
-    private long allocate(MemoryStack s,VkMemoryRequirements req,int properties) {
-        var memory=VkPhysicalDeviceMemoryProperties.calloc(s);
-        vkGetPhysicalDeviceMemoryProperties(device.getPhysicalDevice(),memory);
-        for(int i=0;i<memory.memoryTypeCount();i++){
-            if(((req.memoryTypeBits()>>>i)&1)==0 || (memory.memoryTypes(i).propertyFlags() & properties)!=properties)continue;
-            var out=s.mallocLong(1);
-            check(vkAllocateMemory(device,VkMemoryAllocateInfo.calloc(s).sType$Default().allocationSize(req.size()).memoryTypeIndex(i),null,out),"allocate");
-            long handle=out.get(0);
-            memoryHandles.add(handle);
-            return handle;
-        }
-        throw new IllegalStateException("No Vulkan memory type");
+    private long allocate(MemoryStack s,VkMemoryRequirements req,MemoryPlacement placement) {
+        long memory=placement.allocate(device,s,req,VkMemoryAllocateInfo.calloc(s).sType$Default(),"allocate");
+        memoryHandles.add(memory);
+        return memory;
     }
 
     private long compile(MemoryStack s) throws Exception {
@@ -232,10 +232,14 @@ final class PrimaryCompute implements AutoCloseable {
         if(compiler==0)throw new IllegalStateException("No shaderc");
         long result=0,options=0;
         try {
-            if(vulkan12){
-                options=shaderc_compile_options_initialize();
-                if(options==0)throw new IllegalStateException("No shaderc options");
-                shaderc_compile_options_set_target_env(options,shaderc_target_env_vulkan,shaderc_env_version_vulkan_1_2);
+            options=shaderc_compile_options_initialize();
+            if(options==0)throw new IllegalStateException("No shaderc options");
+            if(vulkan12)shaderc_compile_options_set_target_env(options,shaderc_target_env_vulkan,shaderc_env_version_vulkan_1_2);
+            shaderc_compile_options_add_macro_definition(options,"PRISM_RESTIR_MODE",Integer.toString(reservoirs.shaderMode()));
+            if (reservoirs.mode() == ReservoirLayout.Mode.REALTIME) {
+                shaderc_compile_options_add_macro_definition(options,"PRISM_REALTIME","1");
+                shaderc_compile_options_add_macro_definition(options,"PRISM_GRID_OFFSET",emitterGridOffset + "u");
+                if (parallelGlass) shaderc_compile_options_add_macro_definition(options,"PRISM_PARALLEL_GLASS","1");
             }
             var sourceBytes=MemoryUtil.memUTF8(source,false);
             try {

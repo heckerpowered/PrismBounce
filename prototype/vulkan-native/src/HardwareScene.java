@@ -11,11 +11,14 @@ import static org.lwjgl.vulkan.NVClusterAccelerationStructure.*;
 import static org.lwjgl.vulkan.NVPartitionedAccelerationStructure.*;
 import static prism.primary.PrimaryCompute.check;
 
-/** Builds one triangle BLAS per spatial section and an instance TLAS on the render queue. */
+/** Builds a TLAS with separate glass and non-glass instances in mixed sections. */
 final class HardwareScene implements AutoCloseable {
     private record Buffer(long handle,long memory,long size,long address,long allocated) {}
     private record Acceleration(long handle,long address,Buffer storage,long scratchBytes) {}
-    private record Section(int x,int y,int z) {}
+    private record Section(int x,int y,int z,boolean glass) {
+        // prism-primary.comp restricts glass interface searches to bit 1.
+        int mask(){return glass?2:1;}
+    }
     private record Batch(int first,int vertices,Acceleration acceleration,Section section) {}
     private record Partition(int x,int z) {}
     private record Span(int first,int count) {}
@@ -37,6 +40,13 @@ final class HardwareScene implements AutoCloseable {
     private long scratchAddress;
     private boolean recorded;
 
+    // Binding 10 keeps the PBM1 index in bits 0-23. Cache the MTL1 alpha
+    // mode and optical tag above it for candidate filtering in prism-primary.
+    private static int primitiveRecord(int triangle,int alphaMode,boolean glass) {
+        int layer=alphaMode==0 || alphaMode==1 ? alphaMode : 2;
+        return triangle | (layer<<24) | (glass ? 1<<26 : 0);
+    }
+
     static boolean available(VkDevice device) {
         return device.getCapabilities().VK_KHR_acceleration_structure
             && device.getCapabilities().VK_KHR_ray_query;
@@ -55,8 +65,11 @@ final class HardwareScene implements AutoCloseable {
             var groups=new LinkedHashMap<Section,List<Integer>>();
             if(owners.remaining()!=3*triangleCount)throw new IllegalArgumentException("Section ownership does not match PBM1");
             var table=owners.duplicate();
+            int materials=2+map[0];
             for(int i=0;i<triangleCount;i++){
-                var key=new Section(table.get(),table.get(),table.get());
+                int material=map[triangleOffset+16*i+15];
+                boolean glass=FogGlassPlanes.materialOptics(map,materials,material)!=0;
+                var key=new Section(table.get(),table.get(),table.get(),glass);
                 groups.computeIfAbsent(key,ignored->new ArrayList<>()).add(i);
             }
             var props=VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(s).sType$Default();
@@ -64,10 +77,10 @@ final class HardwareScene implements AutoCloseable {
                 VkPhysicalDeviceProperties2.calloc(s).sType$Default().pNext(props.address()));
             if(groups.size()>props.maxInstanceCount())throw new IllegalArgumentException("Too many TLAS instances");
             int input=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-            vertices=buffer(s,36L*triangleCount,input,true);
-            remap=buffer(s,4L*triangleCount,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,true);
+            vertices=buffer(s,36L*triangleCount,input,MemoryPlacement.HOST);
+            remap=buffer(s,4L*triangleCount,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,MemoryPlacement.MAPPED_SCENE);
             instances=buffer(s,(long)VkAccelerationStructureInstanceKHR.SIZEOF*groups.size(),
-                input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
+                input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),MemoryPlacement.HOST);
             long biggest=0;
             int first=0;
             try(var maps=MemoryStack.stackPush()){
@@ -83,8 +96,9 @@ final class HardwareScene implements AutoCloseable {
                                 var indices=entry.getValue();
                                 if(indices.size()>props.maxPrimitiveCount())throw new IllegalArgumentException("Too many BLAS triangles");
                                 for(int id:indices){
-                                    ids.putInt(id);
                                     int p=triangleOffset+16*id;
+                                    int alphaMode=map[materials+4+8*map[p+15]+3];
+                                    ids.putInt(primitiveRecord(id,alphaMode,section.glass));
                                     for(int v=0;v<3;v++){
                                         xyz.putFloat(Float.intBitsToFloat(map[p+3*v])-16f*section.x);
                                         xyz.putFloat(Float.intBitsToFloat(map[p+3*v+1])-16f*section.y);
@@ -99,7 +113,7 @@ final class HardwareScene implements AutoCloseable {
                                     for(int i=0;i<12;i++)tr.matrix(i,0f);
                                     tr.matrix(0,1f).matrix(5,1f).matrix(10,1f);
                                     tr.matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
-                                    instance.instanceCustomIndex(first).mask(255).instanceShaderBindingTableRecordOffset(0)
+                                    instance.instanceCustomIndex(first).mask(section.mask()).instanceShaderBindingTableRecordOffset(0)
                                         .flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
                                         .accelerationStructureReference(child==null?0:child.address);
                                     data.position(data.position()+VkAccelerationStructureInstanceKHR.SIZEOF);
@@ -120,7 +134,7 @@ final class HardwareScene implements AutoCloseable {
             }
             int alignment=Math.max(props.minAccelerationStructureScratchOffsetAlignment(),clusterScratchAlignment);
             scratch=buffer(s,Math.max(biggest,topScratch)+alignment-1L,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,MemoryPlacement.DEVICE);
             scratchAddress=align(scratch.address,alignment);
             System.out.printf("PRISM_RT_PREPARED BLAS=%d TLAS=1 triangles=%d scratchBytes=%d allocationsBytes=%d ASBytes=%d%n",
                 batches.size(),triangleCount,scratch.size,buffers.stream().mapToLong(Buffer::allocated).sum(),
@@ -143,7 +157,7 @@ final class HardwareScene implements AutoCloseable {
     }
     private static long align(long ptr,int alignment){return (ptr+alignment-1L)&-((long)alignment);}
     private Buffer indirectBuffer(MemoryStack s,long size,int input,boolean host){
-        return buffer(s,size,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host);
+        return buffer(s,size,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,host?MemoryPlacement.HOST:MemoryPlacement.DEVICE);
     }
     private Buffer integerBuffer(MemoryStack s,int v,int input){
         var buffer=indirectBuffer(s,4,input,true);
@@ -205,8 +219,8 @@ final class HardwareScene implements AutoCloseable {
         vkGetClusterAccelerationStructureBuildSizesNV(device,clusterInput(s,false),cs);
         vkGetClusterAccelerationStructureBuildSizesNV(device,clusterInput(s,true),bs);
         int data=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-        clusterStorage=buffer(s,cs.accelerationStructureSize()+clusterStorageAlignment-1L,data,false);
-        clusterBottomStorage=buffer(s,bs.accelerationStructureSize()+clusterBottomStorageAlignment-1L,data,false);
+        clusterStorage=buffer(s,cs.accelerationStructureSize()+clusterStorageAlignment-1L,data,MemoryPlacement.DEVICE);
+        clusterBottomStorage=buffer(s,bs.accelerationStructureSize()+clusterBottomStorageAlignment-1L,data,MemoryPlacement.DEVICE);
         System.out.printf("PRISM_CLAS_PREPARED clusters=%d bottoms=%d capacity=%d CLASBytes=%d BLASBytes=%d%n",
             clusterCount,batches.size(),clusterCapacity,cs.accelerationStructureSize(),bs.accelerationStructureSize());
         return Math.max(cs.buildScratchSize(),bs.buildScratchSize());
@@ -262,10 +276,10 @@ final class HardwareScene implements AutoCloseable {
         partitionCount=partitions.size();
         if(partitionCount>physical.maxPartitionCount())throw new IllegalArgumentException("Too many PTLAS partitions");
         partitionedInstances=buffer(s,(long)batches.size()*VkPartitionedAccelerationStructureWriteInstanceDataNV.SIZEOF,
-            input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),true);
+            input|(clustered?VK_BUFFER_USAGE_TRANSFER_DST_BIT:0),MemoryPlacement.HOST);
         partitionedCommand=buffer(s,VkBuildPartitionedAccelerationStructureIndirectCommandNV.SIZEOF,
-            input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,true);
-        partitionedCommandCount=buffer(s,4,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,true);
+            input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,MemoryPlacement.HOST);
+        partitionedCommandCount=buffer(s,4,input|VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,MemoryPlacement.HOST);
         var target=map(s,partitionedInstances);
         try{
             var instances=VkPartitionedAccelerationStructureWriteInstanceDataNV.create(MemoryUtil.memAddress(target),batches.size());
@@ -278,7 +292,7 @@ final class HardwareScene implements AutoCloseable {
                 matrix.matrix(0,1f).matrix(5,1f).matrix(10,1f)
                     .matrix(3,16f*section.x).matrix(7,16f*section.y).matrix(11,16f*section.z);
                 var key=new Partition(Math.floorDiv(section.x,4),Math.floorDiv(section.z,4));
-                dst.instanceID(batch.first).instanceMask(255).instanceContributionToHitGroupIndex(0)
+                dst.instanceID(batch.first).instanceMask(section.mask()).instanceContributionToHitGroupIndex(0)
                     .instanceFlags(VK_PARTITIONED_ACCELERATION_STRUCTURE_INSTANCE_FLAG_TRIANGLE_FACING_CULL_DISABLE_BIT_NV)
                     .instanceIndex(i).partitionIndex(partitions.get(key)).accelerationStructure(batch.acceleration==null?0:batch.acceleration.address);
             }
@@ -294,7 +308,7 @@ final class HardwareScene implements AutoCloseable {
         var sizes=VkAccelerationStructureBuildSizesInfoKHR.calloc(s).sType$Default();
         vkGetPartitionedAccelerationStructuresBuildSizesNV(device,partitionedInput(s),sizes);
         partitionedTop=buffer(s,sizes.accelerationStructureSize(),
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,MemoryPlacement.DEVICE);
         System.out.printf("PRISM_PTLAS_PREPARED partitions=%d maxPerPartition=%d instances=%d bytes=%d%n",
             partitionCount,maxPartitionInstances,batches.size(),sizes.accelerationStructureSize());
         return sizes.buildScratchSize();
@@ -312,7 +326,7 @@ final class HardwareScene implements AutoCloseable {
         check(vkMapMemory(device,buffer.memory,0,buffer.size,0,ptr),"AS input map");
         return MemoryUtil.memByteBuffer(ptr.get(0),Math.toIntExact(buffer.size)).order(ByteOrder.nativeOrder());
     }
-    private Buffer buffer(MemoryStack s,long size,int usage,boolean host){
+    private Buffer buffer(MemoryStack s,long size,int usage,MemoryPlacement placement){
         var out=s.mallocLong(1);
         check(vkCreateBuffer(device,VkBufferCreateInfo.calloc(s).sType$Default().size(size).usage(usage)
             .sharingMode(VK_SHARING_MODE_EXCLUSIVE),null,out),"AS buffer");
@@ -320,19 +334,11 @@ final class HardwareScene implements AutoCloseable {
         try{
             var req=VkMemoryRequirements.calloc(s);
             vkGetBufferMemoryRequirements(device,handle,req);
-            var types=VkPhysicalDeviceMemoryProperties.calloc(s);
-            vkGetPhysicalDeviceMemoryProperties(device.getPhysicalDevice(),types);
-            int required=host?VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT:VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            int type=0;
-            for(;type<types.memoryTypeCount();type++)
-                if(((req.memoryTypeBits()>>>type)&1)!=0 && (types.memoryTypes(type).propertyFlags()&required)==required)break;
-            if(type==types.memoryTypeCount())throw new IllegalStateException("No compatible AS memory type");
             boolean addressable=(usage&VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)!=0;
-            var info=VkMemoryAllocateInfo.calloc(s).sType$Default().allocationSize(req.size()).memoryTypeIndex(type);
+            var info=VkMemoryAllocateInfo.calloc(s).sType$Default();
             if(addressable) info.pNext(VkMemoryAllocateFlagsInfo.calloc(s).sType$Default()
                 .flags(VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT).address());
-            check(vkAllocateMemory(device,info,null,out),"AS memory");
-            memory=out.get(0);
+            memory=placement.allocate(device,s,req,info,"AS memory");
             check(vkBindBufferMemory(device,handle,memory,0),"AS bind");
             long address=addressable?vkGetBufferDeviceAddress(device,VkBufferDeviceAddressInfo.calloc(s).sType$Default().buffer(handle)):0;
             if(addressable&&address==0)throw new IllegalStateException("AS buffer has no device address");
@@ -366,7 +372,7 @@ final class HardwareScene implements AutoCloseable {
         var build=info(s,g,topLevel);
         vkGetAccelerationStructureBuildSizesKHR(device,VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,build,s.ints(count),sizes);
         var backing=buffer(s,sizes.accelerationStructureSize(),
-            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,false);
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,MemoryPlacement.DEVICE);
         var out=s.mallocLong(1);
         check(vkCreateAccelerationStructureKHR(device,VkAccelerationStructureCreateInfoKHR.calloc(s).sType$Default()
             .type(build.type()).buffer(backing.handle).size(sizes.accelerationStructureSize()),null,out),"create AS");

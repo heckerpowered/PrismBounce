@@ -3,6 +3,8 @@ package prism.primary;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import static org.lwjgl.util.shaderc.Shaderc.*;
 
 /** CPU compiler and SPIR-V structure checks; does not instantiate Vulkan. */
@@ -111,8 +113,12 @@ public final class RayGenShaderTest {
         long compiler=shaderc_compiler_initialize(),options=shaderc_compile_options_initialize(),result=0;
         try{
             if(hardware)shaderc_compile_options_set_target_env(options,shaderc_target_env_vulkan,shaderc_env_version_vulkan_1_2);
-            result=shaderc_compile_into_spv(compiler,mode.shaderSource(source,hardware,contacts,clustered),
-                mode.isRayGen()?shaderc_raygen_shader:shaderc_compute_shader,mode.isRayGen()?"prism-primary.rgen":"prism-primary.comp","main",options);
+            // Match PrimaryCompute. The specialized source can exceed the LWJGL thread stack.
+            var shader=MemoryUtil.memUTF8(mode.shaderSource(source,hardware,contacts,clustered),false);
+            try(var stack=MemoryStack.stackPush()){
+                result=shaderc_compile_into_spv(compiler,shader,mode.isRayGen()?shaderc_raygen_shader:shaderc_compute_shader,
+                    stack.UTF8("prism-primary.comp"),stack.UTF8("main"),options);
+            }finally{MemoryUtil.memFree(shader);}
             if(result==0||shaderc_result_get_compilation_status(result)!=shaderc_compilation_status_success)
                 throw new AssertionError(result==0?"No compiler result":shaderc_result_get_error_message(result));
             var bytes=shaderc_result_get_bytes(result).order(ByteOrder.LITTLE_ENDIAN);
