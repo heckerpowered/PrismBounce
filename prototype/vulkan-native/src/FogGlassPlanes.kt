@@ -163,6 +163,22 @@ object FogGlassPlanes {
         return out
     }
 
+    // For axial panes with IOR above sqrt(2), every perpendicular exit
+    // would cause total internal reflection. Test the representative of each plane.
+    fun onlyParallelTransmission(scene: IntArray): Boolean {
+        val table = scene[scene.size - 4]
+        val triangles = 6 + 10 * scene[3]
+        for (i in 1..scene[table]) {
+            val at = triangles + 16 * scene[table + i]
+            val descriptor = 2 + scene[0] + 4 + 8 * scene[at + 15]
+            if ((scene[descriptor + 7] ushr 24) < 42) return false
+            val axial =
+                (at..at + 2).any { scene[it] == scene[it + 3] && scene[it] == scene[it + 6] }
+            if (!axial) return false
+        }
+        return true
+    }
+
     private fun plane(scene: IntArray, at: Int, mediumKey: Int): TrianglePlane? {
         val x = (java.lang.Float.intBitsToFloat(scene[at])).toDouble()
         val y = (java.lang.Float.intBitsToFloat(scene[at + 1])).toDouble()

@@ -189,7 +189,13 @@ class HardwareScene : AutoCloseable {
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR or
                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
                 vertices = buffer(s, 36L * triangleCount, input, true)
-                remap = buffer(s, 4L * triangleCount, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true)
+                remap =
+                    buffer(
+                        s,
+                        4L * triangleCount,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        MemoryPlacement.MAPPED_SCENE,
+                    )
                 instances =
                     buffer(
                         s,
@@ -236,8 +242,16 @@ class HardwareScene : AutoCloseable {
                                     val indices = entry.value
                                     val batch = batches.get(batchIndex++)
                                     for (id in indices) {
-                                        ids.putInt(id)
                                         val p = triangleOffset + 16 * id
+                                        // Binding 10 reserves the low 24 bits for the PBM1
+                                        // triangle.
+                                        // Scene ReSTIR can reject non-cutouts without loading
+                                        // vertices.
+                                        val descriptor = 2 + map[0] + 4 + 8 * map[p + 15]
+                                        val alpha = map[descriptor + 3]
+                                        val layer = if (alpha == 0 || alpha == 1) alpha else 2
+                                        val optics = if (section.glass) 1 shl 26 else 0
+                                        ids.putInt(id or (layer shl 24) or optics)
                                         for (v in 0 until 3) {
                                             xyz.putFloat(
                                                 java.lang.Float.intBitsToFloat(map[p + 3 * v]) -
@@ -721,7 +735,10 @@ class HardwareScene : AutoCloseable {
             .order(ByteOrder.nativeOrder())
     }
 
-    private fun buffer(s: MemoryStack, size: Long, usage: Int, host: Boolean): Buffer {
+    private fun buffer(s: MemoryStack, size: Long, usage: Int, host: Boolean): Buffer =
+        buffer(s, size, usage, if (host) MemoryPlacement.HOST else MemoryPlacement.DEVICE)
+
+    private fun buffer(s: MemoryStack, size: Long, usage: Int, placement: MemoryPlacement): Buffer {
         val out = s.mallocLong(1)
         check(
             vkCreateBuffer(
@@ -741,30 +758,9 @@ class HardwareScene : AutoCloseable {
         try {
             val req = VkMemoryRequirements.calloc(s)
             vkGetBufferMemoryRequirements(device, handle, req)
-            val types = VkPhysicalDeviceMemoryProperties.calloc(s)
-            vkGetPhysicalDeviceMemoryProperties(device.getPhysicalDevice(), types)
-            val required =
-                if (host)
-                    (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                else VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
-            var type = 0
-
-            while (type < types.memoryTypeCount()) {
-                if (
-                    ((req.memoryTypeBits() ushr type) and 1) != 0 &&
-                        (types.memoryTypes(type).propertyFlags() and required) == required
-                )
-                    break
-                type++
-            }
-            if (type == types.memoryTypeCount())
-                throw IllegalStateException("No compatible AS memory type")
             val addressable = (usage and VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0
-            val info =
-                VkMemoryAllocateInfo.calloc(s)
-                    .`sType$Default`()
-                    .allocationSize(req.size())
-                    .memoryTypeIndex(type)
+            val info = VkMemoryAllocateInfo.calloc(s).`sType$Default`()
+
             if (addressable) {
                 info.pNext(
                     VkMemoryAllocateFlagsInfo.calloc(s)
@@ -773,8 +769,7 @@ class HardwareScene : AutoCloseable {
                         .address()
                 )
             }
-            check(vkAllocateMemory(device, info, null, out), "AS memory")
-            memory = out.get(0)
+            memory = placement.allocate(device, s, req, info, "AS memory")
             check(vkBindBufferMemory(device, handle, memory, 0L), "AS bind")
             val address =
                 if (addressable)

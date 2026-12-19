@@ -104,6 +104,7 @@ class PrimaryCompute : AutoCloseable {
     }
 
     private val reservoirs: ReservoirLayout
+    private val sceneDefines: String
     private val history: Long
     private val pathMedia: Boolean
     private val densityGrid: Boolean
@@ -246,7 +247,7 @@ class PrimaryCompute : AutoCloseable {
                 handles.add { vkDestroyImage(device, image, null) }
                 val req = VkMemoryRequirements.calloc(s)
                 vkGetImageMemoryRequirements(device, image, req)
-                imageMemory = allocate(s, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                imageMemory = allocate(s, req, MemoryPlacement.DEVICE)
                 check(vkBindImageMemory(device, image, imageMemory, 0L), "image memory bind")
                 val iv =
                     VkImageViewCreateInfo.calloc(s)
@@ -270,8 +271,34 @@ class PrimaryCompute : AutoCloseable {
                 }
                 val deviceProps = VkPhysicalDeviceProperties.calloc(s)
                 vkGetPhysicalDeviceProperties(device.getPhysicalDevice(), deviceProps)
-                val bytes = map.size * 4L
-                if (bytes > Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange()))
+                val maxRange = Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange())
+                // One extra uvec4 at the end of binding 11 belongs to the current
+                // camera. It must never alias the two history banks or spatial data.
+                val mediumBytes = if (pathMedia) 16 else 0
+                reservoirs =
+                    if (capturing) ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT, 0, 16L)
+                    else ReservoirLayout.choose(width, height, maxRange - mediumBytes, map)
+                val sceneRealtime = reservoirs.mode == ReservoirLayout.Mode.SCENE_REALTIME
+                val grid =
+                    if (sceneRealtime) EmitterGrid.build(map, maxRange / 4 - map.size)
+                    else IntArray(0)
+                sceneDefines =
+                    if (sceneRealtime) {
+                        val parallel = FogGlassPlanes.onlyParallelTransmission(map)
+                        val offset = if (grid.isEmpty()) 0 else map.size
+                        System.out.printf(
+                            "PRISM_REALTIME gridBytes=%d parallelGlass=%b%n",
+                            grid.size * 4L,
+                            parallel,
+                        )
+                        buildString {
+                            append("#define PRISM_RESTIR_MODE ${reservoirs.shaderMode()}\n")
+                            append("#define PRISM_GRID_OFFSET ${offset}u\n")
+                            if (parallel) append("#define PRISM_PARALLEL_GLASS 1\n")
+                        }
+                    } else ""
+                val bytes = 4L * (map.size + grid.size)
+                if (bytes > maxRange)
                     throw IllegalArgumentException(
                         "Scene including lighting and far terrain exceeds maxStorageBufferRange"
                     )
@@ -294,17 +321,11 @@ class PrimaryCompute : AutoCloseable {
                     voxels = out.get(0)
                     handles.add { vkDestroyBuffer(device, voxels, null) }
                     vkGetBufferMemoryRequirements(device, voxels, req)
-                    val voxelMemory =
-                        allocate(
-                            s,
-                            req,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or
-                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                        )
+                    val voxelMemory = allocate(s, req, MemoryPlacement.MAPPED_SCENE)
                     check(vkBindBufferMemory(device, voxels, voxelMemory, 0L), "terrain bind")
                     val address = s.mallocPointer(1)
                     check(vkMapMemory(device, voxelMemory, 0L, bytes, 0, address), "terrain map")
-                    MemoryUtil.memIntBuffer(address.get(0), map.size).put(map)
+                    MemoryUtil.memIntBuffer(address.get(0), map.size + grid.size).put(map).put(grid)
                     vkUnmapMemory(device, voxelMemory)
                 }
                 check(
@@ -323,23 +344,11 @@ class PrimaryCompute : AutoCloseable {
                 probe = out.get(0)
                 handles.add { vkDestroyBuffer(device, probe, null) }
                 vkGetBufferMemoryRequirements(device, probe, req)
-                probeMemory =
-                    allocate(
-                        s,
-                        req,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT or VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                    )
+                probeMemory = allocate(s, req, MemoryPlacement.HOST)
                 check(vkBindBufferMemory(device, probe, probeMemory, 0L), "probe bind")
                 val emission = 2 + map[0] + map[1]
-                val maxRange = Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange())
-                // One extra uvec4 at the end of binding 11 belongs to the current
-                // camera. It must never alias the two history banks or spatial data.
-                val mediumBytes = if (pathMedia) 16 else 0
-                reservoirs =
-                    if (capturing) ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT, 0, 16L)
-                    else ReservoirLayout.choose(width, height, maxRange - mediumBytes, map)
                 var sdk: String? =
-                    if (capturing || TransportSettings.VOLUME_WALK) null
+                    if (capturing || TransportSettings.VOLUME_WALK || sceneRealtime) null
                     else SharcSources.load(device)
                 photo =
                     if (capturing)
@@ -422,7 +431,7 @@ class PrimaryCompute : AutoCloseable {
                 history = out.get(0)
                 handles.add { vkDestroyBuffer(device, history, null) }
                 vkGetBufferMemoryRequirements(device, history, req)
-                val historyMemory = allocate(s, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                val historyMemory = allocate(s, req, MemoryPlacement.DEVICE)
                 check(vkBindBufferMemory(device, history, historyMemory, 0L), "reservoir memory")
                 val asDescriptorType =
                     if (hardware != null && hardware.partitioned())
@@ -720,7 +729,7 @@ class PrimaryCompute : AutoCloseable {
         handles.add { vkDestroyImage(device, imageHandle, null) }
         val req = VkMemoryRequirements.calloc(s)
         vkGetImageMemoryRequirements(device, imageHandle, req)
-        val memory = allocate(s, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        val memory = allocate(s, req, MemoryPlacement.DEVICE)
         check(vkBindImageMemory(device, imageHandle, memory, 0L), "guide image bind")
         val viewInfo =
             VkImageViewCreateInfo.calloc(s)
@@ -735,33 +744,15 @@ class PrimaryCompute : AutoCloseable {
         return Guide(imageHandle, memory, viewHandle, format, stride)
     }
 
-    private fun allocate(s: MemoryStack, req: VkMemoryRequirements, properties: Int): Long {
-        val memory = VkPhysicalDeviceMemoryProperties.calloc(s)
-        vkGetPhysicalDeviceMemoryProperties(device.getPhysicalDevice(), memory)
-        for (i in 0 until memory.memoryTypeCount()) {
-            if (
-                ((req.memoryTypeBits() ushr i) and 1) == 0 ||
-                    (memory.memoryTypes(i).propertyFlags() and properties) != properties
-            )
-                continue
-            val out = s.mallocLong(1)
-            check(
-                vkAllocateMemory(
-                    device,
-                    VkMemoryAllocateInfo.calloc(s)
-                        .`sType$Default`()
-                        .allocationSize(req.size())
-                        .memoryTypeIndex(i),
-                    null,
-                    out,
-                ),
-                "allocate",
-            )
-            val handle = out.get(0)
-            memoryHandles.add(handle)
-            return handle
-        }
-        throw IllegalStateException("No Vulkan memory type")
+    private fun allocate(
+        s: MemoryStack,
+        req: VkMemoryRequirements,
+        placement: MemoryPlacement,
+    ): Long {
+        val info = VkMemoryAllocateInfo.calloc(s).`sType$Default`()
+        val handle = placement.allocate(device, s, req, info, "allocate")
+        memoryHandles.add(handle)
+        return handle
     }
 
     private fun storageBuffer(bytes: Long, usage: Int): Long {
@@ -784,7 +775,7 @@ class PrimaryCompute : AutoCloseable {
             handles.add { vkDestroyBuffer(device, handle, null) }
             val req = VkMemoryRequirements.calloc(s)
             vkGetBufferMemoryRequirements(device, handle, req)
-            val memory = allocate(s, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            val memory = allocate(s, req, MemoryPlacement.DEVICE)
             check(vkBindBufferMemory(device, handle, memory, 0L), "transport memory")
             return handle
         }
@@ -829,9 +820,13 @@ class PrimaryCompute : AutoCloseable {
     @Throws(Exception::class)
     private fun compile(s: MemoryStack, sdk: String?): Long {
         var source: String
-        PrimaryCompute::class.java.getResourceAsStream("/prism-primary.comp").use { input ->
+        val resource =
+            if (sceneDefines.isEmpty()) "/prism-primary.comp" else "/transport/scene-realtime.comp"
+        PrimaryCompute::class.java.getResourceAsStream(resource).use { input ->
             if (input == null) throw IllegalStateException("Missing path tracing kernel")
             var kernel = String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+            if (sceneDefines.isNotEmpty())
+                kernel = kernel.replace("#version 450", "#version 450\n" + sceneDefines)
             if (pathMedia) {
                 kernel =
                     kernel.replace(
@@ -1146,8 +1141,7 @@ class PrimaryCompute : AutoCloseable {
             val retainRadiance = accumulate && current.canAccumulateWith(previous)
             val reset = current.resetReason(previous)
             if (
-                reset != null &&
-                    (previous == null || celestial.phase !== previous.celestial.phase)
+                reset != null && (previous == null || celestial.phase !== previous.celestial.phase)
             ) {
                 System.out.printf(
                     "PRISM_CELESTIAL mode=%s phase=%s sunRadians=%.4f moonRadians=%.4f%n",
@@ -1161,10 +1155,7 @@ class PrimaryCompute : AutoCloseable {
             // exposure and changing sky illumination do not change membership.
             val updateMedia =
                 pathMedia &&
-                    (previous == null ||
-                        x != previous.x ||
-                        y != previous.y ||
-                        z != previous.z)
+                    (previous == null || x != previous.x || y != previous.y || z != previous.z)
             historyView = current
             val historyEnabled = reservoirs.tileSize != 0 || reservoirs.guided()
             val historyState = if (historyEnabled) writeBank + (if (reset == null) 2 else 0) else -1

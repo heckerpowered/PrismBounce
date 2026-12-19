@@ -46,6 +46,7 @@ The first sample uses the reuse pipeline. With `samples=1`, each pixel receives 
 | Mode | How to select it |
 | --- | --- |
 | Original renderer | Supply only the scene path to use the default `legacy` mode. You can keep the new JAR installed. |
+| Scene ReSTIR | `-Dprism.restir=realtime` uses local emitter proposals and short paths. Omit `prism.transport` and start with `samples=1`. |
 | Real-time transport | `-Dprism.transport=realtime` uses a bounded light budget, volume scattering and directional guiding. |
 | Reference transport | `-Dprism.transport=reference` samples light families independently and accumulates stationary views in the standalone renderer. |
 | Combined sampling | `-Dprism.transport=unified` defaults to `combined`. Set `-Dprism.restir=independent` to sample materials, lights, and the atmosphere independently. Independent mode uses the same subsurface scattering mixture and can use the same aperture with `area=true`. |

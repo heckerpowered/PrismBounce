@@ -199,6 +199,7 @@ bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,int query,out 
 // The CPU builds balanced binary trees from a uint primitive count; depth < 32.
 #ifdef PRISM_HARDWARE_RAYS
 layout(set=0,binding=9) uniform accelerationStructureEXT prismScene;
+// The upper byte caches coverage flags for the scene ReSTIR kernel.
 layout(std430,set=0,binding=10) readonly buffer NativePrimitiveMap { uint prismTriangleId[]; };
 
 void prismHardwareSurface(uint id,vec2 bary,out uint materialId,out vec2 uv){
@@ -218,10 +219,10 @@ bool traverseMesh(vec3 o,vec3 d,float minT,float maxT,int query,bool anyHit,out 
         if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
         #ifdef PRISM_CLUSTERS
         uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,false)
-            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)] & 0x00ffffffu;
 #else
         uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,false)
-            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)];
+            +rayQueryGetIntersectionPrimitiveIndexEXT(rq,false)] & 0x00ffffffu;
 #endif
         if(rayQueryGetIntersectionTEXT(rq,false)>=maxT)continue;
         uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*id;
@@ -242,10 +243,10 @@ bool traverseMesh(vec3 o,vec3 d,float minT,float maxT,int query,bool anyHit,out 
     if(anyHit)return true;
     #ifdef PRISM_CLUSTERS
     uint id=prismTriangleId[rayQueryGetIntersectionClusterIdNV(rq,true)
-        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)] & 0x00ffffffu;
 #else
     uint id=prismTriangleId[rayQueryGetIntersectionInstanceCustomIndexEXT(rq,true)
-        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)];
+        +rayQueryGetIntersectionPrimitiveIndexEXT(rq,true)] & 0x00ffffffu;
 #endif
     uint materialId;
     vec2 uv;

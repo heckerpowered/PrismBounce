@@ -13,6 +13,7 @@ data class ReservoirLayout(
     enum class Mode {
         DI,
         SCENE,
+        SCENE_REALTIME,
         INDEPENDENT,
         GUIDED,
         FOG,
@@ -88,6 +89,11 @@ data class ReservoirLayout(
                     if (oldFogSwitch != null) "fog"
                     else (if (TransportSettings.UNIFIED) "combined" else "di"),
                 )
+            if (requested == "realtime" && TransportSettings.UNIFIED) {
+                throw IllegalArgumentException(
+                    "Use prism.restir=realtime with prism.transport=legacy. For volume transport, select prism.transport=realtime alone."
+                )
+            }
             if (TransportSettings.VOLUME_WALK) {
                 requested = "independent"
             }
@@ -96,11 +102,12 @@ data class ReservoirLayout(
                     "combined" -> Mode.COMBINED
                     "di" -> Mode.DI
                     "scene" -> Mode.SCENE
+                    "realtime" -> Mode.SCENE_REALTIME
                     "independent" -> Mode.INDEPENDENT
                     "fog" -> Mode.FOG
                     else ->
                         throw IllegalArgumentException(
-                            "prism.restir must be combined, di, scene, independent or fog"
+                            "prism.restir must be combined, di, scene, realtime, independent or fog"
                         )
                 }
             if (TransportSettings.WAVEFRONT && mode != Mode.COMBINED)
@@ -164,7 +171,7 @@ data class ReservoirLayout(
                 if (enabled && bytes <= maxBytes) return ReservoirLayout(mode, 2, bytes)
                 return ReservoirLayout(mode, 0, 16L)
             }
-            if (mode == Mode.SCENE || mode == Mode.DI) {
+            if (mode == Mode.SCENE || mode == Mode.DI || mode == Mode.SCENE_REALTIME) {
                 // The four camera vectors in each bank describe the actual source dispatch.
                 for (tile in 1..2) {
                     val records = ((width + tile - 1L) / tile) * ((height + tile - 1L) / tile)
@@ -174,6 +181,7 @@ data class ReservoirLayout(
                 System.out.println(
                     "PRISM_RESTIR_FALLBACK reason=history exceeds maxStorageBufferRange"
                 )
+                if (mode == Mode.SCENE_REALTIME) return ReservoirLayout(mode, 0, 16L)
             }
             // Binding 11 is statically referenced even with sampling history disabled.
             return ReservoirLayout(Mode.INDEPENDENT, 0, 16L)

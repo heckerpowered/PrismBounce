@@ -10,6 +10,7 @@ shader features. Check `PRISM_NATIVE_RAYS` for the actual traversal and dispatch
 | Launch options added to the scene switch | Path |
 | --- | --- |
 | `-Dprism.transport=legacy` | Standalone DI, scene, fog or independent mode. Includes the common hit reconstruction and origin offset changes. |
+| `-Dprism.restir=realtime` (legacy only) | [Scene ReSTIR](README.md#scene-restir-real-time-sampling) with short paths and local emitter proposals. Leave `prism.transport` unset. |
 | `-Dprism.transport=realtime` | Budgeted light sampling, directional feedback, height fog and cloud walks, planar path MIS and optional RR specular motion. |
 | `-Dprism.transport=reference` | Independent surface and volume paths, no feedback, explicit planar connections, SHaRC or F2 VCM. |
 | `-Dprism.transport=unified -Dprism.restir=independent` | Independent paths with the new material, light and atmosphere sampling. Uses the same scattering mixture and, with `-Dprism.area=true`, the same lens as combined mode. |

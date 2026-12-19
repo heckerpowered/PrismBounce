@@ -36,7 +36,10 @@ object TransportSettings {
     @JvmField
     val ROULETTE_START: Int =
         if (UNIFIED) depth("rouletteStart", if (REALTIME) 2 else 3, 2, 65) else 3
-    @JvmField val PATH_MEDIA: Boolean = VOLUME_WALK || option("pathMedia", UNIFIED)
+    // The short-path kernel handles glass directly and has no camera-medium pass.
+    private val sceneRealtime = !UNIFIED && System.getProperty("prism.restir") == "realtime"
+    @JvmField
+    val PATH_MEDIA: Boolean = !sceneRealtime && (VOLUME_WALK || option("pathMedia", UNIFIED))
     @JvmField val MAX_INTERFACES: Int = if (PATH_MEDIA) pathLimit("maxInterfaces", 16, 1) else 0
     @JvmField
     val GRID: Grid =

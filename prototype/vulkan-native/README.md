@@ -122,6 +122,7 @@ Choose a JVM option before launching the native renderer.
 | Option | First camera sample per pixel |
 | --- | --- |
 | `-Dprism.restir=di` (legacy default) | Two fresh area-light proposals at the first surface and up to two reprojected proposals |
+| `-Dprism.restir=realtime` (legacy only) | [Short paths with local emitter sampling](#scene-restir-real-time-sampling) and temporal reuse |
 | `-Dprism.restir=scene` | Two fresh paths and up to two replays from the previous dispatch of this renderer |
 | `-Dprism.restir=independent` | One independent path with the same lighting model as `scene` |
 | `-Dprism.restir=fog` | Local fog resampling with approximate overhead sky visibility |
@@ -140,7 +141,7 @@ History lasts one dispatch per renderer. Two banks use 64 bytes per tile plus
 Select `independent` to disable reuse while keeping the same light proposals.
 Scenes with no PBE1 emitters automatically use independent sampling in DI mode.
 
-All modes include sunlight and moonlight, PBE1 area lights, surface bounces,
+The shared transport modes include sunlight and moonlight, PBE1 area lights, surface bounces,
 sky and clouds on escape, and single scattering along each of up
 to three segments. Outside `fog` mode the medium samples the upper sky hemisphere. Sunlight, moonlight and
 local lighting can connect to a surface or fog point through smooth glass. A BSDF hit on an emitter through such glass is excluded from the straight
@@ -169,6 +170,64 @@ Each async renderer keeps its own history banks. In `scene` mode they
 need 32 bytes per tile plus 128 bytes for camera data. Tiles are 1×1 by default.
 If the buffer would exceed `maxStorageBufferRange`, the renderer tries 2×2
 tiles and then independent sampling.
+
+### Scene ReSTIR real-time sampling
+
+Use `-Dprism.restir=realtime` with `samples=1` in the scene properties.
+Leave `prism.transport` unset or set it to `legacy`. This selects the dedicated
+short-path kernel. It uses the captured albedo and a fixed sun direction. It
+does not evaluate the PBR archive, distant terrain, SHaRC or the volume walk.
+The full build supplies RR guides. The standalone build writes the display
+image directly. If neither history tile size fits, the renderer still traces
+a fresh path with reuse disabled.
+
+For nested media and directional guiding, use `-Dprism.transport=realtime`
+alone. Selecting both real-time estimators at once is an error.
+
+For the measured KHR configuration, also set `-Dprism.native.rays=hardware`,
+`-Dprism.rt.dispatch=compute`, `-Dprism.rt.clustered=false` and
+`-Dprism.rt.partitioned=false`. Resolution, DLAA, ray reconstruction and
+frame generation are host settings. This mode traces a fresh camera path
+at every input pixel, writes RR guides in the full build and retains up to
+three path segments. Workgroups permute complete 32×32 blocks for coherent
+angular sampling. This changes neither coverage nor input resolution.
+
+* A static Walker alias table samples the global PBE1 distribution. Where
+  available, three quarters of draws use its restriction to the receiver's
+  4-block cell and its 26 neighbors. The remaining draws retain global support.
+  Each 8-byte entry packs two 16-bit emitter indices and one float threshold.
+  A separate random draw tests that threshold so the fractional precision
+  does not depend on the number of columns. Above 65,536 emitters, or if the
+  table exceeds the device range or grid limits, sampling uses the global CDF.
+* At the first surface, resample a fresh emitter triangle together with
+  proposals from the reprojected pixel and a cardinal neighbor. Require the
+  same oriented receiver triangle, draw new points on the emitters and
+  evaluate visibility and glass for the selected point. Only fresh triangle
+  proposals enter the next bank, including those dark at the current point.
+  Both sides of direct-light MIS use the receiver's mixture PDF. A reused
+  proposal is weighted by the ratio of receiver to source PDF during
+  resampling. At one sample per pixel with 1×1 tiles,
+  blend half of the reprojected diffuse lighting into the current estimate.
+  This temporal filter may lag a change in lighting. Emission, surface color,
+  direct sun and the camera segment's fog remain current.
+* Apply extinction on every segment. Weight a single scattering segment by
+  its interaction probability and path throughput, then sample local light,
+  sun or sky with inverse probability compensation. The default split is
+  1/2 local, 1/4 sun and 1/4 sky. If either the emitter table is empty or
+  the sky is off, allocate all samples to the remaining light family.
+  A local proposal uses a random neighborhood along the segment. The actual
+  interaction distance still uses equiangular sampling.
+* If every optical interface is axis-aligned with IOR above sqrt(2),
+  perpendicular exits undergo total internal reflection. Use the parallel
+  slab solution for the supported two-interface paths. Local light uses a
+  scalar Newton solve with endpoint and visibility checks. Distant light
+  reuses the two nearest interface hits along the refracted ray and checks
+  both faces for coplanar blockers. Other captures keep the general solver.
+  The camera still uses opaque and cutout geometry.
+
+`PRISM_REALTIME` reports the extra table size in bytes and whether the parallel
+glass specialization was selected. `PRISM_RESTIR` reports the history size.
+The camera sample count does not limit the number of visibility rays.
 
 ## Geometry range and optional far fields
 
