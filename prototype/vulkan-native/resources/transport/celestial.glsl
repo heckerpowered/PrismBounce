@@ -12,7 +12,7 @@ const float solarCap=.0000108; // 1 - cos(angular radius)
 const float moonCap=PRISM_MOON_CAP;
 const vec3 fullMoonIrradiance=vec3(.88,1.03,1.30)*PRISM_MOON_STRENGTH;
 uint skyCode(){
-    uint code=camera.samplesAndWitness>>16u;
+    uint code=(camera.samplesAndWitness>>16u)&0x7fffu;
     return code<=8u?code:0u;
 }
 vec3 orbitDirection(uint turn){
@@ -92,18 +92,32 @@ bool litMoon(vec3 d){
     return waxingSide()*q.x>=(1.-2.*fraction)*sqrt(max(0.,1.-q.y*q.y));
 }
 
-// Camera rays see radiance per steradian. A next-event or VCM launch
-// divides by the mixture PDF once. Both use the same illuminated region.
-vec3 diskRadiance(vec3 d,bool sampled){
-    if(d.y<=0.)return vec3(0);
-    bool solar=insideDisk(d,sunDirection(),solarCap);
-    bool lunar=litMoon(d);
-    vec3 L=vec3(0);
-    if(solar)L+=solarIrradiance/(skyTurn*solarCap);
-    if(lunar)L+=fullMoonIrradiance/(skyTurn*moonCap);
-    if(!sampled)return L;
+// Both proposals live in solid angle, including overlapping disks. A
+// direction below the horizon is a null draw; do not renormalize the cap.
+float diskPdf(bool solar,bool lunar){
+    if(!solar && !lunar)return 0.;
     vec2 probability=diskProbabilities();
     float pdf=solar?probability.x/(skyTurn*solarCap):0.;
     if(lunar)pdf+=probability.y/(skyTurn*moonCap*illuminatedFraction());
+    return pdf;
+}
+
+float diskPdf(vec3 d){
+    return d.y>0.?diskPdf(insideDisk(d,sunDirection(),solarCap),litMoon(d)):0.;
+}
+
+vec3 diskEmission(bool solar,bool lunar){
+    vec3 L=vec3(0);
+    if(solar)L+=solarIrradiance/(skyTurn*solarCap);
+    if(lunar)L+=fullMoonIrradiance/(skyTurn*moonCap);
+    return L;
+}
+
+vec3 diskRadiance(vec3 d,bool sampled){
+    if(d.y<=0.)return vec3(0);
+    bool solar=insideDisk(d,sunDirection(),solarCap),lunar=litMoon(d);
+    vec3 L=diskEmission(solar,lunar);
+    if(!sampled)return L;
+    float pdf=diskPdf(solar,lunar);
     return pdf>0.?L/pdf:vec3(0);
 }

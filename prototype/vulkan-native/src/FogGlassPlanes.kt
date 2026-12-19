@@ -16,12 +16,25 @@ import java.util.HashMap
 object FogGlassPlanes {
     @JvmRecord
     private data class Plane(
-        val optics: Int,
+        val mediumKey: Int,
         val nx: Double,
         val ny: Double,
         val nz: Double,
         val offset: Double,
     )
+
+    @JvmRecord private data class TrianglePlane(val key: Plane, val area: Double)
+
+    private class Support {
+        @JvmField val id: Int
+        @JvmField val triangle: Int
+        @JvmField var area: Double = 0.0
+
+        constructor(id: Int, triangle: Int) {
+            this.id = id
+            this.triangle = triangle
+        }
+    }
 
     /**
      * Read optional optical measurements after the hardware layout has checked the original MTL1.
@@ -70,9 +83,18 @@ object FogGlassPlanes {
         val materialBase = 2 + scene[0]
         val triangles = scene[4]
         val triangleBase = 6 + 10 * scene[3]
-        val representatives = ArrayList<Int>()
-        val byPlane = HashMap<Plane, Int>()
+        val supports = ArrayList<Support>()
+        val byPlane = HashMap<Plane, Support>()
         var planeIds: IntArray? = null
+        val bounds =
+            floatArrayOf(
+                Float.POSITIVE_INFINITY,
+                Float.POSITIVE_INFINITY,
+                Float.POSITIVE_INFINITY,
+                Float.NEGATIVE_INFINITY,
+                Float.NEGATIVE_INFINITY,
+                Float.NEGATIVE_INFINITY,
+            )
         for (i in 0 until triangles) {
             val at = triangleBase + 16 * i
             val material = scene[at + 15]
@@ -81,34 +103,67 @@ object FogGlassPlanes {
             val optics = scene[materialBase + 4 + 8 * material + 7]
             if (optics == 0) continue
             if ((optics ushr 24) == 0) throw IllegalArgumentException("Invalid MTL1 glass IOR")
-            val plane = plane(scene, at, optics)
+            // The support's representative also identifies its volume. Two
+            // coplanar materials can share IOR and tint but scatter differently.
+            val plane = plane(scene, at, if (TransportSettings.PATH_MEDIA) material else optics)
             if (plane == null) continue
             if (planeIds == null) {
                 planeIds = IntArray(triangles)
             }
-            var id = byPlane.get(plane)
-            if (id == null) {
-                representatives.add(i)
-                id = representatives.size
-                // zero identifies the direct connection
-                byPlane.put(plane, id)
+            var support = byPlane.get(plane.key)
+            if (support == null) {
+                support = Support(supports.size + 1, i)
+                // zero identifies a direct connection
+                supports.add(support)
+                byPlane.put(plane.key, support)
             }
-            planeIds[i] = id
+            planeIds[i] = support.id
+            if (TransportSettings.REALTIME) {
+                for (k in 0 until 9) {
+                    val axis = k % 3
+                    val value = java.lang.Float.intBitsToFloat(scene[at + k])
+                    bounds[axis] = Math.min(bounds[axis], value)
+                    bounds[axis + 3] = Math.max(bounds[axis + 3], value)
+                }
+                support.area += plane.area
+            }
         }
-        val words = Math.addExact(1 + representatives.size, if (planeIds == null) 0 else triangles)
+        var words = Math.addExact(1 + supports.size, if (planeIds == null) 0 else triangles)
+        if (TransportSettings.REALTIME && !supports.isEmpty()) {
+            words = Math.addExact(words, 7 + supports.size)
+        }
         val out = Arrays.copyOf(scene, Math.addExact(scene.size, words))
         var at = scene.size
-        out[at++] = representatives.size
-        for (triangle in representatives) {
-            out[at++] = triangle
+        out[at++] = supports.size
+        for (support in supports) {
+            out[at++] = support.triangle
         }
         if (planeIds != null) {
             System.arraycopy(planeIds, 0, out, at, triangles)
         }
+        if (TransportSettings.REALTIME && !supports.isEmpty()) {
+            // Only the realtime shader consumes the six bounds and the N+1
+            // normalized CDF entries after the existing triangle-to-plane map.
+            at += triangles
+            for (value in bounds) {
+                out[at++] = java.lang.Float.floatToRawIntBits(value)
+            }
+            var total = 0.0
+            for (support in supports) {
+                total += support.area
+            }
+            var sum = 0.0
+            out[at++] = 0
+            for (i in 0 until supports.size) {
+                sum += supports.get(i).area
+                val probability = 0.75 * sum / total + 0.25 * (i + 1) / supports.size
+                out[at++] = java.lang.Float.floatToRawIntBits(probability.toFloat())
+            }
+        }
         return out
     }
 
-    private fun plane(scene: IntArray, at: Int, optics: Int): Plane? {
+    private fun plane(scene: IntArray, at: Int, mediumKey: Int): TrianglePlane? {
         val x = (java.lang.Float.intBitsToFloat(scene[at])).toDouble()
         val y = (java.lang.Float.intBitsToFloat(scene[at + 1])).toDouble()
         val z = (java.lang.Float.intBitsToFloat(scene[at + 2])).toDouble()
@@ -128,6 +183,7 @@ object FogGlassPlanes {
         nz /= length
         // Canonicalize signed zero. Distinct keys remain disjoint through triangle IDs,
         // including when rounding splits a nearly coplanar pair into separate supports.
-        return Plane(optics, nx + 0.0, ny + 0.0, nz + 0.0, (nx * x + ny * y + nz * z) + 0.0)
+        val key = Plane(mediumKey, nx + 0.0, ny + 0.0, nz + 0.0, (nx * x + ny * y + nz * z) + 0.0)
+        return TrianglePlane(key, 0.5 * length)
     }
 }

@@ -10,9 +10,11 @@ shader features. Check `PRISM_NATIVE_RAYS` for the actual traversal and dispatch
 | Launch options added to the scene switch | Path |
 | --- | --- |
 | `-Dprism.transport=legacy` | Standalone DI, scene, fog or independent mode. Includes the common hit reconstruction and origin offset changes. |
+| `-Dprism.transport=realtime` | Budgeted light sampling, directional feedback, height fog and cloud walks, planar path MIS and optional RR specular motion. |
+| `-Dprism.transport=reference` | Independent surface and volume paths, no feedback, explicit planar connections, SHaRC or F2 VCM. |
 | `-Dprism.transport=unified -Dprism.restir=independent` | Independent paths with the new material, light and atmosphere sampling. Uses the same scattering mixture and, with `-Dprism.area=true`, the same lens as combined mode. |
 | `-Dprism.transport=unified -Dprism.restir=di` | Same lighting with direct sample reuse. |
-| `-Dprism.transport=unified -Dprism.spectral=true` | Four wavelengths per path, RGB2Spec surface response. |
+| `-Dprism.transport=unified -Dprism.spectral=true` | Four wavelengths until dispersion selects one, RGB2Spec surface response and optical absorption. |
 | `-Dprism.transport=unified -Dprism.rt.compact=true -Dprism.rt.opacity=true -Dprism.rt.dispatch=compute` | Standard KHR geometry with compacted BLAS and PBO2 cutouts. |
 
 The unified preset enables the following boolean properties. Override a property with
@@ -20,6 +22,7 @@ The unified preset enables the following boolean properties. Override a property
 
 | NAME | Scope |
 | --- | --- |
+| `pathMedia` | Trace tagged closed dielectric boundaries on eye and indirect paths. Disabling this retains the earlier direct glass connections. Realtime and reference always track media. |
 | `extendedGlass` | Single planar reflection and two consecutive glass panes in the light, sky and volume estimators. Four-plane records fit up to 65,535 oriented supports per scene. Larger captures keep reflection and one refractive pair. |
 | `gpuLightTree` | GPU Morton ordering, bottom-up light hierarchy and reverse emitter indices, once per renderer. Set false for CPU median splits. Traversal and density evaluation run on the GPU in both cases. |
 | `hashedAlpha` | Blend adjacent scales of a stable capture-space hash with uniform threshold correction. Camera, emitter and shadow queries share the same pattern. |
@@ -29,7 +32,7 @@ The unified preset enables the following boolean properties. Override a property
 | `solidAngle`, `warpProduct` | Solid-angle triangles with an optional receiver cosine warp. Small or nearly singular projections use the area branch. Both share a mixture with the emission texture distribution. |
 | `eon`, `cltc` | Rough diffuse energy compensation and clipped cosine sampling with a uniform defensive lobe. Setting `cltc=false` uses cosine sampling of EON. |
 | `skySampling` | Equal-solid-angle sky CDF, separate sun and moon disk sampling, optional portal proposals. Direct lighting and BSDF hits use complementary weights. |
-| `atmosphere` | Spherical transmittance, multiple scattering, sky-view tables indexed by source elevation, and finite-segment aerial perspective. |
+| `atmosphere` | Spherical transmittance, multiple scattering and sky-view tables indexed by source elevation. Realtime and reference sample local air collisions. The other profiles use finite-segment aerial perspective. |
 
 Optional `transport.properties` lives next to `scene.properties`. Portal coordinates are
 capture-relative blocks. Each row contains one corner and two independent edge vectors.
@@ -73,6 +76,238 @@ are evaluated with the current wavelength packet. Light sources, atmosphere,
 the SHaRC cache, VCM photon flux and glass filter inputs are RGB models.
 There is no measured spectral material library.
 
+## Realtime light transport
+
+Add `-Dprism.transport=realtime` to the scene switch. Start with `samples=1`
+in `scene.properties`. This selects the same camera and medium walk as
+`reference` and keeps explicit planar light connections. Both profiles
+override `prism.restir`, skip SHaRC and leave F2 VCM disabled. The default
+without a transport switch remains `legacy`.
+
+If the capture has no tagged optical surfaces, both walks omit boundary
+tracking and explicit glass proposals. They still sample the same height
+fog and cloud free flights. Straight shadow connections use the same near
+bound as the continued ray.
+
+The realtime path has a **light sampling budget per vertex**. When the
+celestial disks can contribute, the first scattering vertex reserves
+one draw for them. It also draws one of the available local and sky
+families. Later vertices draw one family in total. A draw can fail or
+require several visibility segments. The budget does not bound the total
+ray count, path length or frame time.
+
+The light tree and an estimate of sky and disk energy predict useful
+families. A uniform component keeps every available family in the mixture.
+The same probability is used on direct samples and on continued paths that
+hit a light or escape. The per-path Sobol base point is reused across
+depths with independently scrambled coordinates.
+
+The current one-sided diffuse receiver can exclude a whole family before
+drawing it. The realtime shader first checks whether any tagged optical
+support can bend a path into the receiving hemisphere. If none can, it
+tests the light tree bounds, both disk radii and the sky hemisphere.
+An individual back-facing chord can still seed a refracted connection.
+Volume phase functions keep full-sphere support. This culling assumes
+the opaque receiver cannot transmit light through its back face.
+
+### Directional feedback
+
+With `-Dprism.guiding=true` (the realtime default), the first surface
+vertex looks up the previous dispatch's proposal by block, dominant face
+and active medium. Each cell contains eight directional masses, a key,
+a count and the relative returns of local and sky lighting. The direction
+bins divide the cosine-weighted hemisphere into four azimuth sectors and
+two bands of equal projected area. The same mixture of guided and natural
+BSDF PDFs weights NEE and continuation. At least 37.5% of the probability
+stays with the BSDF sampler.
+
+At most one first sample per 4×4 pixel tile contributes training data. The
+suffix after primary direct lighting trains the directional distribution.
+Quantization and bounded training weights affect future choices only. A
+key mismatch falls back to the ordinary proposal. The two banks use up
+to `2 × 65536 × 48` bytes (6 MiB) per renderer within `prism.historyMiB`.
+The write bank is cleared before rendering. No current-frame atomics are
+read as a proposal. Camera cuts and sky resets ignore the old bank.
+Async RR has separate banks for each renderer. Set `-Dprism.guiding=false`
+to disable this feedback. Reference mode never reads it.
+
+### Specular path densities
+
+An exterior connection chooses a straight chord or a planar reflection.
+The latter has probability 1/16 when extended glass is available. Its
+plane CDF mixes area weighting (75%) and uniform selection (25%).
+Outside the optical bounds a chord uses an any-hit shadow ray. Inside
+the bounds the closest intersection either blocks the chord or seeds
+a refractive pair. A second pair can be added when the support IDs fit.
+The solver uses a bracketed Newton step for parallel slabs and propagates
+ray differentials through the general planar chain.
+
+For a solved chain let `p` denote the light family probability, `m` the
+discrete connection probability, `q` the conditional endpoint density and
+`F` the product of the sampled Fresnel event probabilities. Let `J` be
+the endpoint area or outgoing solid angle per unit incident solid angle.
+The power heuristic compares `p m q J / F` with the BSDF or phase PDF.
+This is equivalent to comparing `p m q J` with the continuation PDF
+times `F`. Physical attenuation is applied separately. A continued ray
+must reproduce the same selected supports, solution and visibility for
+the competing density to be nonzero. The sky dome and disks have distinct
+PDFs even when they share the same connection. Arbitrary caustics can
+still have high variance.
+
+### Reconstruction
+
+Only the full realtime client with tagged optical geometry publishes the
+optional specular motion field. Set `-Dprism.opticalMotion=false` to omit
+it. When unused, realtime skips the RG16F allocation and write (four bytes
+per render pixel before image alignment). The first physical
+depth remains available to the host for ordinary camera motion. The
+specular field uses current-to-previous NDC displacement in RG16F.
+The diagnostic witness keeps first-surface motion in pixels.
+
+During camera translation the guide follows the dominant smooth branch at
+the reference IOR for up to four interfaces. A single mirror uses the
+reflected virtual point. Other stationary finite endpoints use a two-variable
+Newton solve from the previous eye. A sky endpoint retains its direction.
+If the previous ray leaves the recorded triangles, switches dominant lobe,
+or fails to converge, the guide falls back to the front surface. A pinhole
+color sample with matching outgoing directions can reuse the first two
+guide intersections. Lens samples always trace their own rays.
+
+This is one motion field for static supports. It does not track object
+animation or separate overlapping reflection and transmission histories.
+Refraction in the specular field is a reconstruction heuristic. Guide
+choices never select Fresnel branches in the radiance estimator. The
+standalone client allocates no RR images and skips this work entirely.
+
+### Standalone progressive accumulation
+
+With the standalone JAR, `-Dprism.accumulate=true` retains a running
+linear RGB mean per pixel before clipping and tone mapping. It defaults
+to on for `reference` and off for `realtime`. The full client leaves
+reconstruction to RR. Use the same accumulation setting when comparing
+the two profiles.
+
+Each pixel uses three FP32 values and a frame count. Frames have equal
+sample counts. The weight of each new finite frame is 1/n, with n limited
+to 2²⁴. A change of camera position, orientation, field of view, resolution,
+sample count, cloud altitude or drift, sky intensity, moon phase or packed
+orbit angles starts a new mean. Moving the camera never reprojects color
+from the previous view. World time can change the light even when the
+camera is still. For a fixed sun, set `-Dprism.celestial=false`.
+
+The 16 bytes per pixel share the storage buffer with the proposal banks.
+If the remaining `prism.historyMiB` budget or device range is too small,
+the renderer keeps normal per-frame output. The `PRISM_ACCUMULATION`
+log line reports the effective allocation.
+
+## Path length and reference mode
+
+The unified and wavefront presets share these defaults.
+
+| JVM property after `-Dprism.` | Default | Meaning |
+| --- | --- | --- |
+| `maxBounces` | 6 | Number of continuations from surfaces and volume collisions, from 2 through 64. The final vertex still samples lights. |
+| `rouletteStart` | 3 | First continuation subject to Russian roulette, from 2 through 65. A value above a finite budget disables roulette for that budget. |
+| `maxInterfaces` | 16 | Smooth reflections or refractions per leg, from 1 through 64. Equal-index crossings consume no budget. |
+
+Russian roulette uses the largest active throughput channel and removes the
+reversible radiance scaling from refraction. Survivors divide by their
+survival probability. Straight emitter, sky and celestial disk samples share
+complementary MIS weights with direction sampling. Discrete Fresnel choices
+are separate from the continuous direction PDF.
+
+Realtime and reference rely on roulette for both path lengths by default.
+They use the same ranges above for explicit caps, which can truncate energy.
+Roulette starts at continuation 2 in realtime and 3 in reference. A lossless
+total-internal-reflection orbit can terminate by roulette as well.
+
+For an independent comparison use `-Dprism.transport=reference` with the same
+scene, exposure, sampling count, lens and spectral settings. It samples
+each available light family at air vertices and straight local connections
+inside closed media. Specular paths reach light sources by continuation.
+Both volume walks omit the loaded-terrain fade and sample ground fog and
+cloud scattering. The older interactive profiles keep single-scatter fog.
+All profiles retain captured geometry, texture filtering, optional diffusion
+and the display path. Tone mapping, output range limits and any reconstruction
+affect the displayed result. No frame time, convergence comparison or
+whole-scene physical accuracy has been established for these new profiles.
+
+## Optical volumes
+
+The glass word in `materials.mtl` or the matching `fog-optics.bin` provides
+the refractive index and linear RGB transmittance for one block. Only
+tagged triangles form optical boundaries. Use closed meshes with outward
+winding. A name such as water or ice alone creates no volume. Covered
+paint on a cutout remains a surface. Untagged surfaces need no new data.
+
+A ray from outside the capture initializes camera membership on first use
+and whenever the eye moves. Rotation alone preserves membership in static
+geometry. Lens samples across an interface get their own initialization.
+The camera stack uses 16 bytes at the end of binding 11. Its first word
+holds the active medium. The other three pack one-based material IDs using
+`b = max(4, bitLength(materialCount))` bits each. Capacity is
+`1 + 3 × floor(32 / b)`, for example 13 layers with 255 materials or
+7 layers with 4095. See `PRISM_MEDIA` for each capture. An overlap beyond
+that capacity terminates the path. The largest
+signed priority wins, with more recent entries winning ties. Opposite
+faces of touching blocks are resolved together. Matching optical properties,
+priorities and density fields identify a continuous medium across sprite
+IDs. Use the same settings on every face. A reflection, including total
+internal reflection, keeps the incoming layers.
+
+These optional `transport.properties` entries illustrate a tagged volume
+with zero-based MTL1 ID 7.
+
+```properties
+medium.7.priority=2
+medium.7.scattering=0.06
+medium.7.anisotropy=0.7
+medium.7.abbeNumber=58
+```
+
+Each setting defaults to zero. Scattering is a scalar coefficient per
+block at unit density, from 0 to 10000. Zero leaves absorption alone.
+Henyey–Greenstein anisotropy ranges from −0.99 through 0.99. Positive
+values favor forward scattering. A sampled free flight accounts for
+out-scattering through survival. Light connections include it explicitly.
+Both raise the unit transmittance to the integrated density along the
+segment. A path can scatter repeatedly and exit at another position.
+
+In spectral mode, a positive Abbe number (1 through 10000) fits a two-term
+Cauchy curve to the captured d-line index and the
+[F and C line separation](https://media.schott.com/api/public/content/aaa572afd854434fb7b3faa4bc46103f?v=c0f4fa52#page=2).
+The first dispersive interface keeps the uniformly sampled hero wavelength
+and compensates for dropping its three companions once. Camera paths and
+planar light connections use the same wavelength for geometry and absorption.
+RGB rendering uses the captured index directly.
+
+For varying particle concentrations, add a raw density field to that
+medium. This example needs exactly 16384 bytes beside the scene file.
+
+```properties
+medium.7.densityFile=pool.raw
+medium.7.densitySize=32 16 32
+medium.7.densityOrigin=-4 0 -4
+medium.7.densityCellSize=0.25
+```
+
+Size and origin use XYZ order. The origin is the minimum corner in
+capture-relative blocks. Cell size defaults to one block. Consecutive
+unsigned bytes advance along X, then Y, then Z. Values 0 and 255 mean
+zero and unit density. The field is zero outside the grid. With no file,
+density is uniformly one. A voxel traversal integrates the piecewise
+constant field for free flights and shadow segments. Density scales
+absorption and scattering while the host medium retains its refractive index.
+
+An interior vertex samples visible local lights and, with a single layer,
+can connect to a light or the sky through one smooth exit. Exterior planar
+proposals cover reflections and one or two panes. Unified and wavefront
+assign a matching connection to the explicit strategy. Realtime combines
+the two strategies using the light and continuation densities above.
+Nested, internally reflected and unsolved chains stay on the traced path.
+These can be noisy, especially for small lights. Reference reaches all
+such chains by continuation.
+
 ## Sun, moon and cloud visibility
 
 The renderer reads the current frame's sun angle, moon angle and Minecraft
@@ -92,13 +327,50 @@ has no disk samples or moonlit sky, while the night retains a small airglow.
 The defaults are artistic. Cloud density affects transmittance along each
 traced segment. It never changes the phase, source power or disk PDF.
 
+Realtime and reference draw competing free flights in the height fog,
+captured voxel clouds and local clear air. The first event wins. The fog
+uses an analytic column integral and its inverse. Both cloud free flights
+and shadow transmittance use a two-axis DDA over the periodic texture.
+The entry cell depends on the direction at an exact face. Corner crossings
+advance both axes. The layer is four blocks high with 12-block horizontal
+cells and a range of 1728 blocks per segment. The assumed single-scattering albedo and Henyey–Greenstein
+anisotropy are 0.86 and 0.37 for near-ground fog, 1 and 0.82 for clouds.
+Finite connections use the same extinction fields. An escape uses the
+clear sky after surviving the local media.
+
+### Local air and the distant sky
+
+With `atmosphere=true`, the two walks sample air molecules and aerosols
+inside the bounds of the captured mesh and outermost far terrain tile.
+The box includes a one-block margin for surface offsets and stops at
+10 km above sea level, where the planetary ozone profile starts. Local
+height is planar. Density is constant below sea level and falls exponentially
+above it with scale heights of 8 km and 1.2 km. One block is one meter.
+The two columns use the same analytic integral and inverse as height fog.
+
+Rayleigh scattering uses the normalized phase function 3(1 + cos² θ)/(16π).
+The free flight selects one RGB coefficient with equal probability. Each
+channel divides its survival or collision density by the corresponding
+mixture average. The spectral walk uses the same proposal and evaluates
+the target with a λ⁻⁴ law calibrated at 550 nm. Aerosols have a scalar
+extinction of 0.00444 per km at sea level, single-scattering albedo 0.9
+and a Henyey–Greenstein phase function with g = 0.8.
+
+Air events use the same visibility queries, scene lights and subsequent
+bounces as other volume events. The finite path no longer adds an
+unoccluded clear-sky source. Explicit light connections integrate both
+extinctions. For distant sources the planetary lookup starts at the local
+box exit, or at the receiver when the ray misses the box. The far sky
+still approximates the external atmosphere. Low sample counts can produce
+noise in thin air and around strongly forward-scattering volumes.
+
 The atmosphere stores a clear-sky response to unit irradiance for six
 observer altitudes and 19 source elevations, with denser spacing near the
 horizon. Both sources use the same table in their own azimuth frames.
 The sky proposal interpolates ground-level CDFs and mixes the sources by
 estimated energy. Its uniform component retains support for clouds.
-For short aerial segments the two scattering terms share one extinction
-integral. An abrupt change of more than one degree, a disk center crossing
+In the older profiles the short aerial segments share one extinction
+integral for both sources. An abrupt change of more than one degree, a disk center crossing
 the horizon or a phase change invalidates lighting history in each renderer
 slot. `PRISM_CELESTIAL` reports the selected phase and orbit angles in radians.
 
@@ -223,8 +495,10 @@ not guarantee lower frame times.
 
 `-Dprism.transport=wavefront -Dprism.restir=combined` keeps the same visibility,
 camera proposal, random streams and reuse passes. The new indirect sample at
-each shaded pixel advances by one segment at a time on compute. The two bounces
-compact survivors, sort 24 directional bins and classify shading work. Replays,
+each shaded pixel advances by one segment at a time on compute. Each bounce
+compacts survivors, sorts 24 directional bins and classifies shading work.
+At the first optical boundary the general shader finishes that path locally
+so the queue can keep its compact air-only state. Replays,
 additional independent camera samples and the final combination stay in the
 consumer shader. It can use SER with `-Dprism.rt.clustered=false
 -Dprism.rt.partitioned=false -Dprism.rt.dispatch=ser` on supported devices.
@@ -265,6 +539,9 @@ and dispatch without SHaRC. A lost Vulkan device still stops rendering.
 
 The renderer updates one independent path per 5×5 block, resolves entries, and
 queries the cache on sufficiently long, non-emitting opaque secondary hits.
+Optical boundaries and vertices inside a medium bypass the cache. Camera
+samples starting in a medium or hitting an optical boundary also bypass
+the air-side surface reservoirs.
 `-Dprism.sharc.log2=18` selects 2¹⁸ slots, adjustable from 16 through 23.
 The cache resets at camera cuts and large lighting changes and uses synchronous RR.
 Look for `PRISM_SHARC_INIT`, `PRISM_SHARC_RESET` or `PRISM_SHARC_DISABLED`.
@@ -319,7 +596,8 @@ all photon arrivals. Small buckets are evaluated in full. Larger buckets use
 a stratified subset weighted by the inverse sampling fraction. Merging checks
 actual cell coordinates after hashing, uses a finite disk and rejects mismatched
 normals and layers. The approximation can blur thin edges. In-scattered fog
-and smooth glass connections stay on the eye paths. Scattering materials sample
+and specular connections stay on the eye paths. An immersed emitter stays
+with the eye estimator. Scattering materials sample
 a fresh surface or diffusion path per iteration.
 The screenshot renderer borrows immutable scene buffers, owns its FP32 accumulation buffer and photon
 map, and releases them after the graphics fence for the final readback.
@@ -351,6 +629,9 @@ compilers and unavailable device features leave ordinary shader coverage active.
 
 ## Implementation references
 
+- [Manifold next event estimation](https://doi.org/10.1111/cgf.12681), [specular manifold sampling](https://rgl.epfl.ch/publications/Zeltner2020Specular) and [practical path guiding](https://doi.org/10.1111/cgf.13227)
+- [Streamline RR motion inputs](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) and [mc-dlss guide contract](https://github.com/snowmii/mc-dlss/blob/d2ca18c8f587a451ec4c4c2dbb9f3c5f7b689ed1/src/main/kotlin/me/snowmii/dlss/api/RayReconstruction.kt)
+- [Dielectric scattering](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF), [transmittance](https://pbr-book.org/4ed/Volume_Scattering/Transmittance) and [volume path integration](https://pbr-book.org/4ed/Light_Transport_II_Volume_Rendering/Volume_Scattering_Integrators)
 - [Vulkan acceleration structures](https://docs.vulkan.org/spec/latest/chapters/accelstructures.html) and [four-state opacity micromaps](https://docs.vulkan.org/features/latest/features/proposals/VK_KHR_opacity_micromap.html)
 - [Hashed alpha testing](https://casual-effects.com/research/Wyman2017Hashed/Wyman2017Hashed.pdf)
 - [Triangle solid angle](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) and [product warps](https://doi.org/10.1111/cgf.14060)

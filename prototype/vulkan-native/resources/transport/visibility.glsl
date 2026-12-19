@@ -60,7 +60,7 @@ bool canUseLeader(ivec2 pixel){
 int compatibleSpatial(CameraRay ray,ivec2 tile){
     if(any(lessThan(tile,ivec2(0))) || any(greaterThanEqual(tile,tileCount())))return -1;
     uvec4 header=historyRecords[tileRecord(tile,writeBank())];
-    if(header.x==0u)return -1;
+    if(header.x==0u || header.w==0u)return -1;
     float z=dot(ray.surface.point-camera.eyeFov.xyz,camera.forwardAspect.xyz);
     float otherDepth=uintBitsToFloat(header.z);
     if(dot(decodeNormal(header.y),ray.surface.normal)<.92 ||
@@ -120,6 +120,7 @@ ivec2 sourceTiles(CameraRay ray){
 // Re-shade a sparse set of receivers with the *previous* random numbers.
 // Changing Monte Carlo noise should not, on its own, force dense sampling.
 float pilot(CameraRay ray,uint seed){
+    if(independentReceiver(ray))return 0.;
     if(!ray.hit)return pathTarget(skyLight(ray.origin,ray.direction,true))*camera.skyScale;
     Hit h=ray.surface;
     vec3 p=surfaceOrigin(h);
@@ -159,8 +160,10 @@ void visibilityPass(){
     if(!tileLeader(pixel))return;
     int dst=destination(pixel);
     if(all(equal(pixel,ivec2(0))))publishCamera(historyBase(writeBank()));
-    historyRecords[dst]=uvec4(v.x,normal,floatBitsToUint(z),1u);
+    bool reusable=!independentReceiver(ray);
+    historyRecords[dst]=uvec4(v.x,normal,floatBitsToUint(z),uint(reusable));
     for(int i=1;i<HISTORY_STRIDE;i++)historyRecords[dst+i]=uvec4(0);
+    if(!reusable)return;
 #ifdef PRISM_GRADIENT
     int src=sourceTiles(ray).x;
     uint seed=hash(frameAddress(pixel)^hash(camera.seed));

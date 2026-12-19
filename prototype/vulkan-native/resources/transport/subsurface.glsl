@@ -59,13 +59,20 @@ float scatterFraction(uint id){return uintBitsToFloat(material[surfaceTable(id)+
 // The caller has already selected the diffusion branch of the material.
 vec3 scatteringPath(CameraRay ray,float radius,uint stream){
     Hit h=ray.surface;
+#ifndef PRISM_VOLUME_WALK
     float d=distance(ray.origin,h.point);
     uint fogRng=hash(hash(stream)^0x6e624eb7u);
     FogSegment fog=fogBetween(FogViewSegment(ray.origin,ray.direction,d),ray.frontierTau,ray.pixel,false,fogRng);
     vec3 transmittance;
     vec3 air=aerialPerspective(ray.origin,ray.direction,d,transmittance);
+#endif
     vec3 scattered=diffuseExit(ray,radius,subsurfaceGroup(h.triangle),hash(stream^0xa2fd1967u));
     if(dot(h.geometricNormal,-ray.direction)>0.)
         scattered+=contribution(initialWeight(stream),prismEmittedRadiance(h.id,h.uv));
+#ifdef PRISM_VOLUME_WALK
+    // The camera free flight and its likelihood ratio belong to the caller.
+    return scattered;
+#else
     return fog.addedRadiance+fog.transmittance*(air+transmittance*scattered);
+#endif
 }

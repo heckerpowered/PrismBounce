@@ -14,11 +14,21 @@ data class ReservoirLayout(
         DI,
         SCENE,
         INDEPENDENT,
+        GUIDED,
         FOG,
         COMBINED,
     }
 
     fun combined(): Boolean = mode == Mode.COMBINED
+
+    fun guided(): Boolean = mode == Mode.GUIDED
+
+    // Standalone linear accumulation follows the two proposal banks and
+    // precedes the optional camera medium record. Budget the banks first.
+    fun accumulationBytes(width: Int, height: Int, availableBytes: Long): Long {
+        val required = 16L * width * height
+        return if (required <= historyBudget(availableBytes) - bytes) required else 0L
+    }
 
     // Only the surface key is unconditional. Allocate contiguous records
     // and emit their shader offsets from the very same plan used for sizing.
@@ -61,17 +71,26 @@ data class ReservoirLayout(
     companion object {
         const val SPATIAL_RECORDS: Int = 6
 
+        private fun historyBudget(maxBytes: Long): Long {
+            val budgetMiB = Integer.getInteger("prism.historyMiB", 272)
+            if (budgetMiB <= 0) throw IllegalArgumentException("historyMiB must be positive")
+            return Math.min(maxBytes, budgetMiB * 1048576L)
+        }
+
         @JvmStatic
         fun choose(width: Int, height: Int, maxBytes: Long, scene: IntArray): ReservoirLayout {
             val emission = 2 + scene[0] + scene[1]
             val hasEmitters = scene[emission + 3] > 0
             val oldFogSwitch = System.getProperty("prism.fog.resampling")
-            val requested =
+            var requested =
                 System.getProperty(
                     "prism.restir",
                     if (oldFogSwitch != null) "fog"
                     else (if (TransportSettings.UNIFIED) "combined" else "di"),
                 )
+            if (TransportSettings.VOLUME_WALK) {
+                requested = "independent"
+            }
             val mode =
                 when (requested) {
                     "combined" -> Mode.COMBINED
@@ -92,9 +111,7 @@ data class ReservoirLayout(
                 val glass = scene[scene.size - 4]
                 val records =
                     TileRecords(hasEmitters, scene[glass] > 0, TransportTables.hasSubsurface(scene))
-                val budgetMiB = Integer.getInteger("prism.historyMiB", 272)
-                if (budgetMiB <= 0) throw IllegalArgumentException("historyMiB must be positive")
-                val budget = Math.min(maxBytes, budgetMiB * 1048576L)
+                val budget = historyBudget(maxBytes)
                 var tile = if (TransportSettings.ADAPTIVE) 2 else 1
                 while (tile <= 16) {
                     val tiles = Math.ceilDiv(width, tile) * (Math.ceilDiv(height, tile)).toLong()
@@ -120,6 +137,24 @@ data class ReservoirLayout(
                         "PRISM_SSS",
                         TransportTables.hasSubsurface(scene),
                     )
+                }
+                if (TransportSettings.REALTIME && TransportSettings.option("guiding", true)) {
+                    // Two banks. Each cell has a key, a count, two direct light
+                    // scores and eight directional masses. No stored radiance.
+                    val bytesPerCell = 2L * 3 * 16
+                    val cells =
+                        Integer.highestOneBit(
+                            (Math.min(65536L, historyBudget(maxBytes) / bytesPerCell)).toInt()
+                        )
+                    if (cells > 0) {
+                        defines.append("#define PRISM_GUIDE_CELLS ").append(cells).append("u\n")
+                        return ReservoirLayout(
+                            Mode.GUIDED,
+                            0,
+                            cells * bytesPerCell,
+                            defines.toString(),
+                        )
+                    }
                 }
                 return ReservoirLayout(Mode.INDEPENDENT, 0, 16L, defines.toString())
             }

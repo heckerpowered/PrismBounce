@@ -32,8 +32,12 @@ vec3 surfaceOrigin(Hit h) {
 bool shadowBlocked(vec3 source,vec3 destination,vec3 normal) {
     vec3 segment=offsetPlane(destination,normal,1.)-source;
     float lengthToEnd=length(segment);
-    if(lengthToEnd<=1.e-6)return true;
+    if(lengthToEnd<=pathRayMin)return true;
+#ifdef PRISM_VOLUME_WALK
+    return traceOccluded(source,segment/lengthToEnd,pathRayMin,lengthToEnd,surfaceShadow);
+#else
     return traceOccluded(source,segment/lengthToEnd,0.,lengthToEnd,surfaceShadow);
+#endif
 }
 
 bool hasPbr(uint id){

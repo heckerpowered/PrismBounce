@@ -46,10 +46,11 @@ vec3 resampleDistantSurface(CameraRay ray,SurfaceBsdf b,PathWeight throughput,iv
         vec3 estimate=vec3(0);
         if(pdf>0. && outside.y>0.){
             vec3 wi;
-            vec3 incident=evaluateDistant(p,outside,fromDisk,planes,wi);
-            // Only a straight sky edge overlaps an ordinary continuation.
-            float mis=fromDisk || planes.x!=0u?1.:prismEmitterPowerWeight(pdf,continuationPdf(p,b,wi));
-            estimate=illuminate(throughput,b,wi,incident)*(mis/pdf);
+            PathWeight w=throughput;
+            vec3 incident=evaluateDistant(w,p,outside,fromDisk,planes,wi);
+            float density=continuationPdf(p,b,wi);
+            float mis=planes.x!=0u?1.:prismEmitterPowerWeight(pdf,fromDisk?diskRelativePdf(outside,density):density);
+            estimate=illuminate(w,b,wi,incident)*(mis/pdf);
         }
         float target=max(1.e-6*basePathPmf(planes,count),resamplingTarget(estimate));
         float weight=inverse*target;

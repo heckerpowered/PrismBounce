@@ -243,7 +243,7 @@ class PrimaryWorld : ClientModInitializer {
                 output = TerrainField.append(output, fields, seed, config.ox, config.oy, config.oz)
             }
             val transport = output.size
-            output = TransportTables.append(output, scene, config.oy)
+            output = TransportTables.append(output, scene, config.oy, far)
             val end = output.size + 1
             output = java.util.Arrays.copyOf(output, Math.addExact(end, 4))
             output[end - 1] = transport

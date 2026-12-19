@@ -45,11 +45,42 @@ class PrimaryCompute : AutoCloseable {
         val fx: Float,
         val fy: Float,
         val fz: Float,
+        val rx: Float,
+        val ry: Float,
+        val rz: Float,
+        val ux: Float,
+        val uy: Float,
+        val uz: Float,
+        val samples: Int,
         val cloud: Float,
         val drift: Float,
         val sky: Float,
         val celestial: CelestialLighting,
     ) {
+        // Compare the actual camera basis and quantized illumination sent to
+        // the shader. Only sample jitter and the random stream may change.
+        fun canAccumulateWith(old: HistoryView?): Boolean =
+            old != null &&
+                x == old.x &&
+                y == old.y &&
+                z == old.z &&
+                fov == old.fov &&
+                fx == old.fx &&
+                fy == old.fy &&
+                fz == old.fz &&
+                rx == old.rx &&
+                ry == old.ry &&
+                rz == old.rz &&
+                ux == old.ux &&
+                uy == old.uy &&
+                uz == old.uz &&
+                samples == old.samples &&
+                cloud == old.cloud &&
+                drift == old.drift &&
+                sky == old.sky &&
+                celestial.phaseCode() == old.celestial.phaseCode() &&
+                celestial.packedAngles() == old.celestial.packedAngles()
+
         fun resetReason(old: HistoryView?): String? {
             if (old == null) return "initial"
             val dx = x - old.x
@@ -73,6 +104,12 @@ class PrimaryCompute : AutoCloseable {
     }
 
     private val reservoirs: ReservoirLayout
+    private val history: Long
+    private val pathMedia: Boolean
+    private val densityGrid: Boolean
+    private val accumulate: Boolean
+    private val layerBits: Int
+    private var cameraMedia: Long = 0L
     private val transport: TransportPasses?
     private var sharc: SharcCache? = null
     private val imageFamilies: IntArray
@@ -161,7 +198,14 @@ class PrimaryCompute : AutoCloseable {
         writeGuides: Boolean,
     ) {
         val capturing = borrowedScene != 0L
-        guide = arrayOfNulls<PrimaryCompute.Guide>(if (writeGuides) 6 else 0)
+        val glass = map[map.size - 4]
+        pathMedia = TransportSettings.PATH_MEDIA && map[glass] > 0
+        densityGrid = pathMedia && TransportMedia.hasDensity(map)
+        layerBits = if (pathMedia) TransportMedia.layerBits(map) else 0
+        val guideCount =
+            if (TransportSettings.REALTIME && !(TransportSettings.OPTICAL_MOTION && pathMedia)) 5
+            else 6
+        guide = arrayOfNulls<PrimaryCompute.Guide>(if (writeGuides) guideCount else 0)
         this.imageFamilies = imageFamilies.clone()
         this.device = device
         this.width = width
@@ -220,7 +264,9 @@ class PrimaryCompute : AutoCloseable {
                     guide[2] = newGuide(s, VK_FORMAT_R16G16B16A16_SFLOAT, 8)
                     guide[3] = newGuide(s, VK_FORMAT_R16G16B16A16_SFLOAT, 8)
                     guide[4] = newGuide(s, VK_FORMAT_R32_SFLOAT, 4)
-                    guide[5] = newGuide(s, VK_FORMAT_R16G16_SFLOAT, 4)
+                    if (guide.size > 5) {
+                        guide[5] = newGuide(s, VK_FORMAT_R16G16_SFLOAT, 4)
+                    }
                 }
                 val deviceProps = VkPhysicalDeviceProperties.calloc(s)
                 vkGetPhysicalDeviceProperties(device.getPhysicalDevice(), deviceProps)
@@ -286,10 +332,15 @@ class PrimaryCompute : AutoCloseable {
                 check(vkBindBufferMemory(device, probe, probeMemory, 0L), "probe bind")
                 val emission = 2 + map[0] + map[1]
                 val maxRange = Integer.toUnsignedLong(deviceProps.limits().maxStorageBufferRange())
+                // One extra uvec4 at the end of binding 11 belongs to the current
+                // camera. It must never alias the two history banks or spatial data.
+                val mediumBytes = if (pathMedia) 16 else 0
                 reservoirs =
                     if (capturing) ReservoirLayout(ReservoirLayout.Mode.INDEPENDENT, 0, 16L)
-                    else ReservoirLayout.choose(width, height, maxRange, map)
-                var sdk: String? = if (capturing) null else SharcSources.load(device)
+                    else ReservoirLayout.choose(width, height, maxRange - mediumBytes, map)
+                var sdk: String? =
+                    if (capturing || TransportSettings.VOLUME_WALK) null
+                    else SharcSources.load(device)
                 photo =
                     if (capturing)
                         VcmPass(
@@ -336,21 +387,39 @@ class PrimaryCompute : AutoCloseable {
                 if (sdk != null) {
                     storageCount++
                 }
-                val historyBytes = reservoirs.bytes
+                val wantsAccumulation = !capturing && !writeGuides && TransportSettings.ACCUMULATE
+                val accumulationBytes =
+                    if (wantsAccumulation)
+                        reservoirs.accumulationBytes(width, height, maxRange - mediumBytes)
+                    else 0L
+                accumulate = accumulationBytes > 0
+                if (wantsAccumulation) {
+                    System.out.printf(
+                        "PRISM_ACCUMULATION enabled=%b bytes=%d%s%n",
+                        accumulate,
+                        accumulationBytes,
+                        if (accumulate) "" else " reason=history-budget-or-device-range",
+                    )
+                }
+                val historyBytes = reservoirs.bytes + accumulationBytes + mediumBytes
+                var historyUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                if (reservoirs.guided()) {
+                    historyUsage = historyUsage or VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                }
                 check(
                     vkCreateBuffer(
                         device,
                         VkBufferCreateInfo.calloc(s)
                             .`sType$Default`()
                             .size(historyBytes)
-                            .usage(VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+                            .usage(historyUsage)
                             .sharingMode(VK_SHARING_MODE_EXCLUSIVE),
                         null,
                         out,
                     ),
                     "reservoir buffer",
                 )
-                val history = out.get(0)
+                history = out.get(0)
                 handles.add { vkDestroyBuffer(device, history, null) }
                 vkGetBufferMemoryRequirements(device, history, req)
                 val historyMemory = allocate(s, req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
@@ -605,6 +674,14 @@ class PrimaryCompute : AutoCloseable {
                         historyBytes,
                     )
                 }
+                if (!capturing && pathMedia) {
+                    System.out.printf(
+                        "PRISM_MEDIA layerBits=%d capacity=%d densityGrid=%b%n",
+                        layerBits,
+                        1 + 3 * (32 / layerBits),
+                        densityGrid,
+                    )
+                }
             }
         } catch (failure: Throwable) {
             if (failure !is Exception && failure !is Error) throw failure
@@ -755,6 +832,30 @@ class PrimaryCompute : AutoCloseable {
         PrimaryCompute::class.java.getResourceAsStream("/prism-primary.comp").use { input ->
             if (input == null) throw IllegalStateException("Missing path tracing kernel")
             var kernel = String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+            if (pathMedia) {
+                kernel =
+                    kernel.replace(
+                        "#version 450",
+                        "#version 450\n#define PRISM_MEDIA 1\n#define PRISM_LAYER_BITS " + layerBits,
+                    )
+            }
+            if (densityGrid) {
+                kernel =
+                    kernel.replace("#version 450", "#version 450\n#define PRISM_DENSITY_GRID 1")
+            }
+            if (accumulate) {
+                kernel =
+                    kernel.replace(
+                        "#version 450",
+                        "#version 450\n#define PRISM_ACCUMULATION_BASE " +
+                            (reservoirs.bytes / 16) +
+                            "u",
+                    )
+            }
+            if (hasOpticalMotion()) {
+                kernel =
+                    kernel.replace("#version 450", "#version 450\n#define PRISM_OPTICAL_MOTION 1")
+            }
             if (guide.size == 0) {
                 kernel =
                     kernel.replace(
@@ -778,6 +879,16 @@ class PrimaryCompute : AutoCloseable {
             if (dispatch.isRayGen())
                 PathDispatch.Compute.shaderSource(source, true, contacts, hardware!!.clustered())
             else active
+        if (pathMedia) {
+            val start = compute.indexOf('\n') + 1
+            cameraMedia =
+                computePass(
+                    compute.substring(0, start) +
+                        "#define PASS_CAMERA_MEDIA 1\n" +
+                        compute.substring(start),
+                    "camera-media.comp",
+                )
+        }
         if (photo != null) {
             val camera = photo.compile(compute, this::computePass)
             return compileModule(s, camera, "f2-camera.comp", true, false)
@@ -1019,15 +1130,24 @@ class PrimaryCompute : AutoCloseable {
                     forward.x(),
                     forward.y(),
                     forward.z(),
+                    right.x(),
+                    right.y(),
+                    right.z(),
+                    up.x(),
+                    up.y(),
+                    up.z(),
+                    samples,
                     cloudBase,
                     drift,
                     skyScale,
                     celestial,
                 )
-            val reset = current.resetReason(historyView)
+            val previous = historyView
+            val retainRadiance = accumulate && current.canAccumulateWith(previous)
+            val reset = current.resetReason(previous)
             if (
                 reset != null &&
-                    (historyView == null || celestial.phase !== historyView!!.celestial.phase)
+                    (previous == null || celestial.phase !== previous.celestial.phase)
             ) {
                 System.out.printf(
                     "PRISM_CELESTIAL mode=%s phase=%s sunRadians=%.4f moonRadians=%.4f%n",
@@ -1037,11 +1157,19 @@ class PrimaryCompute : AutoCloseable {
                     celestial.moonRadians,
                 )
             }
+            // The capture's closed volumes are static. Camera rotation,
+            // exposure and changing sky illumination do not change membership.
+            val updateMedia =
+                pathMedia &&
+                    (previous == null ||
+                        x != previous.x ||
+                        y != previous.y ||
+                        z != previous.z)
             historyView = current
-            val historyState =
-                if (reservoirs.tileSize == 0) -1 else writeBank + (if (reset == null) 2 else 0)
-            if (!first && historyState >= 0) {
-                val clearing = reset != null && transport != null
+            val historyEnabled = reservoirs.tileSize != 0 || reservoirs.guided()
+            val historyState = if (historyEnabled) writeBank + (if (reset == null) 2 else 0) else -1
+            if (!first && (historyState >= 0 || updateMedia || accumulate)) {
+                val clearing = reservoirs.guided() || (reset != null && transport != null)
                 barrier(
                     cmd,
                     s,
@@ -1051,6 +1179,9 @@ class PrimaryCompute : AutoCloseable {
                     (VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT) or
                         (if (clearing) VK_ACCESS_TRANSFER_WRITE_BIT else 0),
                 )
+            }
+            if (reservoirs.guided()) {
+                clearGuideBank(cmd, s)
             }
             writeBank = writeBank xor 1
             first = false
@@ -1066,7 +1197,10 @@ class PrimaryCompute : AutoCloseable {
                 .putFloat(prevForward.y())
                 .putFloat(prevForward.z())
                 .putInt(celestial.packedAngles())
-            val sampleWord = (samples or ((index and 255) shl 8)) or (celestial.phaseCode() shl 16)
+            var sampleWord = (samples or ((index and 255) shl 8)) or (celestial.phaseCode() shl 16)
+            if (retainRadiance) {
+                sampleWord = sampleWord or Integer.MIN_VALUE
+            }
             pc.putInt(sampleWord)
                 .putInt(SamplePattern.jitter(seed))
                 .putFloat(cloudBase)
@@ -1078,7 +1212,7 @@ class PrimaryCompute : AutoCloseable {
                 pc.get(0, cameraSnapshot)
             }
             vkCmdPushConstants(cmd, pipelineLayout, shaderStage, 0, pc)
-            if (transport != null || sharc != null) {
+            if (transport != null || sharc != null || updateMedia) {
                 vkCmdBindDescriptorSets(
                     cmd,
                     VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1087,6 +1221,9 @@ class PrimaryCompute : AutoCloseable {
                     s.longs(set),
                     null as IntBuffer?,
                 )
+                if (updateMedia) {
+                    recordCameraMedia(cmd)
+                }
                 sharc?.record(cmd, width, height, reset, pipelineStage)
                 if (transport != null) {
                     transport.beforeTrace(cmd, historyState < 2, pipelineStage)
@@ -1132,6 +1269,26 @@ class PrimaryCompute : AutoCloseable {
         }
     }
 
+    private fun clearGuideBank(cmd: VkCommandBuffer, s: MemoryStack) {
+        // Leave the read bank, linear accumulation and camera medium tail intact.
+        val bytes = reservoirs.bytes / 2
+        vkCmdFillBuffer(cmd, history, writeBank * bytes, bytes, 0)
+        barrier(
+            cmd,
+            s,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            pipelineStage,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT or VK_ACCESS_SHADER_WRITE_BIT,
+        )
+    }
+
+    private fun recordCameraMedia(cmd: VkCommandBuffer) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cameraMedia)
+        vkCmdDispatch(cmd, 1, 1, 1)
+        TransportPasses.sync(cmd, pipelineStage)
+    }
+
     fun snapshotCamera(): ByteArray = cameraSnapshot.clone()
 
     fun recordPhoto(cmd: VkCommandBuffer, camera: ByteArray, step: Int): Boolean {
@@ -1167,25 +1324,32 @@ class PrimaryCompute : AutoCloseable {
                 s.longs(set),
                 null as IntBuffer?,
             )
-            return photo!!.record(
-                cmd,
-                pipelineLayout,
-                pipeline,
-                s.malloc(128).put(camera).flip(),
-                step,
-            )
+            val snapshot = s.malloc(128).put(camera).flip()
+            if (step == 0 && pathMedia) {
+                vkCmdPushConstants(cmd, pipelineLayout, shaderStage, 0, snapshot)
+                recordCameraMedia(cmd)
+            }
+            return photo!!.record(cmd, pipelineLayout, pipeline, snapshot, step)
         }
     }
 
     fun copyToMain(cmd: VkCommandBuffer, destination: Long) {
         MemoryStack.stackPush().use { s ->
+            // RR samples the guide images directly. The display copy only
+            // reads the RGBA8 image and cannot make the other writes visible.
+            var readers = VK_PIPELINE_STAGE_TRANSFER_BIT
+            var access = VK_ACCESS_TRANSFER_READ_BIT or VK_ACCESS_TRANSFER_WRITE_BIT
+            if (guide.size != 0) {
+                readers = readers or VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                access = access or VK_ACCESS_SHADER_READ_BIT
+            }
             barrier(
                 cmd,
                 s,
                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                readers,
                 VK_ACCESS_MEMORY_READ_BIT or VK_ACCESS_MEMORY_WRITE_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT or VK_ACCESS_TRANSFER_WRITE_BIT,
+                access,
             )
             val region = VkImageCopy.calloc(1, s)
             region.get(0).srcSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1)
@@ -1217,6 +1381,8 @@ class PrimaryCompute : AutoCloseable {
             this.result = result
         }
     }
+
+    fun hasOpticalMotion(): Boolean = TransportSettings.OPTICAL_MOTION && guide.size > 5
 
     /** Borrowed image handles. Valid until this renderer is closed. */
     @JvmRecord data class Attachment(val view: Long, val image: Long, val format: Int)

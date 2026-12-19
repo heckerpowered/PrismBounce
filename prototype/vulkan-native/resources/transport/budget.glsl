@@ -72,6 +72,7 @@ uint colorHistoryKey(CameraRay ray) {
 Budget pixelBudget(CameraRay ray) {
     Budget state = Budget(true, false, vec3(0), 1., 0u, vec3(0), vec3(0));
 #if defined(PRISM_ADAPTIVE) || defined(PRISM_NEURAL)
+    if (independentReceiver(ray)) return state;
     ivec2 previousPixel;
     float viewDepth;
     if (!reproject(ray, previousPixel, viewDepth)) return state;

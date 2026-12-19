@@ -1,5 +1,20 @@
 #version 450
 #extension GL_GOOGLE_include_directive : enable
+#ifdef PRISM_RGB_TRAINING
+#undef PRISM_SPECTRAL
+#endif
+#if defined(PRISM_REALTIME) && defined(PRISM_MEDIA)
+#define PRISM_CHORD 1
+#endif
+#ifndef PRISM_MAX_BOUNCES
+#define PRISM_MAX_BOUNCES 2
+#endif
+#ifndef PRISM_ROULETTE_START
+#define PRISM_ROULETTE_START 3
+#endif
+#ifndef PRISM_MAX_INTERFACES
+#define PRISM_MAX_INTERFACES 16
+#endif
 #ifdef PRISM_HARDWARE_RAYS
 #extension GL_EXT_ray_query : require
 #ifdef PRISM_KHR_OMM
@@ -27,7 +42,9 @@ layout(set=0,binding=4,rgba16f) uniform writeonly image2D diffuse;
 layout(set=0,binding=5,rgba16f) uniform writeonly image2D specular;
 layout(set=0,binding=6,rgba16f) uniform writeonly image2D normalRoughness;
 layout(set=0,binding=7,r32f) uniform writeonly image2D depthReverse;
-layout(set=0,binding=8,rg16f) uniform writeonly image2D motionPixels;
+#if !defined(PRISM_REALTIME) || defined(PRISM_OPTICAL_MOTION)
+layout(set=0,binding=8,rg16f) uniform writeonly image2D motionGuide;
+#endif
 #endif
 layout(std430,set=0,binding=11) buffer ReservoirHistory { uvec4 historyRecords[]; };
 layout(push_constant) uniform CameraData {
@@ -38,7 +55,7 @@ layout(push_constant) uniform CameraData {
     vec4 prevEyeFov;
     vec3 prevForward;
     uint orbitAngles; // unsigned 16-bit turns, sun low and moon high
-    uint samplesAndWitness; // samples in bits 0..7, signed witness in 8..15, sky code in 16..31
+    uint samplesAndWitness; // samples 0..7, signed witness 8..15, sky 16..30, retain linear mean 31
 #ifdef PRISM_PHOTO
     uint photoFirstRow;
 #else
@@ -104,21 +121,38 @@ const int glassBoundaries = 2;
 const int fogBlockers = 3;
 const int surfaceShadow = 4;
 const int previousCameraRay = 5;
+const int enteringBoundary = 6;
+const int leavingBoundary = 7;
+bool opticalQuery(int query){
+    return query==glassBoundaries || query==enteringBoundary || query==leavingBoundary;
+}
+bool acceptsOrientation(int query,float facing){
+    if(query==enteringBoundary)return facing<0.;
+    if(query==leavingBoundary)return facing>0.;
+    return true;
+}
 #if defined(PRISM_COMBINED) && defined(PRISM_HASH_ALPHA)
 vec4 previousCoverageEye();
 #endif
 uint glassOptics(uint materialId) { return PRISM_MATERIAL_WORD(4u+8u*materialId+7u); }
 bool prismAcceptSurface(uint id,vec2 uv,int query,uint triangle,vec2 bary) {
+#ifdef PRISM_MEDIA
+    if((query==cameraRay || query==previousCameraRay) && glassOptics(id)!=0u)return true;
+#endif
 #if defined(PRISM_COMBINED) && defined(PRISM_HASH_ALPHA)
     if(query==previousCameraRay)return prismAcceptOpaqueOrCutout(id,uv,triangle,bary,previousCoverageEye());
 #endif
     if (query == cameraRay || query == previousCameraRay) return prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
     bool glass = glassOptics(id) != 0u;
-    if (query == glassBoundaries) return glass;
+    if (opticalQuery(query)) return glass;
     if (query == surfaceShadow) return glass || prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
     bool cutout=PRISM_MATERIAL_WORD(4u+8u*id+3u)==1u;
     if (glass) return query == fogBoundaries || (cutout && prismAcceptOpaqueOrCutout(id,uv,triangle,bary));
+#ifdef PRISM_MEDIA
+    return prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
+#else
     return !cutout || prismAcceptOpaqueOrCutout(id,uv,triangle,bary);
+#endif
 }
 struct PrismMeshHit { float t; vec3 normal; vec2 uv; uint materialId; uint triangle; vec3 geometricNormal; vec2 bary; };
 
@@ -151,7 +185,7 @@ bool prismMeshTriangle(uint t,vec3 o,vec3 d,float minT,float maxT,int query,out 
     vec3 a=prismReadMeshVec3(at), e=prismReadMeshVec3(at+3u)-a, f=prismReadMeshVec3(at+6u)-a;
     vec3 q=cross(d,f);
     float det=dot(e,q);
-    if(abs(det)<1e-8)return false;
+    if(abs(det)<1e-8 || !acceptsOrientation(query,-det))return false;
     vec3 s=o-a, r=cross(s,e);
     float u=dot(s,q)/det, v=dot(d,r)/det, distance=dot(f,r)/det;
     if(min(u,min(v,1.-u-v)) < -1e-6 || distance<minT || distance>=maxT)return false;
@@ -179,7 +213,7 @@ bool traverseMesh(vec3 o,vec3 d,float minT,float maxT,int query,bool anyHit,out 
     // HardwareScene marks only solid, non-optical instances as opaque.
     uint flags=0u;
     if(anyHit)flags|=gl_RayFlagsTerminateOnFirstHitEXT;
-    rayQueryInitializeEXT(rq,prismScene,flags,query==glassBoundaries?4u:7u,o,minT,d,maxT);
+    rayQueryInitializeEXT(rq,prismScene,flags,opticalQuery(query)?4u:7u,o,minT,d,maxT);
     while(rayQueryProceedEXT(rq)){
         if(rayQueryGetIntersectionTypeEXT(rq,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)continue;
         #ifdef PRISM_CLUSTERS
@@ -192,8 +226,13 @@ bool traverseMesh(vec3 o,vec3 d,float minT,float maxT,int query,bool anyHit,out 
         if(rayQueryGetIntersectionTEXT(rq,false)>=maxT)continue;
         uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*id;
         uint materialId=PRISM_MESH_WORD(at+15u);
+        if(query==enteringBoundary || query==leavingBoundary){
+            vec3 a=prismReadMeshVec3(at);
+            vec3 n=cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a);
+            if(!acceptsOrientation(query,dot(d,n)))continue;
+        }
         vec2 uv=vec2(0);
-        if(PRISM_MATERIAL_WORD(4u+8u*materialId+3u)==1u && query!=glassBoundaries)
+        if(PRISM_MATERIAL_WORD(4u+8u*materialId+3u)==1u && !opticalQuery(query))
             prismHardwareSurface(id,rayQueryGetIntersectionBarycentricsEXT(rq,false),materialId,uv);
         if(prismAcceptSurface(materialId,uv,query,id,rayQueryGetIntersectionBarycentricsEXT(rq,false)))rayQueryConfirmIntersectionEXT(rq);
     }
@@ -381,7 +420,7 @@ bool traceOccluded(vec3 p,vec3 d,float minT,float maxT,int query){
     if(minT>=maxT)return false;
     PrismMeshHit unused;
     if(traverseMesh(p,d,minT,maxT,query,true,unused))return true;
-    if(query==glassBoundaries)return false;
+    if(opticalQuery(query))return false;
     FarHit terrain;
     float y;
     return terrainHit(p,d,minT,maxT,terrain,y);
@@ -396,9 +435,16 @@ uint prismContactTable() {
     uint cloud=emission+material[emission+4u]+4u*material[emission+5u];
     return cloud+2u+material[cloud]*material[cloud+1u];
 }
-uint prismPriority(uint primitive,uint materialId,uint rankBase){
-    uint layer=PRISM_MATERIAL_WORD(4u+8u*materialId+3u);
-    return (layer<<30u)|material[rankBase+primitive];
+uint prismPriority(PrismMeshHit hit,uint rankBase){
+    uint layer=PRISM_MATERIAL_WORD(4u+8u*hit.materialId+3u);
+#ifdef PRISM_MEDIA
+    // Solid backing and cutout marks take precedence over the transparent
+    // boundary at the same position. Keep the original order within a layer.
+    bool boundary=glassOptics(hit.materialId)!=0u && (layer!=1u ||
+        !prismAcceptOpaqueOrCutout(hit.materialId,hit.uv,hit.triangle,hit.bary));
+    layer=boundary?0u:layer+1u;
+#endif
+    return (layer<<30u)|material[rankBase+hit.triangle];
 }
 void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout PrismMeshHit h){
     uint table=prismContactTable(), triCount=material[table+1u], links=material[table+2u];
@@ -411,15 +457,13 @@ void prismResolveContact(vec3 origin,vec3 direction,float minT,float maxT,inout 
     float low=max(minT,h.t-slack), high=min(maxT,h.t+slack);
     PrismMeshHit recomputed;
     if(prismMeshTriangle(h.triangle,origin,direction,low,high,cameraRay,recomputed))h=recomputed;
-    uint chosenPriority=prismPriority(h.triangle,h.materialId,ranks);
+    uint chosenPriority=prismPriority(h,ranks);
     for(uint i=begin;i<end;i++){
         uint candidate=material[peers+i];
-        uint at=4u+10u*PRISM_MESH_WORD(1u)+16u*candidate;
-        uint candidateMaterial=PRISM_MESH_WORD(at+15u);
-        uint candidatePriority=prismPriority(candidate,candidateMaterial,ranks);
-        if(candidatePriority<=chosenPriority)continue;
         PrismMeshHit next;
-        if(prismMeshTriangle(candidate,origin,direction,low,high,cameraRay,next)){
+        if(!prismMeshTriangle(candidate,origin,direction,low,high,cameraRay,next))continue;
+        uint candidatePriority=prismPriority(next,ranks);
+        if(candidatePriority>chosenPriority){
             h=next;
             chosenPriority=candidatePriority;
         }
@@ -436,14 +480,15 @@ bool prismMeshTrace(vec3 o,vec3 d,float minT,float maxT,out PrismMeshHit hit) {
 }
 struct Hit { vec3 point; vec3 normal; PrismMaterialSample surface; uint id; uint triangle; vec2 uv; vec3 geometricNormal; vec2 bary; };
 uint meshTriangle(uint triangle){return 4u+10u*PRISM_MESH_WORD(1u)+16u*triangle;}
+const float pathRayMin=1.e-6;
 #include "transport/surface.glsl"
 #include "transport/spectral.glsl"
 bool trace(vec3 origin,vec3 direction,float maxDistance,out Hit hit){
     PrismMeshHit h;
-    bool nativeHit=prismMeshTrace(origin,direction,1.e-6,maxDistance,h);
+    bool nativeHit=prismMeshTrace(origin,direction,pathRayMin,maxDistance,h);
     FarHit field;
     float worldY;
-    if(terrainHit(origin,direction,1.e-6,nativeHit?h.t:maxDistance,field,worldY)){
+    if(terrainHit(origin,direction,pathRayMin,nativeHit?h.t:maxDistance,field,worldY)){
         hit=Hit(origin+direction*field.t,field.normal,PrismMaterialSample(farAlbedo(worldY),1.,0,0u,0u),
             0xffffffffu,0xfffffffeu,vec2(0),field.normal,vec2(worldY,0));
         return true;
@@ -471,7 +516,7 @@ uint scramble(uint value,uint seed){
     value^=value*0x53a22864u;
     return bitfieldReverse(value);
 }
-vec3 sobol(uint index,uint seed){
+uvec3 sobolPoint(uint index){
     // Dimensions 1..3, primitive polynomials x+1 and x²+x+1.
     uint y=0u,z=0u,v=0x80000000u,a=v,b=0xc0000000u;
     for(uint bits=index;bits!=0u;bits>>=1u){
@@ -481,10 +526,14 @@ vec3 sobol(uint index,uint seed){
         a=b;
         b=next;
     }
-    uvec3 sampleBits=uvec3(scramble(bitfieldReverse(index),hash(seed)),
-        scramble(y,hash(seed+1u)),scramble(z,hash(seed+2u)));
+    return uvec3(bitfieldReverse(index),y,z);
+}
+vec3 sobol(uvec3 point,uint seed){
+    uvec3 sampleBits=uvec3(scramble(point.x,hash(seed)),
+        scramble(point.y,hash(seed+1u)),scramble(point.z,hash(seed+2u)));
     return vec3(sampleBits>>8u)*5.960464477539063e-8;
 }
+vec3 sobol(uint index,uint seed){return sobol(sobolPoint(index),seed);}
 float blueRank(ivec2 pixel){
     uint slot=(camera.seed&15u)*256u+(uint(pixel.y)&15u)*16u+(uint(pixel.x)&15u);
     uint tile=hash(uint(pixel.x/16)+65537u*uint(pixel.y/16))^hash(camera.seed/16u);
@@ -503,45 +552,72 @@ int cloudOffset(){
     uint e=emissionStart();
     return int(e+material[e+4u]+4u*material[e+5u]);
 }
-const float cellSize=12., extinction=.49;
+const float cloudCellSize=12.,cloudExtinction=.49,cloudRange=1728.;
 float cloudBase(){return camera.cloudBase;}
-vec2 grid(vec3 p){return (p.xz+vec2(camera.drift,3.96-24.-453.))/cellSize;}
-float cellDensity(ivec2 cell){
-    int w=int(material[cloudOffset()]),h=int(material[cloudOffset()+1]);
-    ivec2 size=ivec2(w,h);
-    ivec2 c=(cell%size+size)%size;
-    uint alpha=material[cloudOffset()+2+c.x+w*c.y];
-    return alpha<10u?0.:mix(.67,1.15,float(alpha)/255.);
-}
-float cellEnd(vec2 at,vec2 dir){
-    vec2 next=floor(at)+step(vec2(0.),dir);
-    vec2 dt=(next-at)*cellSize*sign(dir)/max(abs(dir),vec2(1e-8));
-    dt=mix(dt,vec2(1e10),lessThan(abs(dir),vec2(1e-8)));
-    return min(dt.x,dt.y);
-}
-const float cloudRange=1728.;
-// Visibility and visible-sky scattering follow the same cells. Limit a
-// finite segment at its glass interface before starting the next segment.
 vec2 cloudInterval(vec3 p,vec3 wi,float extent){
     float bottom=cloudBase(),top=bottom+4.;
     vec2 span=vec2(0,min(extent,cloudRange));
-    if(abs(wi.y)<1.e-8)return p.y<bottom || p.y>=top?vec2(0):span;
+    if(wi.y==0.)return p.y<bottom || p.y>=top?vec2(0):span;
     float a=(bottom-p.y)/wi.y,b=(top-p.y)/wi.y;
     return vec2(max(0.,min(a,b)),min(span.y,max(a,b)));
 }
-float cloudStep(vec3 p,vec3 wi,inout vec2 span){
-    float probe=min(span.x+.0001,span.y);
-    vec2 at=grid(p+wi*probe);
-    float next=min(probe+max(.0001,cellEnd(at,wi.xz)),span.y);
-    float lengthInCell=next-span.x;
-    span.x=next;
-    return extinction*lengthInCell*cellDensity(ivec2(floor(at)));
+
+// XZ DDA over the periodic cloud texture. Only the initial cell needs a
+// modulo. All subsequent crossings advance an integer texture coordinate.
+struct CloudTraversal {
+    ivec2 cell,size,stride;
+    vec2 face,delta;
+    int base;
+};
+
+int wrapCloudCell(int cell,int size){
+    return cell>=0?cell%size:size-1-((-1-cell)%size);
 }
+
+CloudTraversal beginCloud(vec3 p,vec3 wi,float start){
+    int base=cloudOffset();
+    ivec2 size=ivec2(material[base],material[base+1]);
+    vec2 origin=(p.xz+vec2(camera.drift,3.96-24.-453.))/cloudCellSize;
+    // Keep the fractional coordinate local even on long, grazing rays.
+    vec2 at=fract(origin)+wi.xz*(start/cloudCellSize);
+    ivec2 stride=ivec2(sign(wi.xz));
+    vec2 first=mix(floor(at),ceil(at)-1.,lessThan(wi.xz,vec2(0)));
+    ivec2 cell=ivec2(floor(origin))+ivec2(first);
+    cell=ivec2(wrapCloudCell(cell.x,size.x),wrapCloudCell(cell.y,size.y));
+    vec2 delta=cloudCellSize/max(abs(wi.xz),vec2(1.e-30));
+    vec2 edge=first+vec2(max(stride,ivec2(0)));
+    vec2 face=start+abs(edge-at)*delta;
+    face=mix(face,vec2(1.e30),equal(stride,ivec2(0)));
+    return CloudTraversal(cell,size,stride,face,delta,base+2);
+}
+
+float cloudStep(inout CloudTraversal grid,inout vec2 span){
+    int at=grid.base+grid.cell.x+grid.size.x*grid.cell.y;
+    uint alpha=material[at];
+    float end=clamp(min(grid.face.x,grid.face.y),span.x,span.y);
+    float distanceInCell=end-span.x;
+    span.x=end;
+    if(end<span.y){
+        // A corner belongs to the diagonal successor, in either direction.
+        for(int axis=0;axis<2;axis++){
+            if(grid.face[axis]>end)continue;
+            grid.face[axis]+=grid.delta[axis];
+            int cell=grid.cell[axis]+grid.stride[axis];
+            if(cell<0)cell+=grid.size[axis];
+            else if(cell>=grid.size[axis])cell=0;
+            grid.cell[axis]=cell;
+        }
+    }
+    return alpha<10u?0.:cloudExtinction*distanceInCell*mix(.67,1.15,float(alpha)/255.);
+}
+
 float cloudTransmittance(vec3 p,vec3 wi,float extent){
     vec2 span=cloudInterval(p,wi,extent);
+    if(span.x>=span.y)return 1.;
+    CloudTraversal grid=beginCloud(p,wi,span.x);
     float tau=0.;
-    // In 1728 blocks a unit ray crosses at most 206 cells of the 12-block XZ grid.
-    for(int i=0;i<208 && span.x<span.y;i++)tau+=cloudStep(p,wi,span);
+    // The 1728-block interval crosses at most 206 cells at unit speed.
+    while(span.x<span.y)tau+=cloudStep(grid,span);
     return exp(-tau);
 }
 #include "transport/celestial.glsl"
@@ -556,7 +632,13 @@ vec3 airSky(vec3 dir) {
 #endif
 }
 float phaseHG(float cosTheta,float g) {
-    return (1.-g*g)/(12.5663706*pow(max(1.+g*g-2.*g*cosTheta,.001),1.5));
+    return (1.-g*g)/(12.5663706*pow(1.+g*g-2.*g*clamp(cosTheta,-1.,1.),1.5));
+}
+struct VolumePhase {float g;bool rayleigh;};
+float phaseDensity(VolumePhase phase,float cosine){
+    float mu=clamp(cosine,-1.,1.);
+    if(phase.rayleigh)return (3./50.26548246)*(1.+mu*mu);
+    return phaseHG(mu,phase.g);
 }
 vec3 cloudBeam(vec3 p,vec3 view,vec3 axis,vec3 irradiance){
     if(axis.y<=0. || irradiance.y<=0.)return vec3(0);
@@ -564,7 +646,11 @@ vec3 cloudBeam(vec3 p,vec3 view,vec3 axis,vec3 irradiance){
     return phase*irradiance*clearBeam(p,axis);
 }
 vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
+#ifdef PRISM_VOLUME_WALK
+    if(dir.y<=0.)return vec3(0);
+#else
     if(dir.y<=0.)return ambientTint()*(firstRay?vec3(.25,.34,.46):vec3(.045,.048,.055));
+#endif
 #ifdef PRISM_ATMOSPHERE
     vec3 clear=skyView(p,dir);
 #else
@@ -573,6 +659,10 @@ vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
     // The whole clear sky, including the visible disk, is transmitted once
     // through the view ray. Clouds do not change the lunar phase or its PDF.
     if(firstRay)clear+=diskRadiance(dir,false)*clearBeam(p,dir);
+#ifdef PRISM_VOLUME_WALK
+    // The sampled flight has already traversed and survived the cloud.
+    return clear;
+#else
     if(p.y>=cloudBase()+4.)return clear;
     vec2 span=cloudInterval(p,dir,cloudRange);
     if(span.x>=span.y)return clear;
@@ -583,9 +673,10 @@ vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
     vec3 ambient=vec3(.38,.42,.49)*ambientTint();
     float trans=1.;
     vec3 scatter=vec3(0.);
-    for(int i=0;i<208 && span.x<span.y;i++){
+    CloudTraversal grid=beginCloud(p,dir,span.x);
+    while(span.x<span.y){
         float start=span.x;
-        float tau=cloudStep(p,dir,span);
+        float tau=cloudStep(grid,span);
         if(tau<=0.)continue;
         float stepT=exp(-tau);
         vec3 point=p+dir*(.5*(start+span.x));
@@ -597,6 +688,7 @@ vec3 skyLight(vec3 p,vec3 dir,bool firstRay) {
         if(trans==0.)break;
     }
     return clear*trans+scatter;
+#endif
 }
 
 // All distances use the same normalized ray and origin. An invalid exit
@@ -675,21 +767,62 @@ float expIntegralFactor(float x) {
     // (1 - exp(-x)) / x, for x >= 0, without cancellation at small x.
     return x < .01 ? 1. - x*(.5 - x*(1./6. - x/24.)) : (1. - exp(-x))/x;
 }
-float fogOpticalDepth(vec3 start, vec3 unitRay, float length) {
+// Integrated density in blocks for a unit profile below its base and an
+// exponential falloff above. Shared by fog, Rayleigh and aerosol flights.
+float densityColumn(float h0,float dy,float length,float scaleHeight){
     if (length <= 0.) return 0.;
-    float fogBase = cloudBase() - fogBelowCloud;
-    float h0 = start.y - fogBase;
-    float h1 = h0 + unitRay.y*length;
+    float h1 = h0 + dy*length;
     float lo = min(h0,h1), hi = max(h0,h1);
-    if (hi <= 0.) return length*nearGroundExtinction;
+    if (hi <= 0.) return length;
     float upperLength = lo >= 0. ? length : length*hi/(hi-lo);
-    float upperSpan = (hi-max(lo,0.))/fogScaleHeight;
-    float upperStartDensity = exp(-max(lo,0.)/fogScaleHeight);
-    return nearGroundExtinction*(length-upperLength +
-        upperLength*upperStartDensity*expIntegralFactor(upperSpan));
+    float upperSpan = (hi-max(lo,0.))/scaleHeight;
+    float upperStartDensity = exp(-max(lo,0.)/scaleHeight);
+    return (length-upperLength)+upperLength*upperStartDensity*expIntegralFactor(upperSpan);
 }
+
+// Invert the same piecewise optical depth used for segment attenuation.
+// Consume the constant part first on ascent and last on descent.
+float columnDistance(float h,float dy,float extent,float column,float scaleHeight){
+    if(column<=0.)return 0.;
+    float prefix=0.;
+    if(h<=0.){
+        if(dy<=0. || column*dy<=-h)return min(column,extent);
+        prefix=-h/dy;
+        column-=prefix;
+        h=0.;
+    }
+    float density=exp(-h/scaleHeight);
+    float slope=dy/scaleHeight;
+    if(dy<0. && h+dy*extent<0.){
+        float above=-h/dy;
+        float upperColumn=above*expIntegralFactor(h/scaleHeight);
+        if(column>=upperColumn)return min(extent,above+column-upperColumn);
+    }
+    float change=column*slope;
+    float remaining=max(density-change,1.e-35);
+    float distanceAbove;
+    if(abs(change)<.001*density){
+        float x=change/density;
+        distanceAbove=(column/density)*(1.+x*(.5+x/3.));
+    }else{
+        distanceAbove=(-h/scaleHeight-log(remaining))/slope;
+    }
+    return clamp(prefix+distanceAbove,0.,extent);
+}
+
+float fogOpticalDepth(vec3 start,vec3 unitRay,float length){
+    float h=start.y-(cloudBase()-fogBelowCloud);
+    return nearGroundExtinction*densityColumn(h,unitRay.y,length,fogScaleHeight);
+}
+#ifdef PRISM_VOLUME_WALK
+#include "transport/local-air.glsl"
+#endif
 float airTransmittance(vec3 start, vec3 unitRay, float length) {
-    return exp(-fogOpticalDepth(start,unitRay,length));
+    float transmittance=exp(-fogOpticalDepth(start,unitRay,length));
+#ifdef PRISM_VOLUME_WALK
+    transmittance*=cloudTransmittance(start,unitRay,length);
+#endif
+    return transmittance;
 }
 struct FogSegment { vec3 addedRadiance; float transmittance; };
 // Planes have unit normals oriented from the scattering point towards the emitter.
@@ -697,6 +830,7 @@ struct GlassPair {
     vec3 entryPoint, entryNormal, exitPoint, exitNormal;
     uint optics;
     uvec2 planes;
+    float ior;
 };
 const float connectionEpsilon = .0001;
 
@@ -712,7 +846,11 @@ void readGlassPlane(uint id,out vec3 point,out vec3 normal,out uint optics) {
     normal=normalize(cross(prismReadMeshVec3(at+3u)-point,prismReadMeshVec3(at+6u)-point));
     optics=glassOptics(PRISM_MESH_WORD(at+15u));
 }
-bool readGlassPair(uvec2 planes,out GlassPair pane) {
+float opticalIor(uint optics){return 1.+float(optics>>24u)*.01;}
+#include "transport/media.glsl"
+#include "transport/density.glsl"
+
+bool readGlassPair(uvec2 planes,inout OpticalFilter beam,out GlassPair pane) {
     uint count=material[glassTable()];
     if(planes.x==planes.y || min(planes.x,planes.y)==0u || max(planes.x,planes.y)>count)return false;
     uint exitOptics;
@@ -720,28 +858,65 @@ bool readGlassPair(uvec2 planes,out GlassPair pane) {
     readGlassPlane(planes.y,pane.exitPoint,pane.exitNormal,exitOptics);
     pane.entryNormal=-pane.entryNormal;
     pane.planes=planes;
+    pane.ior=planeIor(planes.x,pane.optics,beam);
+#ifdef PRISM_MEDIA
+    if(planeRegion(planes.x)!=planeRegion(planes.y))return false;
+#endif
     return pane.optics==exitOptics;
 }
 
-bool seedGlassPair(vec3 start, vec3 direction, float limit, out GlassPair pane) {
-    PrismMeshHit entry, exitHit;
-    if (!prismMeshTraceRaw(start,direction,connectionEpsilon,limit,glassBoundaries,entry)) return false;
+bool finishGlassPair(vec3 start,vec3 direction,float limit,PrismMeshHit entry,out GlassPair pane){
+    if(entry.t+connectionEpsilon>=limit)return false;
+    PrismMeshHit exitHit;
     if (!prismMeshTraceRaw(start,direction,entry.t+connectionEpsilon,limit,glassBoundaries,exitHit)) return false;
     pane = GlassPair(start+entry.t*direction,-entry.geometricNormal,
                      start+exitHit.t*direction,exitHit.geometricNormal,glassOptics(entry.materialId),
-                     uvec2(glassPlaneId(entry.triangle),glassPlaneId(exitHit.triangle)));
+                     uvec2(glassPlaneId(entry.triangle),glassPlaneId(exitHit.triangle)),
+                     opticalIor(glassOptics(entry.materialId)));
+#ifdef PRISM_MEDIA
+    if(regionId(entry.materialId)!=regionId(exitHit.materialId))return false;
+#endif
     return all(notEqual(pane.planes,uvec2(0))) && pane.planes.x!=pane.planes.y
         && pane.optics == glassOptics(exitHit.materialId)
         && dot(direction,pane.entryNormal)>0. && dot(direction,pane.exitNormal)>0.;
 }
 
-float glassIor(GlassPair pane) { return 1.+float(pane.optics>>24u)*.01; }
+bool seedGlassPair(vec3 start,vec3 direction,float limit,out GlassPair pane){
+    PrismMeshHit entry;
+    if(!prismMeshTraceRaw(start,direction,connectionEpsilon,limit,glassBoundaries,entry))return false;
+    return finishGlassPair(start,direction,limit,entry,pane);
+}
 
 float interfaceTransmission(float n1, float n2, float ci, float ct) {
     vec2 a=vec2(n1,n2)*ci, b=vec2(n2,n1)*ct;
     vec2 reflection=(a-b)/(a+b);
     return 1.-.5*dot(reflection,reflection);
 }
+
+#ifdef PRISM_MEDIA
+// Both the random radiance path and the deterministic motion guide use
+// these exact Snell directions. Only the former draws a Fresnel event.
+struct BoundaryEvent {
+    vec3 normal,through;
+    float eta,transmission,spreadScale;
+};
+
+BoundaryEvent boundaryEvent(vec3 direction,vec3 normal,uint before,uint after,float hero){
+    vec3 n=dot(direction,normal)<0.?normal:-normal;
+    float n1=mediumIor(before,hero),n2=mediumIor(after,hero);
+    if(n1==n2)return BoundaryEvent(n,direction,1.,1.,1.);
+    float eta=n1/n2;
+    vec3 through=refract(direction,n,eta);
+    float ci=max(0.,-dot(direction,n)),ct=-dot(through,n);
+    if(ct<=0.)return BoundaryEvent(n,vec3(0),eta,0.,1.);
+    float transmission=interfaceTransmission(n1,n2,ci,ct);
+    return BoundaryEvent(n,normalize(through),eta,transmission,eta*max(1.,ci/ct));
+}
+
+vec3 boundaryDirection(BoundaryEvent edge,vec3 incoming,bool transmit){
+    return transmit?edge.through:normalize(reflect(incoming,edge.normal));
+}
+#endif
 
 bool reachesInterface(vec3 p,vec3 d,float distanceToPlane,vec3 outward,uint planeId) {
     float tolerance=connectionEpsilon+distanceToPlane*1.e-6;
@@ -752,13 +927,21 @@ bool reachesInterface(vec3 p,vec3 d,float distanceToPlane,vec3 outward,uint plan
         !prismMeshTraceRaw(p,d,connectionEpsilon,distanceToPlane+tolerance,fogBoundaries,h)) return false;
     if (abs(h.t-distanceToPlane)>tolerance || glassOptics(h.materialId)==0u || glassPlaneId(h.triangle)!=planeId ||
         dot(h.geometricNormal,outward)<.99999) return false;
+#ifdef PRISM_MEDIA
+    // The planar solver assumes air on the outside of each pair.
+    if(opposingRegion(p,d,h.t,h.triangle,h.geometricNormal)!=0u)return false;
+#endif
     // A frame or cutout mark can occupy the very same plane as the dielectric.
     float t=h.t;
     return !traceOccluded(p,d,max(connectionEpsilon,t-tolerance),t+tolerance,fogBlockers);
 }
 
 bool openFogSegment(vec3 p,vec3 d,float distanceToEnd) {
+#if defined(PRISM_MEDIA) || defined(PRISM_VOLUME_WALK)
+    return !traceOccluded(p,d,connectionEpsilon,distanceToEnd-connectionEpsilon,surfaceShadow);
+#else
     return !traceOccluded(p,d,connectionEpsilon,distanceToEnd-connectionEpsilon,fogBoundaries);
+#endif
 }
 
 mat2x3 tangentFrame(vec3 n) {
@@ -771,6 +954,8 @@ mat2x3 tangentFrame(vec3 n) {
 #include "transport/reflection.glsl"
 #ifdef PRISM_COMBINED
 #include "transport/history.glsl"
+#elif defined(PRISM_GUIDE_CELLS)
+#include "transport/directional-guide.glsl"
 #else
 float continuationPdf(vec3 p,SurfaceBsdf b,vec3 wi){return bsdfPdf(b,wi);}
 vec3 continuationSample(vec3 p,SurfaceBsdf b,vec2 u){return sampleBsdf(b,u);}
@@ -804,7 +989,7 @@ bool transmitPane(inout RayDifferential ray,GlassPair pane,out GlassPath path) {
     path.wi=ray.d;
     if (!intersectPlane(ray,pane.entryPoint,pane.entryNormal)) return false;
     path.entry=ray.p;
-    float ior=glassIor(pane);
+    float ior=pane.ior;
     if (!transmitAtPlane(ray,pane.entryNormal,1./ior)) return false;
     path.inside=ray.d;
     if (!intersectPlane(ray,pane.exitPoint,pane.exitNormal)) return false;
@@ -814,17 +999,32 @@ bool transmitPane(inout RayDifferential ray,GlassPair pane,out GlassPath path) {
     return true;
 }
 
-bool visibleGlassPath(vec3 start,GlassPair pane,GlassPath path,float finalDistance,out vec3 filterWeight) {
+void filterAir(inout OpticalFilter beam,vec3 p,vec3 wi,float extent){
+    beam.gain*=airTransmittance(p,wi,extent);
+#ifdef PRISM_VOLUME_WALK
+    beam.gain*=localAirTransmission(p,wi,extent,beam.hero);
+#endif
+}
+
+bool visibleGlassPath(vec3 start,GlassPair pane,GlassPath path,float finalDistance,inout OpticalFilter beam) {
     float firstDistance=distance(start,path.entry);
     float glassDistance=distance(path.entry,path.exitPoint);
     if (!reachesInterface(start,path.wi,firstDistance,-pane.entryNormal,pane.planes.x) ||
         !reachesInterface(path.entry,path.inside,glassDistance,pane.exitNormal,pane.planes.y) ||
         (finalDistance>0. && !openFogSegment(path.exitPoint,path.wo,finalDistance)))return false;
-    float ior=glassIor(pane);
+    float ior=pane.ior;
     float entryT=interfaceTransmission(1.,ior,dot(path.wi,pane.entryNormal),dot(path.inside,pane.entryNormal));
     float exitT=interfaceTransmission(ior,1.,dot(path.inside,pane.exitNormal),dot(path.wo,pane.exitNormal));
-    vec3 unitT=unpackUnorm4x8(pane.optics).rgb;
-    filterWeight=entryT*exitT*pow(unitT,vec3(glassDistance))*airTransmittance(start,path.wi,firstDistance);
+    filterAir(beam,start,path.wi,firstDistance);
+    float transmission=entryT*exitT;
+    if(transmission<=0.)return false;
+    beam.pdfScale/=transmission;
+#ifdef PRISM_MEDIA
+    uint entry=planeRegion(pane.planes.x);
+    glassDistance=densityLength(entry,path.entry,path.inside,glassDistance);
+    transmission*=exp(-mediumScattering(entry)*glassDistance);
+#endif
+    beam.gain*=transmission*opticalAbsorption(pane.optics,beam.hero,glassDistance);
     return true;
 }
 
@@ -838,25 +1038,46 @@ bool parallelSlabDirection(vec3 start,vec3 end,GlassPair pane,out vec3 wi) {
     vec3 lateral=displacement-total*n;
     float span=length(lateral);
     if (span<=1.e-7) { wi=n; return true; }
-    float ior=glassIor(pane), lo=span/total, hi=span/airDepth;
-    for (int i=0;i<28;i++) {
-        float u=.5*(lo+hi);
-        float shift=airDepth*u+thickness*u/sqrt(ior*ior+(ior*ior-1.)*u*u);
-        if (shift<span) lo=u; else hi=u;
+    float ior=pane.ior, lo=span/total, hi=span/airDepth;
+    // Near normal incidence the paraxial slope is already close. Newton
+    // steps stay bracketed even for grazing rays or a very thin air gap.
+    float u=span/(airDepth+thickness/ior),n2=ior*ior;
+    for(int i=0;i<28;i++){
+        float inv=inversesqrt(n2+(n2-1.)*u*u);
+        float residual=(airDepth+thickness*inv)*u-span;
+        if(abs(residual)<.25*connectionEpsilon+2.e-7*span)break;
+        if(residual<0.)lo=u;else hi=u;
+        float slope=airDepth+thickness*n2*inv*inv*inv;
+        float next=u-residual/slope;
+        u=next>lo && next<hi?next:.5*(lo+hi);
     }
-    wi=normalize(n+(.5*(lo+hi)/span)*lateral);
+    wi=normalize(n+(u/span)*lateral);
     return true;
 }
 
 #include "transport/manifold.glsl"
 
-float airToSky(vec3 p,vec3 wi) {
+// Integrating to an artificial far distance loses the dense lower
+// portion of the column through cancellation near the fog base.
+float airOpticalDepthToSky(vec3 p,vec3 wi){
+    if(nearGroundExtinction<=0.)return 0.;
+    if(wi.y<=0.)return 1.e30;
     float height=p.y-(cloudBase()-fogBelowCloud);
     float column=max(-height,0.)+fogScaleHeight*exp(-max(height,0.)/fogScaleHeight);
-    return exp(-nearGroundExtinction*column/wi.y);
+    return nearGroundExtinction*column/wi.y;
 }
-
+float airToSky(vec3 p,vec3 wi){
+    float t=exp(-airOpticalDepthToSky(p,wi));
+#ifdef PRISM_VOLUME_WALK
+    t*=cloudTransmittance(p,wi,cloudRange);
+#endif
+    return t;
+}
 float sceneRayLimit(vec3 p) {
+#ifdef PRISM_VOLUME_WALK
+    vec3 lo=scenePoint(transportTable()+10u),hi=scenePoint(transportTable()+13u);
+    return max(fogFar,1.+length(max(abs(lo-p),abs(hi-p))));
+#else
     float limit=fogFar;
     if(PRISM_MESH_WORD(1u)>0u)
         limit=max(limit,1.+length(max(abs(prismReadMeshVec3(4u)-p),abs(prismReadMeshVec3(7u)-p))));
@@ -868,46 +1089,85 @@ float sceneRayLimit(vec3 p) {
         limit=max(limit,1.+length(max(abs(base+vec3(0,-64,0)),abs(base+vec3(span,320,span)))));
     }
     return limit;
+#endif
 }
 
+#ifdef PRISM_CHORD
+#include "transport/chord.glsl"
+#elif defined(PRISM_REALTIME)
+float mirrorShare(){return 0.;}
+#endif
 uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf);
 
 // A window can change the receiver's phase-function or BSDF direction.
 // Trace the exterior cloud segment once from the last interface, either
 // in skyLight or in the direct disk estimator.
 #include "transport/sky.glsl"
-vec3 evaluateDistant(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi){
+vec3 diskLight(vec3 p,vec3 outside,bool sampled){
+    vec3 L=diskRadiance(outside,sampled);
+    if(!any(greaterThan(L,vec3(0))))return vec3(0);
+#ifndef PRISM_VOLUME_WALK
+    L*=cloudTransmittance(p,outside,cloudRange);
+#endif
+    return L*clearBeam(p,outside);
+}
+
+vec3 distantIncident(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,bool straightVisible,out vec3 wi,inout OpticalFilter beam){
     wi=outside;
     if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
-    vec3 exitPoint=p,transmission=vec3(1.);
+    vec3 exitPoint=p;
     if(planes.x==0u){
-        if(!openFogSegment(p,outside,sceneRayLimit(p)))return vec3(0);
+#ifdef PRISM_VOLUME_WALK
+        // The receiver is already offset or inside a volume. Use the same
+        // near bound as continuation, without the planar solver tolerance.
+        if(!straightVisible && traceOccluded(p,outside,pathRayMin,sceneRayLimit(p),surfaceShadow))return vec3(0);
+#else
+        if(!straightVisible && !openFogSegment(p,outside,sceneRayLimit(p)))return vec3(0);
+#endif
     }else{
         vec3 incoming;
         // Failed refractions must leave a finite direction for the caller.
-        if(!connectSpecularSky(p,outside,planes,incoming,exitPoint,transmission))return vec3(0);
+        if(!connectSpecularSky(p,outside,planes,incoming,exitPoint,beam))return vec3(0);
         wi=incoming;
     }
-    vec3 incident;
-    if(fromDisk){
-        incident=diskRadiance(outside,true)*clearBeam(exitPoint,outside);
-        incident*=cloudTransmittance(exitPoint,outside,cloudRange);
-    }else incident=skyLight(exitPoint,outside,false);
-    return camera.skyScale*incident*transmission*airToSky(exitPoint,outside);
+    beam.gain*=camera.skyScale*airToSky(exitPoint,outside);
+    vec3 skyOrigin=exitPoint;
+#ifdef PRISM_VOLUME_WALK
+    beam.gain*=localAirTransmission(exitPoint,outside,1.e30,beam.hero,skyOrigin);
+#endif
+    return fromDisk?diskLight(skyOrigin,outside,false):skyLight(skyOrigin,outside,false);
 }
-vec3 distantConnection(vec3 p,vec3 outside,bool fromDisk,inout uint rng,out vec3 wi,out bool refracted){
+vec3 evaluateDistant(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi,inout OpticalFilter beam){
+    vec3 incident=distantIncident(p,outside,fromDisk,planes,false,wi,beam);
+    float pdf=fromDisk?diskPdf(outside):1.;
+    return pdf>0.?incident/pdf:vec3(0);
+}
+vec3 evaluateDistant(vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi){
+    OpticalFilter beam=rgbFilter();
+    vec3 incident=evaluateDistant(p,outside,fromDisk,planes,wi,beam);
+    return incident*beam.gain.rgb;
+}
+vec3 evaluateDistant(inout PathWeight w,vec3 p,vec3 outside,bool fromDisk,uvec2 planes,out vec3 wi){
+    OpticalFilter beam=pathFilter(w);
+    vec3 incident=evaluateDistant(p,outside,fromDisk,planes,wi,beam);
+    return filterIncident(w,beam,incident);
+}
+vec3 distantConnection(vec3 p,vec3 outside,bool fromDisk,inout uint rng,out vec3 wi,out bool refracted,
+                       inout OpticalFilter beam){
     refracted=false;
     wi=outside;
     if(camera.skyScale<=0. || outside.y<=0.)return vec3(0);
     float pmf;
     uvec2 planes=proposeConnection(p,p+outside*sceneRayLimit(p),true,material[glassTable()],rng,pmf);
     refracted=planes.x!=0u;
-    return evaluateDistant(p,outside,fromDisk,planes,wi)/pmf;
+    return evaluateDistant(p,outside,fromDisk,planes,wi,beam)/pmf;
 }
 
 vec3 distantLight(vec3 p,vec3 outside,bool fromDisk,inout uint rng,out vec3 wi){
     bool refracted;
-    return distantConnection(p,outside,fromDisk,rng,wi,refracted);
+    OpticalFilter beam=rgbFilter();
+    vec3 incident=distantConnection(p,outside,fromDisk,rng,wi,refracted,beam);
+    return incident*beam.gain.rgb;
 }
 
 vec3 fogDiskLighting(vec3 p,vec3 viewDirection,inout uint rng) {
@@ -941,6 +1201,8 @@ vec3 prismEmittedRadiance(uint materialId,vec2 uv) {
     return vec3(prismEmitterF(off),prismEmitterF(off+1u),prismEmitterF(off+2u));
 }
 float prismEmitterPowerWeight(float p,float q){
+    if(isinf(p))return isinf(q)?.5:1.;
+    if(isinf(q))return 0.;
     float scale=max(p,q);
     if(scale==0.)return 0.;
     vec2 v=vec2(p,q)/scale;
@@ -982,13 +1244,17 @@ uint aliasTable(uint m){return material[lightTable()+2u]+3u*PRISM_EMITTER_WORD(m
 uvec2 emitterSize(uint m){return uvec2(PRISM_EMITTER_WORD(m),PRISM_EMITTER_WORD(m+1u));}
 
 #include "transport/triangle.glsl"
-Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction){
+Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction,vec2 uv){
     uint at=meshTriangle(triangle),id=PRISM_MESH_WORD(at+15u);
     vec3 a=prismReadMeshVec3(at);
     vec3 gn=normalize(cross(prismReadMeshVec3(at+3u)-a,prismReadMeshVec3(at+6u)-a));
-    vec2 base=prismReadMeshVec2(at+9u),uv=base+uvEdges(at,base)*bary;
     return Hit(trianglePoint(triangle,bary),dot(gn,direction)>0.?-gn:gn,
         prismSampleNativeMaterial(id,uv),id,triangle,uv,gn,bary);
+}
+Hit decodeTriangle(uint triangle,vec2 bary,vec3 direction){
+    uint at=meshTriangle(triangle);
+    vec2 base=prismReadMeshVec2(at+9u);
+    return decodeTriangle(triangle,bary,direction,base+uvEdges(at,base)*bary);
 }
 #ifdef PRISM_SER
 Hit reorderSurface(uint triangle,vec2 bary,vec3 direction){
@@ -999,12 +1265,9 @@ Hit reorderSurface(uint triangle,vec2 bary,vec3 direction){
 #endif
 // The geometric component covers clipped UVs and degenerate sprite charts.
 // UV samples outside the triangle are null events, never redrawn.
-float conditionalAreaPdf(uint leaf,vec2 uv,vec3 point,vec3 p,vec3 normal){
-    uint i=meshTriangle(material[leaf+10u]);
-    float area=.5*abs(determinant(uvEdges(i,prismReadMeshVec2(i+9u))));
+float conditionalAreaPdf(uint i,vec2 uv,float area,float inverseArea,float geometricPdf){
     float fraction=textureMix(area);
-    float inverseArea=uintBitsToFloat(material[leaf+11u]);
-    float pdf=(1.-fraction)*geometryDensity(i,p,normal,point,inverseArea);
+    float pdf=(1.-fraction)*geometricPdf;
     if(fraction>0. && all(greaterThanEqual(uv,vec2(0))) && all(lessThan(uv,vec2(1)))){
         uint m=8u+4u*PRISM_MESH_WORD(i+15u);
         uvec2 size=emitterSize(m), texel=min(uvec2(uv*vec2(size)),size-1u);
@@ -1014,8 +1277,9 @@ float conditionalAreaPdf(uint leaf,vec2 uv,vec3 point,vec3 p,vec3 normal){
     return pdf;
 }
 float lightAreaPdf(uint triangle,vec2 uv,vec3 point,vec3 p,vec3 normal){
-    uint node=lightLeaf(triangle);
-    if(node==0u)return 0.;
+    uint leaf=lightLeaf(triangle);
+    if(leaf==0u)return 0.;
+    uint node=leaf;
     float pdf=1.;
     while(material[node+7u]!=0u){
         uint parent=material[node+7u];
@@ -1024,9 +1288,12 @@ float lightAreaPdf(uint triangle,vec2 uv,vec3 point,vec3 p,vec3 normal){
         node=parent;
     }
 #ifdef PRISM_NEE_AT
-    pdf=guidedProbability(lookupLights(p,normal),lightLeaf(triangle),pdf);
+    pdf=guidedProbability(lookupLights(p,normal),leaf,pdf);
 #endif
-    return pdf*conditionalAreaPdf(lightLeaf(triangle),uv,point,p,normal);
+    uint i=meshTriangle(triangle);
+    float area=.5*abs(determinant(uvEdges(i,prismReadMeshVec2(i+9u))));
+    float inverseArea=uintBitsToFloat(material[leaf+11u]);
+    return pdf*conditionalAreaPdf(i,uv,area,inverseArea,geometryDensity(i,p,normal,point,inverseArea));
 }
 
 struct EmitterPoint { vec3 p,normal,radiance; float areaPdf; uint triangle; vec2 bary,uv; };
@@ -1084,8 +1351,11 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     uint triangle=material[node+10u], i=meshTriangle(triangle);
     vec2 uv0=prismReadMeshVec2(i+9u), bary;
     mat2 edges=uvEdges(i,uv0);
-    float fraction=textureMix(.5*abs(determinant(edges)));
-    if(randoms.y<fraction){
+    float uvArea=.5*abs(determinant(edges));
+    float fraction=textureMix(uvArea);
+    bool textureDraw=randoms.y<fraction;
+    float solidAnglePdf=0.;
+    if(textureDraw){
         uint m=8u+4u*PRISM_MESH_WORD(i+15u);
         uvec2 size=emitterSize(m);
         float pick=(randoms.y/fraction)*float(size.x*size.y);
@@ -1097,7 +1367,7 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
         if(any(lessThan(bary,vec2(0))) || bary.x+bary.y>1.)return false;
     }else{
         vec2 u=vec2((randoms.y-fraction)/(1.-fraction),randoms.z);
-        if(!geometrySample(i,p,normal,u,bary))return false;
+        if(!geometrySample(i,p,normal,u,bary,solidAnglePdf))return false;
     }
     light=emitterAt(triangle,bary);
 #ifdef PRISM_NEE_AT
@@ -1107,37 +1377,75 @@ bool sampleEmitterPoint(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     }
     pdf=guidedProbability(guide,node,pdf);
 #endif
-    light.areaPdf=pdf*conditionalAreaPdf(node,light.uv,light.p,p,normal);
+    float inverseArea=uintBitsToFloat(material[node+11u]);
+    float geometricPdf=inverseArea;
+    if(textureDraw)geometricPdf=geometryDensity(i,p,normal,light.p,inverseArea);
+    else if(solidAnglePdf>0.)geometricPdf=areaFromSolidAngle(solidAnglePdf,light.normal,light.p-p);
+    light.areaPdf=pdf*conditionalAreaPdf(i,light.uv,uvArea,inverseArea,geometricPdf);
     return light.areaPdf>0.;
 }
 bool sampleEmitter(vec3 p,vec3 normal,vec3 randoms,out EmitterPoint light){
     return sampleEmitterPoint(p,normal,randoms,light) && any(greaterThan(light.radiance,vec3(0)));
 }
-vec3 estimateEmitter(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,EmitterPoint light,uint connectionRng,bool continuation,float straightScale) {
-    vec3 normal=bsdf.n;
+// Keep the proposal density and geometric factors out of the source
+// spectrum. lightPdf is expressed in the continuation's measure.
+struct DirectSample {
+    vec3 wi,radiance;
+    float scale,lightPdf;
+};
+
+bool connectEmitter(inout PathWeight w,vec3 p,vec3 normal,EmitterPoint light,
+                    uint connectionRng,out DirectSample direct){
     vec3 offset=light.p-p;
     float d=length(offset);
-    if (d<=.001 || light.areaPdf<=0.) return vec3(0);
+    if(d<=1.e-6 || light.areaPdf<=0.)return false;
     vec3 wi=offset/d;
-    uint count=material[glassTable()];
+    float cosine=-dot(light.normal,wi);
+    bool allowStraight=cosine>0. && (dot(normal,normal)==0. || dot(normal,wi)>0.);
     float pmf=1.;
-    if (count>0u) {
-        uvec2 planes=proposeConnection(p,light.p,true,count,connectionRng,pmf);
-        if (planes.x!=0u) {
-            vec3 transport;
-            if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,transport))return vec3(0);
-            // A diffuse continuation cannot generate a specular manifold event.
-            return illuminate(throughput,bsdf,wi,light.radiance*transport)/(light.areaPdf*pmf);
-        }
+    uvec2 planes=uvec2(0);
+#ifdef PRISM_CHORD
+    if(!selectConnection(p,light.p,light.normal,false,allowStraight,connectionRng,planes,pmf))return false;
+#elif !defined(PRISM_VOLUME_WALK)
+    uint count=material[glassTable()];
+    if(count>0u)planes=proposeConnection(p,light.p,true,count,connectionRng,pmf);
+#endif
+    if(planes.x!=0u){
+        OpticalFilter beam=pathFilter(w);
+        if(!connectSpecularEmitter(p,light.p,light.normal,planes,wi,beam))return false;
+        vec3 incident=filterIncident(w,beam,light.radiance);
+        float pdf=0.;
+#ifdef PRISM_REALTIME
+        pdf=light.areaPdf*pmf*beam.pdfScale;
+#endif
+        direct=DirectSample(wi,incident,1./(light.areaPdf*pmf),pdf);
+        return true;
     }
-    float cosLight=dot(light.normal,-wi),cosReceiver=dot(normal,wi);
-    if (cosLight<=0. || cosReceiver<=0.) return vec3(0);
-    float pLight=light.areaPdf*d*d/cosLight, pBsdf=continuation?continuationPdf(p,bsdf,wi):0.;
-    if(pLight<=0. || shadowBlocked(p,light.p,light.normal))return vec3(0);
-    // Keep the complementary MIS weights on the ordinary straight connection.
-    return straightScale*illuminate(throughput,bsdf,wi,light.radiance)/(pLight*pmf)*prismEmitterPowerWeight(pLight,pBsdf)*airTransmittance(p,wi,d);
+    if(!allowStraight)return false;
+    float pdf=light.areaPdf*d*d/cosine;
+    if(pdf<=0.)return false;
+#ifndef PRISM_CHORD
+    if(shadowBlocked(p,light.p,light.normal))return false;
+#endif
+#ifdef PRISM_VOLUME_WALK
+    w.beta*=localAirTransmission(p,wi,d,w.hero);
+#endif
+    direct=DirectSample(wi,light.radiance,airTransmittance(p,wi,d)/(pdf*pmf),pdf);
+#ifdef PRISM_REALTIME
+    direct.lightPdf*=pmf;
+#endif
+    return true;
 }
 
+vec3 estimateEmitter(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,EmitterPoint light,uint connectionRng,bool continuation,float straightScale){
+    DirectSample direct;
+    if(!connectEmitter(throughput,p,bsdf.n,light,connectionRng,direct))return vec3(0);
+    if(direct.lightPdf>0.){
+        float pdf=continuation?continuationPdf(p,bsdf,direct.wi):0.;
+        direct.scale*=straightScale*prismEmitterPowerWeight(direct.lightPdf,pdf);
+    }
+    return illuminate(throughput,bsdf,direct.wi,direct.radiance)*direct.scale;
+}
 vec3 estimateDirect(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,EmitterPoint light,uint connectionRng){
     return estimateEmitter(throughput,p,bsdf,light,connectionRng,true,1.);
 }
@@ -1217,6 +1525,11 @@ uvec2 samplePartition(uint count,inout uint rng){
 // Mix the straight-chord seed with a full-support proposal. Save the ordered
 // partition in the reservoir and solve the constraint again at each receiver.
 uvec2 proposeConnection(vec3 point,vec3 end,bool hasEndpoints,uint count,inout uint rng,out float pmf){
+#ifdef PRISM_REFERENCE
+    // Reference paths reach specular chains by continuation alone.
+    pmf=1.;
+    return uvec2(0);
+#endif
 #ifdef PRISM_EXTENDED_GLASS
     if(count==0u){pmf=1.;return uvec2(0);}
 #else
@@ -1254,7 +1567,9 @@ vec3 fogPathEstimate(vec3 point,vec3 viewDirection,EmitterPoint light,float view
         if (cosine<=0. || !openFogSegment(point,wi,d)) return vec3(0);
         transport=vec3(cosine*airTransmittance(point,wi,d)/(d*d));
     } else {
-        if(!connectSpecularEmitter(point,light.p,light.normal,planes,wi,transport))return vec3(0);
+        OpticalFilter beam=rgbFilter();
+        if(!connectSpecularEmitter(point,light.p,light.normal,planes,wi,beam))return vec3(0);
+        transport=beam.gain.rgb;
     }
     return light.radiance*transport*(phaseHG(dot(viewDirection,wi),.37)*viewWeight);
 }
@@ -1346,37 +1661,10 @@ vec3 localFogLighting(FogViewSegment view,ivec2 pixel,bool reuse,ivec2 sources,i
 #endif
 }
 
-// Invert the same piecewise optical depth used for segment attenuation.
-// Consume the constant part first on ascent and last on descent.
 float interactionDistance(FogViewSegment view,float tau){
-    if(tau<=0. || nearGroundExtinction<=0.)return 0.;
-    float column=tau/nearGroundExtinction;
+    if(nearGroundExtinction<=0.)return 0.;
     float h=view.start.y-(cloudBase()-fogBelowCloud);
-    float dy=view.direction.y;
-    float prefix=0.;
-    if(h<=0.){
-        if(dy<=0. || column*dy<=-h)return min(column,view.extent);
-        prefix=-h/dy;
-        column-=prefix;
-        h=0.;
-    }
-    float density=exp(-h/fogScaleHeight);
-    float slope=dy/fogScaleHeight;
-    if(dy<0. && h+dy*view.extent<0.){
-        float above=-h/dy;
-        float upperColumn=above*expIntegralFactor(h/fogScaleHeight);
-        if(column>=upperColumn)return min(view.extent,above+column-upperColumn);
-    }
-    float change=column*slope;
-    float remaining=max(density-change,1.e-35);
-    float distanceAbove;
-    if(abs(change)<.001*density){
-        float x=change/density;
-        distanceAbove=(column/density)*(1.+x*(.5+x/3.));
-    }else{
-        distanceAbove=(-h/fogScaleHeight-log(remaining))/slope;
-    }
-    return clamp(prefix+distanceAbove,0.,view.extent);
+    return columnDistance(h,view.direction.y,view.extent,tau/nearGroundExtinction,fogScaleHeight);
 }
 
 // Sample the interaction distance conditional on scattering before the end
@@ -1439,8 +1727,19 @@ struct CameraRay {
     vec3 origin;
 };
 
+bool independentReceiver(CameraRay ray){
+#ifdef PRISM_MEDIA
+    // Screen-space reservoirs describe an air-side, non-delta receiver.
+    // Do not publish or reconnect an interface as a diffuse vertex.
+    return (ray.hit && opticalBoundary(ray.surface)) || cameraLayers(ray.origin).x!=0u;
+#else
+    return false;
+#endif
+}
+
 CameraRay cameraHit(ivec2 pixel,vec3 eye,vec3 direction,bool found,Hit h) {
     float frontierTau=0.;
+#ifndef PRISM_VOLUME_WALK
     if (PRISM_MESH_WORD(1u)>0u || farTable()!=0u) {
         vec3 lower=vec3(0),upper=vec3(0);
         if(PRISM_MESH_WORD(1u)>0u){
@@ -1463,6 +1762,7 @@ CameraRay cameraHit(ivec2 pixel,vec3 eye,vec3 direction,bool found,Hit h) {
         FrontierFog frontier=makeFrontierFog(eye,direction,LoadedFrontier(edge,upper.y),22.,36.,15.,35.,.04);
         frontierTau=frontierOpticalDepthBetween(frontier,0.,found ? distance(eye,h.point) : sceneRayLimit(eye));
     }
+#endif
     return CameraRay(pixel,direction,found,h,frontierTau,eye);
 }
 CameraRay cameraSegment(ivec2 pixel,vec3 eye,vec3 direction){
@@ -1480,13 +1780,13 @@ bool previousTile(CameraRay ray,int base,ivec2 size,out ivec2 tile,out float dep
 void publishCamera(int base);
 float pathTarget(vec3 radiance);
 
-vec3 directLighting(PathWeight throughput,CameraRay ray,SurfaceBsdf bsdf,vec3 draws,uint stream,bool reuse){
+vec3 directLighting(PathWeight throughput,CameraRay ray,SurfaceBsdf bsdf,vec3 draws,uint stream,bool reuse,bool continuation){
     Hit h=ray.surface;
     vec3 n=h.normal;
     vec3 p=surfaceOrigin(h);
     EmitterPoint first;
     bool valid=sampleEmitter(p,n,draws,first);
-    vec3 a=valid?estimateDirect(throughput,p,bsdf,first,hash(stream^0x1fa29b35u)):vec3(0);
+    vec3 a=valid?estimateEmitter(throughput,p,bsdf,first,hash(stream^0x1fa29b35u),continuation,1.):vec3(0);
     if(!reuse)return a;
 
     uint rng=hash(stream^0x901caf31u);
@@ -1546,11 +1846,41 @@ void beginDirectHistory(CameraRay ray){
     ivec2 tiles=(imageSize(outputImage)+tileSize-1)/tileSize, tile=ray.pixel/tileSize;
     int base=(camera.historyState&1)*(4+2*tiles.x*tiles.y);
     if(all(equal(ray.pixel,ivec2(0))))publishCamera(base);
-    if(!ray.hit && all(equal(ray.pixel,tile*tileSize))){
+    if((!ray.hit || independentReceiver(ray)) && all(equal(ray.pixel,tile*tileSize))){
         int slot=base+4+2*(tile.y*tiles.x+tile.x);
         historyRecords[slot]=uvec4(0);
         historyRecords[slot+1]=uvec4(0);
     }
+}
+
+// The direct disk estimate already divides by the mixture PDF. Express
+// the continuation density in the same measure for complementary MIS.
+float diskRelativePdf(vec3 direction,float density){
+#ifdef PRISM_UNIFIED
+    float pdf=diskPdf(direction);
+    return pdf>0.?density/pdf:0.;
+#else
+    return 0.;
+#endif
+}
+vec3 diskEstimate(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,bool continuation,inout uint rng){
+    vec3 outside=sampleCelestialDisk(rng),wi;
+    if(dot(outside,bsdf.n)<=0. && material[glassTable()]==0u)return vec3(0);
+    bool refracted;
+    OpticalFilter beam=pathFilter(throughput);
+    vec3 incident=distantConnection(p,outside,true,rng,wi,refracted,beam);
+    incident=filterIncident(throughput,beam,incident);
+    float weight=continuation && !refracted?prismEmitterPowerWeight(1.,diskRelativePdf(outside,continuationPdf(p,bsdf,wi))):1.;
+    return illuminate(throughput,bsdf,wi,incident)*weight;
+}
+vec3 escapedDisk(PathWeight w,vec3 p,vec3 wi,float pdf){
+    if(camera.skyScale<=0. || wi.y<=0.)return vec3(0);
+    float weight=prismEmitterPowerWeight(diskRelativePdf(wi,pdf),1.);
+    if(weight<=0.)return vec3(0);
+#if !defined(PRISM_MEDIA) && !defined(PRISM_VOLUME_WALK)
+    if(crossesGlass(p,wi,sceneRayLimit(p)))return vec3(0);
+#endif
+    return contribution(w,diskLight(p,wi,false))*(weight*camera.skyScale);
 }
 
 vec3 skyEstimate(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,bool continuation,inout uint rng){
@@ -1559,7 +1889,9 @@ vec3 skyEstimate(PathWeight throughput,vec3 p,SurfaceBsdf bsdf,bool continuation
     vec3 outside=sampleEnvironment(p,rng,pdf),wi;
     if(pdf<=0.)return vec3(0);
     bool refracted;
-    vec3 incident=distantConnection(p,outside,false,rng,wi,refracted);
+    OpticalFilter beam=pathFilter(throughput);
+    vec3 incident=distantConnection(p,outside,false,rng,wi,refracted,beam);
+    incident=filterIncident(throughput,beam,incident);
     float weight=continuation && !refracted ? prismEmitterPowerWeight(pdf,continuationPdf(p,bsdf,wi)) : 1.;
     return illuminate(throughput,bsdf,wi,incident)*(weight/pdf);
 #else
@@ -1571,7 +1903,9 @@ vec3 escapedLight(PathWeight w,vec3 eye,vec3 direction,float previousPdf,bool pr
     float weight=1.;
 #ifdef PRISM_SKY
     if(!primary && direction.y>0.){
+#if !defined(PRISM_MEDIA) && !defined(PRISM_VOLUME_WALK)
         if(crossesGlass(eye,direction,sceneRayLimit(eye)))return vec3(0);
+#endif
         weight=prismEmitterPowerWeight(previousPdf,environmentPdf(eye,direction));
     }
 #endif
@@ -1595,9 +1929,36 @@ struct PathState {
     RayCone cone;
     PathWeight throughput;
     vec3 radiance;
+#ifdef PRISM_VOLUME_WALK
+    vec3 prevLightRates;
+#else
     vec3 segmentRadiance,segmentWeight;
+#endif
+    uvec4 layers;
+    float etaScale;
 };
 
+// Do not include the spare fourth RGB lane or the reversible radiance
+// scaling at a refractive interface in the termination probability.
+bool surviveBounce(inout PathWeight weight,float etaScale,int bounce,uint stream){
+#ifndef PRISM_SPECTRAL
+    weight.beta.w=0.;
+#endif
+    vec4 beta=weight.beta;
+    float peak=max(beta.x,max(beta.y,beta.z));
+#ifdef PRISM_SPECTRAL
+    peak=max(peak,beta.w);
+#endif
+    if(peak<=0. || any(isnan(beta)) || any(isinf(beta)))return false;
+    if(bounce<PRISM_ROULETTE_START)return true;
+    float probability=min(.95,peak*etaScale);
+    uint rng=hash(stream^0x97ca356du);
+    if(sample01(rng)>=probability)return false;
+    weight.beta/=probability;
+    return true;
+}
+
+#ifndef PRISM_VOLUME_WALK
 // Keep only the reflected light at the secondary vertex in GI history.
 // Fog, aerial perspective and the first BSDF belong to the receiving eye.
 void integrateSegment(inout PathState state,CameraRay primary,float segmentLength,bool firstSample,int depth,uint rng){
@@ -1619,28 +1980,148 @@ void integrateSegment(inout PathState state,CameraRay primary,float segmentLengt
     }
 #endif
 }
+#endif
 
-// Both scheduling modes advance the same estimator by one segment. The hit
+#ifdef PRISM_MEDIA
+#include "transport/interior.glsl"
+#endif
+#ifdef PRISM_VOLUME_WALK
+#include "transport/next-event.glsl"
+#endif
+#if defined(PRISM_MEDIA) || defined(PRISM_VOLUME_WALK)
+#include "transport/scattering.glsl"
+#endif
+#ifdef PRISM_MEDIA
+#ifdef PRISM_OPTICAL_MOTION
+#include "transport/optical-motion.glsl"
+#endif
+#include "transport/optical-leg.glsl"
+#endif
+
+#ifndef PRISM_VOLUME_WALK
+vec3 surfaceLighting(PathState state,CameraRay ray,vec3 p,SurfaceBsdf bsdf,int depth,uvec3 point,
+                     uint dimension,uint rng,bool reuse
+#ifdef PRISM_PHOTO
+                     ,CameraLink link
+#endif
+                     ){
+    bool continuation=depth<PRISM_MAX_BOUNCES;
+    vec3 result=vec3(0);
+#ifdef PRISM_MEDIA
+    if(state.layers.x!=0u){
+        uint lighting=hash(rng^0xb73e4825u);
+        vec3 draws=sobol(point,dimension);
+        for(int i=0;i<interiorProposals(state.layers);i++){
+            InteriorSample direct;
+            if(!sampleInterior(p,bsdf.n,state.layers,state.throughput.hero,i,draws,lighting,direct))continue;
+            PathWeight w=state.throughput;
+            scatterWeight(w,bsdf,direct.wi);
+            float pdf=continuation?continuationPdf(p,bsdf,direct.wi):0.;
+            result+=interiorContribution(w,p,state.layers.x,direct,pdf);
+        }
+        return result;
+    }
+#endif
+    uint skyRng=hash(rng^0x7cf88127u),diskRng=hash(rng^0x971d9c87u);
+#ifdef PRISM_PHOTO
+#ifdef PRISM_SKY
+    result+=photoDistant(state.throughput,p,bsdf,link,depth,false,skyRng);
+#endif
+    result+=photoDistant(state.throughput,p,bsdf,link,depth,true,diskRng);
+    result+=connectAndMerge(state.throughput,state.cone,ray.surface,bsdf,depth,rng);
+#else
+    result+=skyEstimate(state.throughput,p,bsdf,continuation,skyRng);
+    result+=diskEstimate(state.throughput,p,bsdf,continuation,diskRng);
+#ifndef PRISM_UNIFIED
+    if(!continuation)return result;
+#endif
+#endif
+    // At the last vertex, direct lighting has no competing BSDF hit.
+    if(PRISM_EMITTER_WORD(3u)==0u)return result;
+    vec3 draws=sobol(point,dimension);
+#ifdef PRISM_PHOTO
+    if(link.areaPdf>0.)return result+photoDirect(state.throughput,p,bsdf,link,draws,rng,continuation);
+#endif
+    return result+directLighting(state.throughput,ray,bsdf,draws,rng,reuse,continuation);
+}
+#endif
+
+// Both scheduling modes advance the same estimator by one leg. The hit
 // and its material are consumed here and are never part of the next ray.
 bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
-                  uint stream,uint index,uint scrambleSeed,int depth
+                  uint stream,uvec3 point,uint scrambleSeed,int depth
 #ifdef PRISM_PHOTO
                   ,inout CameraLink link
 #endif
                   ){
+    uint rng=hash(stream+uint(depth)*0x9e3779b9u);
+    bool throughInterface=false;
+#ifdef PRISM_MEDIA
+    OpticalLeg leg=OpticalLeg(state.origin,state.direction,uvec4(0),state.layers.x,0,0,depth>0 && state.layers.y==0u);
+    int event=followInterfaces(state,primary,leg,firstSample,depth,rng);
+    if(event!=surfaceOrSky){
+#ifdef PRISM_PHOTO
+        link=CameraLink(diffuseOnly(vec3(0),vec3(0),vec3(0),0.),0.,0.,0u,vec2(0));
+#endif
+        return event==scatteredInVolume;
+    }
+    throughInterface=leg.count!=0;
+#endif
     vec3 eye=state.origin,direction=state.direction;
     Hit h=primary.surface;
     bool hasHit=primary.hit;
     float segmentLength=hasHit ? distance(eye,h.point) : sceneRayLimit(eye);
-    uint rng=hash(stream+uint(depth)*0x9e3779b9u);
+#if defined(PRISM_VOLUME_WALK) && !defined(PRISM_MEDIA)
+    int event=sampleAir(state,hasHit,segmentLength,depth,rng);
+    if(event!=surfaceOrSky)return event==scatteredInVolume;
+#elif !defined(PRISM_MEDIA)
     integrateSegment(state,primary,segmentLength,firstSample,depth,rng);
-    if (!hasHit) {
-        vec3 environment=escapedLight(state.throughput,eye,direction,state.prevBsdf,depth==0);
-#if defined(PRISM_PHOTO) && defined(PRISM_SKY)
-        if(depth==2 && direction.y>0.)
-            environment*=skyConnectionWeights(link,eye,state.prevNormal,direction,false,1).x;
 #endif
-        state.radiance+=environment;
+    if(!hasHit){
+#ifdef PRISM_VOLUME_WALK
+        if(camera.skyScale<=0. || direction.y<=0.)return false;
+        vec3 receiver=eye;
+        float density=1.;
+#ifdef PRISM_MEDIA
+        if(throughInterface || state.layers.x!=0u){
+            receiver=leg.origin;
+            density=0.;
+#ifdef PRISM_REALTIME
+            if(state.layers.x==0u && any(greaterThan(state.prevLightRates.yz,vec2(0))))
+                manifoldDensity(leg,state,h,true,density);
+#endif
+        }
+#ifdef PRISM_REALTIME
+        else density=1.-mirrorShare();
+#endif
+#endif
+        state.radiance+=escapedWalk(state,receiver,density);
+#else
+#ifdef PRISM_MEDIA
+        if(throughInterface || state.layers.x!=0u){
+            float density;
+            bool covered=state.layers.x==0u && manifoldDensity(leg,state,h,true,density);
+#ifdef PRISM_SKY
+            if(covered && environmentPdf(leg.origin,direction)>0.)return false;
+#endif
+            vec3 incident=contribution(state.throughput,skyLight(eye,direction,false));
+            if(!covered)incident+=contribution(state.throughput,diskLight(eye,direction,false));
+            state.radiance+=camera.skyScale*incident;
+            return false;
+        }
+#endif
+        vec3 environment=escapedLight(state.throughput,eye,direction,state.prevBsdf,depth==0);
+        vec3 disk=depth>0?escapedDisk(state.throughput,eye,direction,state.prevBsdf):vec3(0);
+#if defined(PRISM_PHOTO) && defined(PRISM_SKY)
+        if(depth>=2 && link.areaPdf>0. && direction.y>0.)
+            environment*=skyConnectionWeights(link,eye,state.prevNormal,direction,false,depth-1).x;
+#endif
+#ifdef PRISM_PHOTO
+        if(depth>=2 && link.areaPdf>0. && any(notEqual(disk,vec3(0))))
+            disk*=skyConnectionWeights(link,eye,state.prevNormal,direction,true,depth-1).x;
+#endif
+        state.radiance+=environment+disk;
+#endif
         return false;
     }
 #ifdef PRISM_SER
@@ -1651,8 +2132,8 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
         primary.surface=h;
     }
 #endif
-#ifdef SHARC_QUERY
-    if(depth>0){
+#if SHARC_QUERY
+    if(depth>0 && state.layers.x==0u){
         vec3 cached;
         if(prismSharcQuery(h,eye,cached)){
             state.radiance+=contribution(state.throughput,cached);
@@ -1667,62 +2148,79 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
     float cosLight=max(0.,dot(h.geometricNormal,-direction));
     if (cosLight>0. && h.triangle<PRISM_MESH_WORD(2u)) {
         vec3 le=prismEmittedRadiance(h.id,h.uv);
-        // Camera traversal skips translucent panes. A straight BSDF hit
-        // through glass would duplicate the explicit refracted connection.
-        if (depth>0 && any(greaterThan(le,vec3(0))) && crossesGlass(eye,direction,segmentLength)) le=vec3(0);
-        vec3 segment=h.point-eye;
         float pLight=0.;
-        if(depth>0 && any(greaterThan(le,vec3(0))))
+        bool competing=depth>0 && any(greaterThan(le,vec3(0)));
+#ifdef PRISM_VOLUME_WALK
+        competing=competing && state.prevLightRates.x>0.;
+#endif
+#ifdef PRISM_MEDIA
+        if(competing && throughInterface && state.layers.x==0u && manifoldDensity(leg,state,h,false,pLight)){
+#ifdef PRISM_REALTIME
+            pLight*=state.prevLightRates.x;
+#else
+            le=vec3(0);
+#endif
+        }
+#elif !defined(PRISM_VOLUME_WALK)
+        // Legacy traversal skips translucent panes.
+        if(competing && crossesGlass(eye,direction,segmentLength)){
+            le=vec3(0);
+            competing=false;
+        }
+#endif
+        vec3 segment=h.point-eye;
+        if(competing && !throughInterface){
             pLight=lightAreaPdf(h.triangle,h.uv,h.point,eye,state.prevNormal)*dot(segment,segment)/cosLight;
-        float weight=depth==0 ? 1. : prismEmitterPowerWeight(state.prevBsdf,pLight);
+#ifdef PRISM_REALTIME
+            pLight*=state.prevLightRates.x;
+            if(state.layers.x==0u)pLight*=1.-mirrorShare();
+#endif
+        }
+        float weight=depth==0 || pLight<=0. ? 1. : prismEmitterPowerWeight(state.prevBsdf,pLight);
 #ifdef PRISM_PHOTO
-        if(depth==2 && any(greaterThan(le,vec3(0))))
+        if(depth>=2 && !throughInterface && link.areaPdf>0. && any(greaterThan(le,vec3(0))))
             weight*=connectionWeights(link,eye,state.prevNormal,h.point,h.geometricNormal,h.triangle,h.uv,true).x;
 #endif
         state.radiance+=contribution(state.throughput,le)*weight;
     }
 #endif
 #ifdef PRISM_PHOTO
-    // The emitter hit above still uses the incoming link. From here on the
-    // direct-light and VC/VM estimators meet at the new surface.
-    if(depth>0)link=eyeLink(state.prevBsdf,segmentLength*segmentLength,state.prevNormal,bsdf,h.triangle,h.uv);
-    vec3 receiver=surfaceOrigin(h);
-#ifdef PRISM_SKY
-    state.radiance+=photoDistant(state.throughput,receiver,bsdf,link,depth,false,hash(rng^0x7cf88127u));
+    // Only a straight edge between two air-side vertices has a competing
+    // photon connection. Reset the incoming link after a delta or volume leg.
+    if(depth>0 && !throughInterface && state.layers.x==0u)
+        link=eyeLink(state.prevBsdf,segmentLength*segmentLength,state.prevNormal,bsdf,h.triangle,h.uv);
+    else link=CameraLink(diffuseOnly(vec3(0),vec3(0),vec3(0),0.),0.,0.,0u,vec2(0));
 #endif
-    state.radiance+=photoDistant(state.throughput,receiver,bsdf,link,depth,true,hash(rng^0x971d9c87u));
-    state.radiance+=connectAndMerge(state.throughput,state.cone,h,bsdf,depth,rng);
-#else
-    {
-        uint skyRng=hash(rng^0x7cf88127u);
-        state.radiance+=skyEstimate(state.throughput,surfaceOrigin(h),bsdf,depth<2,skyRng);
-        uint diskRng=hash(rng^0x971d9c87u);
-        vec3 wi;
-        vec3 outside=sampleCelestialDisk(diskRng);
-        if(dot(outside,h.normal)>0. || material[glassTable()]>0u){
-            vec3 diskLight=distantLight(surfaceOrigin(h),outside,true,diskRng,wi);
-            state.radiance+=illuminate(state.throughput,bsdf,wi,diskLight);
-        }
-    }
-#endif
-    if (depth<2 && PRISM_EMITTER_WORD(3u)>0u) {
-        vec3 draws=sobol(index,dimension);
-        bool reuse=firstSample && depth==0 && camera.restirMode>2 && camera.restirMode<=4;
-#ifdef PRISM_PHOTO
-        if(depth==1)
-            state.radiance+=photoDirect(state.throughput,surfaceOrigin(h),bsdf,link,draws,rng);
-        else
-#endif
-            state.radiance+=directLighting(state.throughput,primary,bsdf,draws,rng,reuse);
-    }
-    if(depth==2)return false;
-    state.prevNormal=h.normal;
     eye=surfaceOrigin(h);
-    direction=continuationSample(eye,bsdf,sobol(index,dimension+4u).xy);
+#ifdef PRISM_VOLUME_WALK
+    sampleDirectLighting(state,eye,bsdf,false,VolumePhase(0.,false),depth,sobol(point,dimension),rng);
+#else
+    bool reuse=firstSample && depth==0 && !throughInterface && camera.restirMode>2 && camera.restirMode<=4;
+    state.radiance+=surfaceLighting(state,primary,eye,bsdf,depth,point,dimension,rng,reuse
+#ifdef PRISM_PHOTO
+                                    ,link
+#endif
+                                    );
+#endif
+    if(depth==PRISM_MAX_BOUNCES)return false;
+    state.prevNormal=h.normal;
+    vec2 bounceDraw;
+#ifdef PRISM_GUIDE_CELLS
+    if(directionGuide.share>0.){
+        // Fresh variates are independent of the samples used to construct
+        // the previous frame's adaptive distribution.
+        uint guideRng=hash(rng^0xefa9687du);
+        bounceDraw.x=sample01(guideRng);
+        bounceDraw.y=sample01(guideRng);
+    }else
+#endif
+    bounceDraw=sobol(point,dimension+4u).xy;
+    direction=continuationSample(eye,bsdf,bounceDraw);
     state.prevBsdf=continuationPdf(eye,bsdf,direction);
     if(state.prevBsdf<=0. || dot(h.normal,direction)<=0.)return false;
     scatterWeight(state.throughput,bsdf,direction);
     state.throughput.beta/=state.prevBsdf;
+    if(!surviveBounce(state.throughput,state.etaScale,depth+1,rng))return false;
     scatterCone(state.cone,bsdf,direction);
     state.origin=eye;
     state.direction=direction;
@@ -1733,25 +2231,52 @@ bool shadeSegment(inout PathState state,CameraRay primary,bool firstSample,
 // interface choices and bounce directions. Camera jitter stays at the receiver.
 PathState traceFrom(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed,
                int firstDepth,vec3 prevNormal,float prevBsdf,RayCone cone,PathWeight throughput) {
-    PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,vec3(0),vec3(0),vec3(0));
+    PathState state=PathState(primary.origin,primary.direction,prevNormal,prevBsdf,cone,throughput,
+                              vec3(0),vec3(0),
+#ifndef PRISM_VOLUME_WALK
+                              vec3(0),
+#endif
+                              uvec4(0),1.);
+#ifdef PRISM_MEDIA
+    if(firstDepth==0)state.layers=cameraLayers(primary.origin);
+#endif
 #ifdef PRISM_PHOTO
     CameraLink link=CameraLink(diffuseOnly(vec3(0),vec3(0),vec3(0),0.),0.,0.,0u,vec2(0));
 #endif
-    for(int depth=firstDepth;depth<3;depth++){
+#ifdef PRISM_GUIDE_CELLS
+    uint trainingKey=0u;
+    int trainingBin=0;
+    vec3 prefix=vec3(0);
+#endif
+    // The base point is constant along the path. Scramble each dimension
+    // separately without rebuilding the direction numbers at every bounce.
+    uvec3 point=sobolPoint(index);
+    for(int depth=firstDepth;depth<=PRISM_MAX_BOUNCES;depth++){
         if(depth>firstDepth){
             primary.hit=trace(state.origin,state.direction,sceneRayLimit(state.origin),primary.surface);
             primary.direction=state.direction;
             primary.origin=state.origin;
         }
-        if(!shadeSegment(state,primary,firstSample,stream,index,scrambleSeed,depth
+        if(!shadeSegment(state,primary,firstSample,stream,point,scrambleSeed,depth
 #ifdef PRISM_PHOTO
                          ,link
 #endif
                          ))break;
+#ifdef PRISM_GUIDE_CELLS
+        if(depth==0 && dot(state.prevNormal,state.prevNormal)>0. && trainingPixel(primary.pixel,index)){
+            trainingKey=directionKey(state.origin,state.prevNormal,state.layers.x);
+            trainingBin=directionBin(state.prevNormal,state.direction);
+            prefix=state.radiance;
+        }
+#endif
     }
+#ifdef PRISM_GUIDE_CELLS
+    if(trainingKey!=0u)learnDirection(trainingKey,trainingBin,state.radiance-prefix);
+#endif
     return state;
 }
 
+// PRISM_CACHE_TRAINING_END
 vec3 tracePath(CameraRay primary,bool firstSample,uint stream,uint index,uint scrambleSeed){
     return traceFrom(primary,firstSample,stream,index,scrambleSeed,0,vec3(0),0.,cameraCone(),initialWeight(stream)).radiance;
 }
@@ -1886,10 +2411,21 @@ vec3 resampleScene(CameraRay ray,uint stream) {
 // the first combined sample. Diffusion exit paths never recurse here.
 vec3 independentCameraSample(CameraRay ray,uint stream,uint index,uint pixelSeed){
 #ifdef PRISM_SSS
-    if(ray.hit){
+    if(ray.hit && !independentReceiver(ray)){
         float radius=scatterRadius(ray.surface.id);
-        if(radius>0. && sobol(index,pixelSeed^0x2375b3adu).x<scatterFraction(ray.surface.id))
+        if(radius>0. && sobol(index,pixelSeed^0x2375b3adu).x<scatterFraction(ray.surface.id)){
+#ifdef PRISM_VOLUME_WALK
+            // Replay the first leg if the camera scatters before reaching
+            // the selected surface. tracePath uses the same optical draw.
+            float d=distance(ray.origin,ray.surface.point);
+            AirFlight flight=sampleAirFlight(ray.origin,ray.direction,true,d,hash(stream));
+            if(flight.kind!=noCollision)return tracePath(ray,false,stream,index,pixelSeed);
+            // The diffusion estimator has already returned its RGB estimate.
+            return molecularWeight(flight,-1.).rgb*scatteringPath(ray,radius,stream);
+#else
             return scatteringPath(ray,radius,stream);
+#endif
+        }
     }
 #endif
     return tracePath(ray,false,stream,index,pixelSeed);
@@ -1933,13 +2469,36 @@ float resamplingTarget(vec3 c){
 #include "transport/combined.glsl"
 #endif
 
+#ifdef PRISM_ACCUMULATION_BASE
+// One writer per pixel and a barrier between dispatches allow in-place
+// FP32 averaging. Keep signed spectral estimates until the display stage.
+vec3 accumulateRadiance(ivec2 pixel,int width,vec3 radiance){
+    uint at=PRISM_ACCUMULATION_BASE+uint(pixel.y*width+pixel.x);
+    uvec4 history=uvec4(0);
+    if((camera.samplesAndWitness&0x80000000u)!=0u)history=historyRecords[at];
+    vec3 mean=uintBitsToFloat(history.xyz);
+    if(!any(isnan(radiance)) && !any(isinf(radiance))){
+        // All integers through 2^24 are exactly representable in FP32.
+        history.w=min(history.w+1u,0x01000000u);
+        mean+=(radiance-mean)/float(history.w);
+    }
+    historyRecords[at]=uvec4(floatBitsToUint(mean),history.w);
+    return mean;
+}
+#endif
+
 void storeDisplay(ivec2 p,vec3 linear){
     vec3 mapped=linear/(1.+linear);
     vec3 srgb=mix(mapped*12.92,1.055*pow(mapped,vec3(1./2.4))-.055,greaterThan(mapped,vec3(.0031308)));
     imageStore(outputImage,p,vec4(srgb,1.0));
 }
 
-#if defined(PASS_VCM_LIGHT)
+#if defined(PASS_CAMERA_MEDIA)
+void main(){
+    if(gl_LocalInvocationIndex==0u)
+        historyRecords[historyRecords.length()-1]=mediaAt(camera.eyeFov.xyz);
+}
+#elif defined(PASS_VCM_LIGHT)
 void main(){traceLightPath();}
 #elif defined(PASS_VCM_SCAN) || defined(PASS_VCM_TOP)
 void main(){scanPhotonGrid();}
@@ -1983,6 +2542,23 @@ void main(){feedbackPass();}
 #elif defined(PASS_TRAIN)
 void main(){trainPass();}
 #else
+#ifndef PRISM_NATIVE_OUTPUT_ONLY
+// Match mc-dlss' current-to-previous transform. Subtract the same film
+// sample used to cast the primary ray so jitter does not appear in motion.
+vec2 previousMotion(vec3 delta,vec2 center,out bool valid){
+    float z=dot(delta,camera.prevForward);
+    valid=z>1.e-7 && camera.prevEyeFov.w>0.;
+    if(!valid)return vec2(0);
+    vec3 side=cross(camera.prevForward,vec3(0,1,0));
+    vec3 right=dot(side,side)>.0000001?normalize(side):camera.right.xyz;
+    vec3 up=cross(right,camera.prevForward);
+    vec2 prev=vec2(dot(delta,right)/camera.forwardAspect.w,dot(delta,up))/(z*camera.prevEyeFov.w);
+    vec2 motion=prev-(2.*center-1.);
+    valid=all(lessThan(abs(motion),vec2(65504.)));
+    return valid?motion:vec2(0);
+}
+#endif
+
 void main() {
 #if defined(PRISM_SWIZZLE_WIDTH) && PRISM_SWIZZLE_WIDTH > 0
     uint stripWidth = uint(PRISM_SWIZZLE_WIDTH);
@@ -2033,51 +2609,68 @@ void main() {
     Hit hit;
     vec4 normal = vec4(0, 0, 0, 1);
     vec3 albedo = vec3(0), specularAlbedo = vec3(0);
-    vec2 motionInPixels = vec2(0);
+
+    vec3 previousDelta = primaryDirection;
     float viewDepth = 0., reverseDepth = 0.;
-    bool previousInFront = false;
     uint color = 0;
     if (primary.hit) {
         hit = primary.surface;
         color = hit.id;
-        RayCone cone = cameraCone();
-        advanceCone(cone, distance(hit.point, camera.eyeFov.xyz));
-        SurfaceBsdf guide = surfaceBsdf(hit, primary.direction, cone);
-        albedo = guide.rho;
-        specularAlbedo = guide.f0;
-        normal = vec4(guide.shadingNormal, hasPbr(hit.id) ? guide.roughness : 1.);
+        previousDelta = hit.point - camera.prevEyeFov.xyz;
+#ifdef PRISM_MEDIA
+        if (opticalBoundary(hit)) {
+            normal = vec4(hit.normal, 0.);
+#ifdef PRISM_OPTICAL_MOTION
+            float reflectance;
+            previousDelta = opticalMotionDirection(primary, previousDelta, reflectance);
+            specularAlbedo = vec3(reflectance);
+#else
+            specularAlbedo = vec3(opticalGuide(primary.origin, primary.direction, hit));
+#endif
+        } else
+#endif
+        {
+            RayCone cone = cameraCone();
+            advanceCone(cone, distance(hit.point, camera.eyeFov.xyz));
+            SurfaceBsdf guide = surfaceBsdf(hit, primary.direction, cone);
+            albedo = guide.rho;
+            specularAlbedo = guide.f0;
+            normal = vec4(guide.shadingNormal, hasPbr(hit.id) ? guide.roughness : 1.);
+        }
         viewDepth = dot(hit.point - camera.eyeFov.xyz, camera.forwardAspect.xyz);
         float nearZ = camera.right.w, farZ = camera.up.w;
         // Keep distant surfaces distinct from sky even beyond the host clip plane.
         reverseDepth = clamp(nearZ * (farZ / viewDepth - 1.) / (farZ - nearZ), 1.e-8, 1.);
-
-        vec3 previousDelta = hit.point - camera.prevEyeFov.xyz;
-        vec3 side = cross(camera.prevForward, vec3(0, 1, 0));
-        vec3 prevRight = dot(side, side) > .0000001 ? normalize(side) : camera.right.xyz;
-        vec3 prevUp = cross(prevRight, camera.prevForward);
-        float previousDepth = dot(previousDelta, camera.prevForward);
-        previousInFront = previousDepth > 0.;
-        if (previousInFront) {
-            vec2 previousUv = .5 + .5 *
-                                       vec2(dot(previousDelta, prevRight) / camera.forwardAspect.w,
-                                            dot(previousDelta, prevUp)) /
-                                       (previousDepth * camera.prevEyeFov.w);
-            motionInPixels = (previousUv - center) * size;
-        }
     }
+#if !defined(PRISM_REALTIME) || defined(PRISM_OPTICAL_MOTION)
+    bool previousInFront;
+    vec2 motionInPixels = previousMotion(previousDelta, center, previousInFront);
+#ifdef PRISM_OPTICAL_MOTION
+    // The API's specular field is in NDC, with scale (width/2,height/2).
+    imageStore(motionGuide, p, vec4(motionInPixels, 0, 0));
+#else
+    vec2 pixelMotion = primary.hit ? motionInPixels * (.5 * vec2(size)) : vec2(0);
+    imageStore(motionGuide, p, vec4(pixelMotion, 0, 0));
+#endif
+#endif
 
     // Guide motion points from this pixel to the previous frame, in render pixels.
     imageStore(diffuse, p, vec4(albedo, 1));
     imageStore(specular, p, vec4(specularAlbedo, 1));
     imageStore(normalRoughness, p, normal);
     imageStore(depthReverse, p, vec4(reverseDepth));
-    imageStore(motionPixels, p, vec4(motionInPixels, 0, 0));
 
     if (witnessIndex >= 0 && witnessIndex < 3 && all(equal(p % ivec2(60), ivec2(30)))) {
         int slot = ((witnessIndex * 144) + (p.y / 60) * 16 + p.x / 60) * 2;
         if (slot + 1 < witness.value.length()) {
+            // The witness remains a first-surface diagnostic in pixels.
+            vec2 first = vec2(0);
+            bool visible = false;
+            if (primary.hit)
+                first =
+                    previousMotion(hit.point - camera.prevEyeFov.xyz, center, visible) * (.5 * vec2(size));
             witness.value[slot] = vec4(viewDepth, normal.xyz);
-            witness.value[slot + 1] = vec4(motionInPixels, previousInFront ? 1. : 0., float(color));
+            witness.value[slot + 1] = vec4(first, visible ? 1. : 0., float(color));
         }
     }
 #endif
@@ -2107,6 +2700,12 @@ void main() {
         }
 #endif
 #ifdef PRISM_INDEPENDENT
+#if defined(PRISM_OPTICAL_MOTION) && !defined(PRISM_AREA)
+        if (sampleIndex == 0u && reusableHits > 0) {
+            radianceSum += tracePath(ray, true, stream, index, pixelSeed);
+            continue;
+        }
+#endif
         radianceSum += independentCameraSample(ray, stream, index, pixelSeed);
 #else
         if ((camera.restirMode == 1 || camera.restirMode == 2) && sampleIndex == 0u)
@@ -2116,6 +2715,9 @@ void main() {
 #endif
     }
     vec3 linear = radianceSum / float(samples);
+#endif
+#ifdef PRISM_ACCUMULATION_BASE
+    linear = accumulateRadiance(p, size.x, linear);
 #endif
 
     linear = clamp(linear, vec3(0), vec3(65504));

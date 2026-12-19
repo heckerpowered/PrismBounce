@@ -7,7 +7,7 @@ void spatialPass(){
     ivec2 pixel=tile*tileWidth();
     CameraRay ray=visibleRay(pixel);
     // Both producer and readers check the freshly published surface key.
-    if(!ray.hit)return;
+    if(!ray.hit || independentReceiver(ray))return;
     int at=spatialRecord(tile);
     vec3 p=surfaceOrigin(ray.surface);
     RayCone cone=cameraCone();
@@ -32,7 +32,7 @@ void spatialPass(){
     if(found){
         endpoint=uvec4(floatBitsToUint(hit.bary),encodeNormal(hit.normal),hit.triangle+1u);
 #if defined(PRISM_GI) && !defined(PRISM_AREA)
-        if(hit.id!=0xffffffffu && spatialPartner(ray)>=0){
+        if(hit.id!=0xffffffffu && !opticalBoundary(hit) && spatialPartner(ray)>=0){
             CameraRay other=visibleRay(pairedTile(tile)*tileWidth());
             vec3 q=surfaceOrigin(other.surface);
             RayCone otherCone=cameraCone();

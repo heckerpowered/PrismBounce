@@ -35,6 +35,31 @@ class TransportTables {
         put(address, java.lang.Float.floatToIntBits(value.toFloat()))
     }
 
+    // The outermost PFT1 tile encloses all finer levels. Its Y base is
+    // world zero, with 384 layers from -64 through 319. Keep the PBM1
+    // bounds too, since a single far tile need not enclose the native mesh.
+    private fun captureBounds(address: Int, scene: IntArray, farTable: Int) {
+        val tile = if (farTable == 0) 0 else scene[farTable + scene[farTable]]
+        val span = if (tile == 0) 0f else scene[tile + 3].toFloat() * scene[tile + 4]
+        for (axis in 0 until 3) {
+            var low = 0f
+            var high = 0f
+            if (scene[3] > 0) {
+                low = java.lang.Float.intBitsToFloat(scene[6 + axis])
+                high = java.lang.Float.intBitsToFloat(scene[9 + axis])
+            }
+            if (tile != 0) {
+                val base = java.lang.Float.intBitsToFloat(scene[tile + axis])
+                val start = if (axis == 1) base - 64 else base
+                val end = base + (if (axis == 1) 320f else span)
+                low = if (scene[3] > 0) Math.min(low, start) else start
+                high = if (scene[3] > 0) Math.max(high, end) else end
+            }
+            putFloat(address + axis, low.toDouble())
+            putFloat(address + 3 + axis, high.toDouble())
+        }
+    }
+
     fun number(name: String, defaultValue: Double, min: Double, max: Double): Double {
         val value =
             java.lang.Double.parseDouble(
@@ -216,14 +241,17 @@ class TransportTables {
     companion object {
         @Throws(IOException::class)
         @JvmStatic
-        fun append(scene: IntArray, directory: Path, originY: Double): IntArray {
+        fun append(scene: IntArray, directory: Path, originY: Double, farTable: Int): IntArray {
             val settings = Properties()
             val file = directory.resolve("transport.properties")
             if (Files.isRegularFile(file)) {
                 Files.newBufferedReader(file).use { reader -> settings.load(reader) }
             }
             val table = TransportTables(scene.size, settings)
-            val header = table.reserve(9)
+            val header = table.reserve(if (TransportSettings.VOLUME_WALK) 16 else 10)
+            if (TransportSettings.VOLUME_WALK) {
+                table.captureBounds(header + 10, scene, farTable)
+            }
             PbrMaterials.open(directory).use { archive ->
                 val library = if (archive == null) null else PbrMaterials(archive)
                 table.put(header, table.materials(scene, header, library))
@@ -240,6 +268,9 @@ class TransportTables {
             if (TransportSettings.SKY) {
                 table.portals(header)
             }
+            if (TransportSettings.PATH_MEDIA) {
+                table.put(header + 9, TransportMedia.append(table, scene, directory, settings))
+            }
             if (TransportSettings.SPECTRAL) {
                 table.put(header + 4, SpectralTables.append(table, directory.resolve("srgb.coeff")))
             }
@@ -252,7 +283,7 @@ class TransportTables {
                 result[header + 3],
                 TransportSettings.definitions()
                     .replace("#define PRISM_", "")
-                    .replace(" 1\n", " ")
+                    .replace("\n", " ")
                     .trim { it <= ' ' },
             )
             return result

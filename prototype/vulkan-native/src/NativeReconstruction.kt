@@ -54,7 +54,7 @@ class NativeReconstruction : ClientModInitializer, PrimaryWorld.Reconstruction {
                 ImageBinding(0L, 0L, 0),
                 reset,
                 guide(trace, 4),
-                null,
+                if (trace.hasOpticalMotion()) guide(trace, 5) else null,
                 null,
             )
         RayReconstruction.enabled = true

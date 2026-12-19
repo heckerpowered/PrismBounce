@@ -49,7 +49,7 @@ object SharcSources {
     fun load(device: org.lwjgl.vulkan.VkDevice): String? {
         if (!java.lang.Boolean.getBoolean("prism.sharc")) return null
         val sdk = System.getProperty("prism.sharc.sdk")
-        if (sdk == null || sdk.all(Character::isWhitespace)) {
+        if (sdk == null || sdk.isBlank()) {
             System.out.println(
                 "PRISM_SHARC_DISABLED reason=missing-external-SDK; set -Dprism.sharc.sdk"
             )
@@ -81,24 +81,32 @@ object SharcSources {
     }
 
     private const val HOOK: String = "// PRISM_CACHE_DECLARATIONS"
+    private const val TRAINING_END: String = "// PRISM_CACHE_TRAINING_END"
 
     @Throws(IOException::class)
     @JvmStatic
     fun assemble(source: String, sdk: String?): Programs {
         val end = source.indexOf(HOOK)
         if (end < 0) throw IOException("Missing SHaRC scene hook")
+        val trainingEnd = source.indexOf(TRAINING_END, end)
+        if (trainingEnd < 0) throw IOException("Missing SHaRC path hook")
         val common =
             source.substring(source.indexOf('\n') + 1, end) +
                 "\n" +
                 resource("/sharc/world-cache.glsl") +
                 "\n"
+        // SHARC_UPDATE selects the SDK's writer API. The ordinary path code
+        // following it must still apply throughput along a refracted suffix.
+        val update =
+            "#define SHARC_UPDATE 1\n" +
+                sdk +
+                "\n#undef SHARC_UPDATE\n#define PRISM_RGB_TRAINING 1\n"
         val prefix = source.substring(0, source.indexOf('\n') + 1)
         return Programs(
             prefix +
-                "#define SHARC_UPDATE 1\n" +
-                sdk +
-                "\n" +
+                update +
                 common +
+                source.substring(end, trainingEnd) +
                 resource("/sharc/train.glsl"),
             prefix + sdk + "\n" + common + resource("/sharc/resolve.glsl"),
         )

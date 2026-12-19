@@ -10,6 +10,8 @@ object TransportSettings {
         LEGACY,
         UNIFIED,
         WAVEFRONT,
+        REALTIME,
+        REFERENCE,
     }
 
     enum class Grid {
@@ -25,6 +27,17 @@ object TransportSettings {
         )
     @JvmField val UNIFIED: Boolean = PROFILE != Profile.LEGACY
     @JvmField val WAVEFRONT: Boolean = PROFILE == Profile.WAVEFRONT
+    @JvmField val REFERENCE: Boolean = PROFILE == Profile.REFERENCE
+    @JvmField val REALTIME: Boolean = PROFILE == Profile.REALTIME
+    @JvmField val VOLUME_WALK: Boolean = REALTIME || REFERENCE
+    @JvmField val ACCUMULATE: Boolean = VOLUME_WALK && option("accumulate", REFERENCE)
+    // Combined GI and its conditional replays start at the first secondary hit.
+    @JvmField val MAX_BOUNCES: Int = if (UNIFIED) pathLimit("maxBounces", 6, 2) else 2
+    @JvmField
+    val ROULETTE_START: Int =
+        if (UNIFIED) depth("rouletteStart", if (REALTIME) 2 else 3, 2, 65) else 3
+    @JvmField val PATH_MEDIA: Boolean = VOLUME_WALK || option("pathMedia", UNIFIED)
+    @JvmField val MAX_INTERFACES: Int = if (PATH_MEDIA) pathLimit("maxInterfaces", 16, 1) else 0
     @JvmField
     val GRID: Grid =
         Grid.valueOf(
@@ -54,6 +67,7 @@ object TransportSettings {
     @JvmField val NEURAL: Boolean = option("neural", ADAPTIVE)
     @JvmField val TWO_LEVEL: Boolean = option("twoLevel", false)
     @JvmField val AREA: Boolean = option("area", false)
+    @JvmField val OPTICAL_MOTION: Boolean = REALTIME && option("opticalMotion", true)
     @JvmField val SSS: Boolean = option("sss", true)
     @JvmField val DI: Boolean = option("di", true)
     @JvmField val GI: Boolean = option("gi", true)
@@ -62,11 +76,26 @@ object TransportSettings {
     @JvmField val PERSIST: Boolean = option("worldReservoirs", true)
     @JvmField val SPATIAL: Boolean = (DI || GI || PT) && option("spatial", true)
     @JvmField val NEE_AT: Boolean = option("neeAT", true)
-    @JvmField val F2_VCM: Boolean = option("f2Vcm", UNIFIED)
+    @JvmField val F2_VCM: Boolean = !VOLUME_WALK && option("f2Vcm", UNIFIED)
     @JvmField val MCMC: Boolean = option("mcmc", false)
 
     private val INCLUDE: Pattern =
         Pattern.compile("(?m)^\\h*#include\\h+\"(transport/[a-z0-9_-]+\\.glsl)\"\\h*\$")
+
+    private fun pathLimit(name: String, fallback: Int, min: Int): Int {
+        // Both volume walks advance locally, without a CPU dispatch
+        // budget. Leave both path lengths to roulette unless explicitly capped.
+        if (VOLUME_WALK && System.getProperty("prism." + name) == null) return Integer.MAX_VALUE
+        return depth(name, fallback, min, 64)
+    }
+
+    private fun depth(name: String, fallback: Int, min: Int, max: Int): Int {
+        val key = "prism." + name
+        val value = Integer.parseInt(System.getProperty(key, Integer.toString(fallback)))
+        if (value < min || value > max)
+            throw IllegalArgumentException(key + " must be " + min + ".." + max)
+        return value
+    }
 
     @JvmStatic
     fun option(name: String, fallback: Boolean): Boolean {
@@ -98,6 +127,19 @@ object TransportSettings {
             .append((1 - Math.cos(Math.toRadians(MOON_RADIUS.toDouble()))).toFloat())
             .append('\n')
         define(result, "PRISM_UNIFIED", UNIFIED)
+        define(result, "PRISM_REFERENCE", REFERENCE)
+        define(result, "PRISM_REALTIME", REALTIME)
+        define(result, "PRISM_VOLUME_WALK", VOLUME_WALK)
+        result
+            .append("#define PRISM_MAX_BOUNCES ")
+            .append(MAX_BOUNCES)
+            .append('\n')
+            .append("#define PRISM_ROULETTE_START ")
+            .append(ROULETTE_START)
+            .append('\n')
+        if (PATH_MEDIA) {
+            result.append("#define PRISM_MAX_INTERFACES ").append(MAX_INTERFACES).append('\n')
+        }
         define(result, "PRISM_EXTENDED_GLASS", option("extendedGlass", UNIFIED))
         define(result, "PRISM_HASH_ALPHA", HASH_ALPHA)
         define(result, "PRISM_COVERAGE_MIPS", COVERAGE_MIPS)

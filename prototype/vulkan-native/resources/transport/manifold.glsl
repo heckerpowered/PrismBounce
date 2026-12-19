@@ -13,13 +13,13 @@ uvec2 unpackPane(uint ids){return uvec2(ids&65535u,ids>>16u);}
 
 struct GlassChain {GlassPair first,second;bool two;};
 struct ChainPath {GlassPath first,last;};
-bool readChain(uvec2 ids,out GlassChain chain){
+bool readChain(uvec2 ids,inout OpticalFilter beam,out GlassChain chain){
     chain.two=twoPanes(material[glassTable()]) && (ids.x>>16u)!=0u;
     if(chain.two){
-        return readGlassPair(unpackPane(ids.x),chain.first) &&
-               readGlassPair(unpackPane(ids.y),chain.second);
+        return readGlassPair(unpackPane(ids.x),beam,chain.first) &&
+               readGlassPair(unpackPane(ids.y),beam,chain.second);
     }
-    return readGlassPair(ids,chain.first);
+    return readGlassPair(ids,beam,chain.first);
 }
 bool shootChain(vec3 start,vec3 wi,GlassChain chain,out ChainPath path,out RayDifferential ray){
     ray=RayDifferential(start,wi,mat2x3(0.),tangentFrame(wi));
@@ -29,18 +29,15 @@ bool shootChain(vec3 start,vec3 wi,GlassChain chain,out ChainPath path,out RayDi
     return true;
 }
 
-bool visibleChain(vec3 start,GlassChain chain,ChainPath path,float lastDistance,out vec3 filterWeight){
-    if(!chain.two)return visibleGlassPath(start,chain.first,path.first,lastDistance,filterWeight);
-    vec3 second;
+bool visibleChain(vec3 start,GlassChain chain,ChainPath path,float lastDistance,inout OpticalFilter beam){
+    if(!chain.two)return visibleGlassPath(start,chain.first,path.first,lastDistance,beam);
     // The second entry check also tests the entire air gap. Do not subtract
     // either gap a second time in the first pane's terminal visibility ray.
-    if(!visibleGlassPath(start,chain.first,path.first,0.,filterWeight) ||
-       !visibleGlassPath(path.first.exitPoint,chain.second,path.last,lastDistance,second))return false;
-    filterWeight*=second;
-    return true;
+    return visibleGlassPath(start,chain.first,path.first,0.,beam) &&
+           visibleGlassPath(path.first.exitPoint,chain.second,path.last,lastDistance,beam);
 }
 
-bool mirrorSegment(vec3 start,vec3 wi,uint id,float limit,out vec3 bounce,out vec3 wo,out float fresnel){
+bool mirrorSegment(vec3 start,vec3 wi,uint id,float limit,out vec3 bounce,out vec3 wo,inout OpticalFilter beam){
     vec3 point,n;
     uint optics;
     readGlassPlane(id,point,n,optics);
@@ -51,12 +48,15 @@ bool mirrorSegment(vec3 start,vec3 wi,uint id,float limit,out vec3 bounce,out ve
     if(!reachesInterface(start,wi,distanceToPlane,n,id))return false;
     bounce=start+distanceToPlane*wi;
     wo=reflect(wi,n);
-    float ior=1.+float(optics>>24u)*.01;
+    float ior=planeIor(id,optics,beam);
     float cosInside=sqrt(max(0.,1.-(1.-cosine*cosine)/(ior*ior)));
-    fresnel=1.-interfaceTransmission(1.,ior,cosine,cosInside);
-    return fresnel>0.;
+    float fresnel=1.-interfaceTransmission(1.,ior,cosine,cosInside);
+    if(fresnel<=0.)return false;
+    beam.gain*=fresnel;
+    beam.pdfScale/=fresnel;
+    return true;
 }
-bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,out vec3 transfer){
+bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,inout OpticalFilter beam){
     vec3 point,n;
     uint optics;
     readGlassPlane(id,point,n,optics);
@@ -67,12 +67,13 @@ bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,out vec3 tran
     if(lengthSquared<1.e-12)return false;
     wi=(virtualLight-start)*inversesqrt(lengthSquared);
     vec3 bounce,wo;
-    float fresnel;
-    if(!mirrorSegment(start,wi,id,sqrt(lengthSquared),bounce,wo,fresnel))return false;
+    if(!mirrorSegment(start,wi,id,sqrt(lengthSquared),bounce,wo,beam))return false;
     float cosLight=dot(nl,-wo),lastDistance=distance(bounce,end);
     if(cosLight<=0. || !openFogSegment(bounce,wo,lastDistance))return false;
-    transfer=vec3(fresnel*cosLight/lengthSquared*
-        airTransmittance(start,wi,distance(start,bounce))*airTransmittance(bounce,wo,lastDistance));
+    filterAir(beam,start,wi,distance(start,bounce));
+    filterAir(beam,bounce,wo,lastDistance);
+    beam.gain*=cosLight/lengthSquared;
+    beam.pdfScale*=lengthSquared/cosLight;
     return true;
 }
 
@@ -80,12 +81,12 @@ bool mirrorEmitter(vec3 start,vec3 end,vec3 nl,uint id,out vec3 wi,out vec3 tran
 // direction in its tangent space. Differentiate through every refraction
 // before projecting onto the plane at the target.
 bool connectSpecularEmitter(vec3 start,vec3 end,vec3 lightNormal,uvec2 ids,
-                            out vec3 wi,out vec3 transport){
+                            out vec3 wi,inout OpticalFilter beam){
 #ifdef PRISM_EXTENDED_GLASS
-    if(ids.y==0u)return mirrorEmitter(start,end,lightNormal,ids.x,wi,transport);
+    if(ids.y==0u)return mirrorEmitter(start,end,lightNormal,ids.x,wi,beam);
 #endif
     GlassChain chain;
-    if(!readChain(ids,chain))return false;
+    if(!readChain(ids,beam,chain))return false;
     vec3 chord=normalize(end-start);
     wi=chord;
     if(!chain.two && length(chain.first.entryNormal-chain.first.exitNormal)<1.e-6 &&
@@ -102,8 +103,10 @@ bool connectSpecularEmitter(vec3 start,vec3 end,vec3 lightNormal,uvec2 ids,
             float cosLight=dot(lightNormal,-path.last.wo);
             if(projectedArea<=1.e-12 || cosLight<=0.)return false;
             float lastDistance=distance(path.last.exitPoint,end);
-            if(!visibleChain(start,chain,path,lastDistance,transport))return false;
-            transport*=airTransmittance(path.last.exitPoint,path.last.wo,lastDistance)*cosLight/projectedArea;
+            if(!visibleChain(start,chain,path,lastDistance,beam))return false;
+            filterAir(beam,path.last.exitPoint,path.last.wo,lastDistance);
+            beam.gain*=cosLight/projectedArea;
+            beam.pdfScale*=projectedArea/cosLight;
             return true;
         }
         mat2 jacobian=transpose(basis)*ray.dp;
@@ -126,43 +129,49 @@ bool connectSpecularEmitter(vec3 start,vec3 end,vec3 lightNormal,uvec2 ids,
 float sceneRayLimit(vec3 p);
 bool inversePaneDirection(vec3 outside,GlassPair pane,out vec3 insideDirection){
     if(dot(outside,pane.exitNormal)<=0.)return false;
-    float ior=glassIor(pane);
+    float ior=pane.ior;
     vec3 reverseInside=refract(-outside,pane.exitNormal,1./ior);
     if(dot(reverseInside,reverseInside)<.5 || dot(reverseInside,pane.entryNormal)>=0.)return false;
     insideDirection=-refract(reverseInside,pane.entryNormal,ior);
     return dot(insideDirection,insideDirection)>.5;
 }
-bool connectSpecularSky(vec3 p,vec3 outside,uvec2 ids,out vec3 wi,out vec3 exitPoint,out vec3 transmission){
+bool connectSpecularSky(vec3 p,vec3 outside,uvec2 ids,out vec3 wi,out vec3 exitPoint,inout OpticalFilter beam){
 #ifdef PRISM_EXTENDED_GLASS
     if(ids.y==0u){
         vec3 point,n,wo;
         uint optics;
         readGlassPlane(ids.x,point,n,optics);
         wi=reflect(outside,n);
-        float fresnel;
-        if(!mirrorSegment(p,wi,ids.x,sceneRayLimit(p),exitPoint,wo,fresnel) ||
+        if(!mirrorSegment(p,wi,ids.x,sceneRayLimit(p),exitPoint,wo,beam) ||
            !openFogSegment(exitPoint,wo,sceneRayLimit(exitPoint)))return false;
         float lengthToMirror=distance(exitPoint,p);
-        transmission=vec3(fresnel*airTransmittance(p,wi,lengthToMirror)*cloudTransmittance(p,wi,lengthToMirror));
+        filterAir(beam,p,wi,lengthToMirror);
+#ifndef PRISM_VOLUME_WALK
+        beam.gain*=cloudTransmittance(p,wi,lengthToMirror);
+#endif
         return true;
     }
 #endif
     GlassChain chain;
-    if(!readChain(ids,chain))return false;
+    if(!readChain(ids,beam,chain))return false;
     vec3 air=outside;
     if(chain.two && !inversePaneDirection(outside,chain.second,air))return false;
     if(!inversePaneDirection(air,chain.first,wi))return false;
     ChainPath path;
     RayDifferential ray;
     if(!shootChain(p,wi,chain,path,ray) || dot(path.last.wo,outside)<.99999 ||
-       !visibleChain(p,chain,path,sceneRayLimit(path.last.exitPoint),transmission))return false;
+       !visibleChain(p,chain,path,sceneRayLimit(path.last.exitPoint),beam))return false;
     float determinantOmega=abs(dot(cross(ray.dd[0],ray.dd[1]),ray.d));
     if(determinantOmega<=1.e-9)return false;
-    transmission*=cloudTransmittance(p,wi,distance(p,path.first.entry))/determinantOmega;
+    beam.gain/=determinantOmega;
+    beam.pdfScale*=determinantOmega;
+#ifndef PRISM_VOLUME_WALK
+    beam.gain*=cloudTransmittance(p,wi,distance(p,path.first.entry));
     if(chain.two){
         vec3 q=path.first.exitPoint;
-        transmission*=cloudTransmittance(q,path.first.wo,distance(q,path.last.entry));
+        beam.gain*=cloudTransmittance(q,path.first.wo,distance(q,path.last.entry));
     }
+#endif
     exitPoint=path.last.exitPoint;
     return true;
 }

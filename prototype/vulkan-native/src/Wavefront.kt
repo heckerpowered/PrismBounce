@@ -157,7 +157,7 @@ class Wavefront {
         )
         bind(cmd, initial)
         vkCmdDispatch(cmd, (width + 7) / 8, (count + 7) / 8, 1)
-        for (depth in 1..2) {
+        for (depth in 1..TransportSettings.MAX_BOUNCES) {
             compact(cmd, rayOffsets)
             dispatch(cmd, trace, ALL_DISPATCH)
             compact(cmd, materialOffsets)

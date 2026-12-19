@@ -1,4 +1,5 @@
 vec3 combinedLighting(CameraRay ray, uint stream) {
+    if (independentReceiver(ray)) return tracePath(ray, false, stream, stream, 0x813efaa9u);
     PathWeight weight = initialWeight(stream);
     float distanceToSurface = ray.hit ? distance(ray.origin, ray.surface.point) : sceneRayLimit(ray.origin);
     uint fogRng = hash(stream ^ 0xf23006cdu);
@@ -31,9 +32,7 @@ vec3 combinedLighting(CameraRay ray, uint stream) {
     vec3 surfaceLight = resampleDistantSurface(ray, bsdf, weight, sourceTilePair, stream);
 #else
     uint diskRng = hash(stream ^ 0x7732a91u), skyRng = hash(stream ^ 0xb34379u);
-    vec3 direction = sampleCelestialDisk(diskRng), incidentDirection;
-    vec3 diskLight = distantLight(rayOrigin, direction, true, diskRng, incidentDirection);
-    vec3 surfaceLight = illuminate(weight, bsdf, incidentDirection, diskLight);
+    vec3 surfaceLight = diskEstimate(weight, rayOrigin, bsdf, true, diskRng);
     surfaceLight += skyEstimate(weight, rayOrigin, bsdf, true, skyRng);
 #endif
     surfaceLight += resampledLighting(ray, bsdf, sourceTilePair, stream);
